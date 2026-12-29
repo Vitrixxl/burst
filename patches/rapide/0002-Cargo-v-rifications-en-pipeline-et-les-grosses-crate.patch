@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 13:40:46 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20v=C3=A9rifications=20en=20pipeline,?=
+ =?UTF-8?q?=20et=20les=20grosses=20crates=20d'abord?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ .../cargo/src/compiler/build_runner/mod.rs    |  5 ++
+ src/tools/cargo/src/compiler/job_queue/mod.rs | 48 ++++++++++++++++---
+ 2 files changed, 47 insertions(+), 6 deletions(-)
+
+diff --git a/src/tools/cargo/src/compiler/build_runner/mod.rs b/src/tools/cargo/src/compiler/build_runner/mod.rs
+index 4bf69f6..24c64b0 100644
+--- a/src/tools/cargo/src/compiler/build_runner/mod.rs
++++ b/src/tools/cargo/src/compiler/build_runner/mod.rs
+@@ -763,6 +763,11 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+     /// Returns whether when `parent` depends on `dep` if it only requires the
+     /// metadata file from `dep`.
+     pub fn only_requires_rmeta(&self, parent: &Unit, dep: &Unit) -> bool {
++        // A check never uses object code, whatever is being checked, and rustc writes the metadata
++        // before it is done with the bodies: no need to wait for the end.
++        if parent.mode.is_check() && dep.mode.is_check() {
++            return true;
++        }
+         // We're only a candidate for requiring an `rmeta` file if we
+         // ourselves are building an rlib,
+         !parent.requires_upstream_objects()
+diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
+index a581e11..12396cf 100644
+--- a/src/tools/cargo/src/compiler/job_queue/mod.rs
++++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
+@@ -162,6 +162,8 @@ pub struct JobQueue<'gctx> {
+     queue: DependencyQueue<Unit, Artifact, Job>,
+     counts: HashMap<PackageId, usize>,
+     timings: Timings<'gctx>,
++    /// Bytes of Rust in each source directory, for [`JobQueue::expected_cost`].
++    source_sizes: HashMap<std::path::PathBuf, u64>,
+ }
+ 
+ /// This structure is backed by the `DependencyQueue` type and manages the
+@@ -398,6 +400,7 @@ impl<'gctx> JobQueue<'gctx> {
+             queue: DependencyQueue::new(),
+             counts: HashMap::default(),
+             timings: Timings::new(bcx),
++            source_sizes: HashMap::default(),
+         }
+     }
+ 
+@@ -453,7 +456,7 @@ impl<'gctx> JobQueue<'gctx> {
+         // the target as well. This should ensure that edges changed to
+         // `Metadata` propagate upwards `All` dependencies to anything that
+         // transitively contains the `Metadata` edge.
+-        if unit.requires_upstream_objects() {
++        if unit.requires_upstream_objects() && !unit.mode.is_check() {
+             for dep in dependencies {
+                 depend_on_deps_of_deps(build_runner, &mut queue_deps, dep.unit.clone());
+             }
+@@ -471,15 +474,48 @@ impl<'gctx> JobQueue<'gctx> {
+             }
+         }
+ 
+-        // For now we use a fixed placeholder value for the cost of each unit, but
+-        // in the future this could be used to allow users to provide hints about
+-        // relative expected costs of units, or this could be automatically set in
+-        // a smarter way using timing data from a previous compilation.
+-        self.queue.queue(unit.clone(), job, queue_deps, 100);
++        let cost = self.expected_cost(unit);
++        self.queue.queue(unit.clone(), job, queue_deps, cost);
+         *self.counts.entry(unit.pkg.package_id()).or_insert(0) += 1;
+         Ok(())
+     }
+ 
++    /// How long a unit is expected to take, in no particular unit: the size of its sources, more when they are
++    /// optimized. It only has to rank the units, so that what a build ends up waiting for starts first.
++    fn expected_cost(&mut self, unit: &Unit) -> usize {
++        /// What running a build script or starting rustc and a linker costs, in bytes of source.
++        const FIXED: u64 = 20_000;
++
++        fn size_of_sources(dir: &std::path::Path) -> u64 {
++            walkdir::WalkDir::new(dir)
++                .into_iter()
++                .filter_map(|e| e.ok())
++                .filter(|e| e.path().extension().is_some_and(|ext| ext == "rs"))
++                .filter_map(|e| e.metadata().ok())
++                .map(|m| m.len())
++                .sum()
++        }
++
++        if unit.mode.is_run_custom_build() {
++            return FIXED as usize;
++        }
++        let Some(root) = unit.target.src_path().path() else {
++            return FIXED as usize;
++        };
++        let bytes = if unit.target.is_custom_build() {
++            // Alone at the root of the package, next to sources that are not its own.
++            root.metadata().map_or(0, |m| m.len())
++        } else {
++            let dir = root.parent().unwrap_or(root);
++            *self
++                .source_sizes
++                .entry(dir.to_path_buf())
++                .or_insert_with(|| size_of_sources(dir))
++        };
++        let optimized = !unit.mode.is_check() && unit.profile.opt_level.as_str() != "0";
++        (FIXED + if optimized { bytes * 3 } else { bytes }) as usize
++    }
++
+     /// Executes all jobs necessary to build the dependency graph.
+     ///
+     /// This function will spawn off `config.jobs()` workers to build all of the

@@ -1,0 +1,11 @@
+# Propre à chaque machine, ou à des projets privés : jamais publié
+/LOCAL.md
+/outils/projets.json
+/sources/
+target/
+__pycache__/
+*.log
+Cargo.lock.bak
+rustc-ice-*
+/local.sed
+/local.interdit

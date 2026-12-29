@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:15:08 +0100
+Subject: [PATCH] =?UTF-8?q?R=C3=A9f=C3=A9rence=20en=20trop?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ compiler/rustc_interface/src/hybrid.rs | 33 +++++++++++++-------------
+ 1 file changed, 17 insertions(+), 16 deletions(-)
+
+diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
+index b0e0dcc..651e3a2 100644
+--- a/compiler/rustc_interface/src/hybrid.rs
++++ b/compiler/rustc_interface/src/hybrid.rs
+@@ -118,12 +118,8 @@ const LLVM_INTRINSICS: &[&str] = &[
+ ];
+ 
+ /// Same, by prefix.
+-const LLVM_INTRINSIC_PREFIXES: &[&str] = &[
+-    "llvm.ctlz.v",
+-    "llvm.ctpop.v",
+-    "llvm.fma.v",
+-    "llvm.roundeven.v",
+-];
++const LLVM_INTRINSIC_PREFIXES: &[&str] =
++    &["llvm.ctlz.v", "llvm.ctpop.v", "llvm.fma.v", "llvm.roundeven.v"];
+ 
+ /// The `simd_*` intrinsics that `rustc_codegen_cranelift` implements (`src/intrinsics/simd.rs`).
+ const SIMD_INTRINSICS: &[&str] = &[
+@@ -241,9 +237,10 @@ impl HybridBackend {
+             && unstable.autodiff.is_empty()
+             && !unstable.build_sdylib_interface
+             && opts.output_types.contains_key(&OutputType::Exe)
+-            && opts.output_types.keys().all(|t| {
+-                matches!(t, OutputType::Metadata | OutputType::DepInfo | OutputType::Exe)
+-            })
++            && opts
++                .output_types
++                .keys()
++                .all(|t| matches!(t, OutputType::Metadata | OutputType::DepInfo | OutputType::Exe))
+     }
+ }
+ 
+@@ -293,7 +290,9 @@ fn calls_c_variadic(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+     body.basic_blocks.iter().any(|block| {
+         let TerminatorKind::Call { func, .. } = &block.terminator().kind else { return false };
+         match func.ty(&body.local_decls, tcx).kind() {
+-            ty::FnDef(callee, _) => tcx.is_foreign_item(*callee) && tcx.fn_sig(callee).skip_binder().c_variadic(),
++            ty::FnDef(callee, _) => {
++                tcx.is_foreign_item(*callee) && tcx.fn_sig(*callee).skip_binder().c_variadic()
++            }
+             ty::FnPtr(_, header) => header.c_variadic(),
+             _ => false,
+         }
+@@ -383,13 +382,15 @@ impl CodegenBackend for HybridBackend {
+         let cranelift = !tcx.sess.time("choose_backend", || needs_llvm(tcx));
+         info!("{}: cranelift = {cranelift}", tcx.crate_name(LOCAL_CRATE));
+         let codegen = if cranelift {
+-            catch_unwind(AssertUnwindSafe(|| self.cranelift.codegen_crate(tcx))).unwrap_or_else(|e| {
+-                tcx.dcx().note(
+-                    "the backend for development builds may not support this code: \
++            catch_unwind(AssertUnwindSafe(|| self.cranelift.codegen_crate(tcx))).unwrap_or_else(
++                |e| {
++                    tcx.dcx().note(
++                        "the backend for development builds may not support this code: \
+                      set `RUSTC_DEV_BACKEND=llvm` in the environment to do without it",
+-                );
+-                resume_unwind(e)
+-            })
++                    );
++                    resume_unwind(e)
++                },
++            )
+         } else {
+             self.llvm.codegen_crate(tcx)
+         };

@@ -1,0 +1,21 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 13:48:12 +0100
+Subject: [PATCH] Importation manquante
+
+---
+ compiler/rustc_hir_analysis/src/lib.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/compiler/rustc_hir_analysis/src/lib.rs b/compiler/rustc_hir_analysis/src/lib.rs
+index 3c33851..b85e2a5 100644
+--- a/compiler/rustc_hir_analysis/src/lib.rs
++++ b/compiler/rustc_hir_analysis/src/lib.rs
+@@ -84,6 +84,7 @@ mod variance;
+ use rustc_abi::{CVariadicStatus, ExternAbi};
+ use rustc_hir as hir;
+ use rustc_hir::def::DefKind;
++use rustc_hir::def_id::LocalDefId;
+ use rustc_middle::mir::interpret::GlobalId;
+ use rustc_middle::query::Providers;
+ use rustc_middle::ty::{Const, Ty, TyCtxt};

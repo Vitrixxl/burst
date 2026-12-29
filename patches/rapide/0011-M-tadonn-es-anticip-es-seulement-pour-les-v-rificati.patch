@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 15:02:07 +0100
+Subject: [PATCH] =?UTF-8?q?M=C3=A9tadonn=C3=A9es=20anticip=C3=A9es=20:=20s?=
+ =?UTF-8?q?eulement=20pour=20les=20v=C3=A9rifications,=20sinon=20une=20err?=
+ =?UTF-8?q?eur=20de=20type=20fait=20planter?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ compiler/rustc_interface/src/passes.rs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
+index 573c8ba..24f3aa2 100644
+--- a/compiler/rustc_interface/src/passes.rs
++++ b/compiler/rustc_interface/src/passes.rs
+@@ -1289,7 +1289,7 @@ fn analysis(tcx: TyCtxt<'_>, (): ()) {
+ /// borrow-checks the bodies that end up in it (generic, inline and `const` ones), not the others. Those are checked right
+ /// after, while the crates downstream are already being compiled, instead of holding them back.
+ ///
+-/// Every error is still reported, by `analysis`. Nothing is announced downstream if there was an error by then, and one
++/// This is for checks only: see below. Every error is still reported, by `analysis`. Nothing is announced downstream if there was an error by then, and one
+ /// found later is in a body that no other crate can see.
+ pub fn early_metadata(tcx: TyCtxt<'_>) -> Option<EncodedMetadata> {
+     let sess = tcx.sess;
+@@ -1300,6 +1300,9 @@ pub fn early_metadata(tcx: TyCtxt<'_>) -> Option<EncodedMetadata> {
+         || !(awaited || sess.opts.unstable_opts.early_metadata_always)
+         || !tcx.needs_metadata()
+         || tcx.crate_types().contains(&CrateType::ProcMacro)
++        // With code to generate, the metadata lists the generic instances that this crate shares. Collecting them reads
++        // the MIR of every body, which only `analysis` makes sure is free of errors.
++        || types.should_codegen()
+         || sess.opts.test
+         || sess.dcx().has_errors_or_delayed_bugs().is_some()
+     {

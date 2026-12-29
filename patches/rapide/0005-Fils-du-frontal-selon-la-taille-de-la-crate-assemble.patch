@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:03:53 +0100
+Subject: [PATCH] Fils du frontal selon la taille de la crate ; assembleur en
+ ligne sur une version stable
+
+---
+ .../rustc_codegen_cranelift/src/global_asm.rs |  3 ++
+ compiler/rustc_session/src/config.rs          | 50 ++++++++++++++++++-
+ 2 files changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/rustc_codegen_cranelift/src/global_asm.rs b/compiler/rustc_codegen_cranelift/src/global_asm.rs
+index c5b164b..cbc8d3e 100644
+--- a/compiler/rustc_codegen_cranelift/src/global_asm.rs
++++ b/compiler/rustc_codegen_cranelift/src/global_asm.rs
+@@ -244,6 +244,9 @@ pub(crate) fn compile_global_asm(
+         let mut child = Command::new(std::env::current_exe().unwrap())
+             // Avoid a warning about the jobserver fd not being passed
+             .env_remove("CARGO_MAKEFLAGS")
++            // What is below needs unstable features, on a stable compiler too
++            .env("RUSTC_BOOTSTRAP", "1")
++            .env_remove("RUSTC_DEV_BACKEND")
+             .arg("--target")
+             .arg(&config.target)
+             .arg("--crate-type")
+diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
+index 753a4ed..6a381b1 100644
+--- a/compiler/rustc_session/src/config.rs
++++ b/compiler/rustc_session/src/config.rs
+@@ -1754,7 +1754,9 @@ fn parse_jobs_all(
+                 check_upper_limit(frontend, opt_name);
+                 frontend
+             }
+-            None => None, // default to 1 thread irrespectively of `jobs` for now
++            None => default_frontend_jobs(matches).filter(|&n| {
++                jobs.is_none_or(|jobs| n <= jobs.or(NonZero::new(1)).unwrap())
++            }),
+         },
+     };
+     let backend = match matches.opt_str("jobs-backend") {
+@@ -1788,6 +1790,52 @@ fn parse_jobs_all(
+     Jobs { frontend, backend, linker }
+ }
+ 
++/// How many threads the frontend uses when nobody asks for a number: several for a large crate, where they save seconds,
++/// and one for a small crate, where keeping the threads in step costs more than they bring.
++///
++/// `RUSTC_JOBS_FRONTEND` replaces that choice.
++fn default_frontend_jobs(matches: &getopts::Matches) -> Option<NonZero<usize>> {
++    /// Bytes of Rust from which a crate counts as large.
++    const LARGE: u64 = 400_000;
++    /// Past this, the threads mostly wait for each other.
++    const MAX: usize = 8;
++
++    let several = |n: usize| NonZero::new(n).filter(|n| n.get() > 1);
++    if let Ok(n) = std::env::var("RUSTC_JOBS_FRONTEND")
++        && let Ok(n) = n.parse::<u8>()
++    {
++        return several(n.into());
++    }
++
++    fn sources(dir: &Path, seen: &mut u64) {
++        let Ok(entries) = std::fs::read_dir(dir) else { return };
++        for entry in entries.flatten() {
++            if *seen >= LARGE {
++                return;
++            }
++            let Ok(kind) = entry.file_type() else { continue };
++            if kind.is_dir() {
++                sources(&entry.path(), seen);
++            } else if entry.path().extension().is_some_and(|ext| ext == "rs") {
++                *seen += entry.metadata().map_or(0, |m| m.len());
++            }
++        }
++    }
++
++    let [input] = &matches.free[..] else { return None };
++    let input = Path::new(input);
++    // Not a crate that Cargo laid out: it may sit in any directory.
++    if !matches!(input.file_name()?.to_str()?, "lib.rs" | "main.rs") {
++        return None;
++    }
++    let mut seen = 0;
++    sources(input.parent()?, &mut seen);
++    if seen < LARGE {
++        return None;
++    }
++    several(thread::available_parallelism().map_or(1, |n| n.get()).min(MAX))
++}
++
+ // Parse a string passed to one of the `--jobs` options or `-Zthreads`.
+ fn parse_jobs_one(
+     early_dcx: &EarlyDiagCtxt,

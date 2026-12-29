@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:07:52 +0100
+Subject: [PATCH] Assembleur et fonctions variadiques : toujours LLVM
+
+---
+ compiler/rustc_ast_lowering/src/asm.rs |  2 +
+ compiler/rustc_ast_lowering/src/lib.rs |  8 ++++
+ compiler/rustc_interface/src/hybrid.rs | 53 ++++++++++++++++++++++++--
+ 3 files changed, 59 insertions(+), 4 deletions(-)
+
+diff --git a/compiler/rustc_ast_lowering/src/asm.rs b/compiler/rustc_ast_lowering/src/asm.rs
+index 92b3f77..384b120 100644
+--- a/compiler/rustc_ast_lowering/src/asm.rs
++++ b/compiler/rustc_ast_lowering/src/asm.rs
+@@ -27,6 +27,8 @@ impl<'hir> LoweringContext<'_, 'hir> {
+         sp: Span,
+         asm: &InlineAsm,
+     ) -> &'hir hir::InlineAsm<'hir> {
++        crate::NEEDS_LLVM.store(true, std::sync::atomic::Ordering::Relaxed);
++
+         // Rustdoc needs to support asm! from foreign architectures: don't try
+         // lowering the register constraints in this case.
+         let asm_arch =
+diff --git a/compiler/rustc_ast_lowering/src/lib.rs b/compiler/rustc_ast_lowering/src/lib.rs
+index 4bc61a2..5b716e7 100644
+--- a/compiler/rustc_ast_lowering/src/lib.rs
++++ b/compiler/rustc_ast_lowering/src/lib.rs
+@@ -278,6 +278,11 @@ impl<'a, 'hir> PerOwnerLoweringState<'a, 'hir> {
+     }
+ }
+ 
++/// Set when the crate holds something that only the LLVM backend fully supports: assembly, C-variadic functions.
++///
++/// Lowering is the one place that sees all of the crate in every session, incremental or not.
++pub static NEEDS_LLVM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
+ struct LoweringContext<'a, 'hir> {
+     tcx: TyCtxt<'hir>,
+     resolver: &'a ResolverAstLowering<'hir>,
+@@ -1914,6 +1919,9 @@ impl<'hir> LoweringContext<'_, 'hir> {
+         coro: Option<CoroutineMarker>,
+     ) -> &'hir hir::FnDecl<'hir> {
+         let c_variadic = decl.c_variadic();
++        if c_variadic {
++            NEEDS_LLVM.store(true, std::sync::atomic::Ordering::Relaxed);
++        }
+         let mut splatted = decl.splatted();
+ 
+         // Skip the `...` (`CVarArgs`) trailing arguments from the AST,
+diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
+index f98401f..b0e0dcc 100644
+--- a/compiler/rustc_interface/src/hybrid.rs
++++ b/compiler/rustc_interface/src/hybrid.rs
+@@ -6,6 +6,8 @@
+ //! Everything that comes before (`cfg`s, metadata, partitioning) does not depend on that choice.
+ 
+ use std::any::Any;
++use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
++use std::sync::atomic::Ordering;
+ 
+ use rustc_codegen_ssa::traits::CodegenBackend;
+ use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig};
+@@ -247,6 +249,10 @@ impl HybridBackend {
+ 
+ /// Whether Cranelift would have to give up on something in this crate.
+ fn needs_llvm(tcx: TyCtxt<'_>) -> bool {
++    if rustc_ast_lowering::NEEDS_LLVM.load(Ordering::Relaxed) {
++        return true;
++    }
++
+     let partitions = tcx.collect_and_partition_mono_items(());
+ 
+     // Cranelift hands assembly to an external assembler, with fewer kinds of operands.
+@@ -260,8 +266,37 @@ fn needs_llvm(tcx: TyCtxt<'_>) -> bool {
+ 
+     // Vector intrinsics are only reachable through `core::arch` and `core::simd`, whose functions are all inline: the
+     // ones in use are compiled again in this crate.
+-    partitions.all_mono_items.items().any(|&def_id| {
+-        tcx.crate_name(def_id.krate) == sym::core && is_unsupported_vector_function(tcx, def_id)
++    let core = |def_id: DefId| tcx.crate_name(def_id.krate) == sym::core;
++    if partitions
++        .all_mono_items
++        .items()
++        .any(|&def_id| core(def_id) && is_unsupported_vector_function(tcx, def_id))
++    {
++        return true;
++    }
++
++    // What a generic function of another crate brings in. In an incremental build the MIR may not have been loaded, and
++    // loading it all would cost more than it saves: such a crate is one that is being worked on, and Cranelift reports
++    // an error if it meets something it does not support.
++    !tcx.dep_graph.is_fully_enabled()
++        && partitions.all_mono_items.items().any(|&def_id| calls_c_variadic(tcx, def_id))
++}
++
++/// Cranelift only passes integers to C-variadic functions.
++fn calls_c_variadic(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
++    if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn | DefKind::Closure)
++        || !tcx.is_mir_available(def_id)
++    {
++        return false;
++    }
++    let body = tcx.optimized_mir(def_id);
++    body.basic_blocks.iter().any(|block| {
++        let TerminatorKind::Call { func, .. } = &block.terminator().kind else { return false };
++        match func.ty(&body.local_decls, tcx).kind() {
++            ty::FnDef(callee, _) => tcx.is_foreign_item(*callee) && tcx.fn_sig(callee).skip_binder().c_variadic(),
++            ty::FnPtr(_, header) => header.c_variadic(),
++            _ => false,
++        }
+     })
+ }
+ 
+@@ -347,8 +382,18 @@ impl CodegenBackend for HybridBackend {
+     fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn Any> {
+         let cranelift = !tcx.sess.time("choose_backend", || needs_llvm(tcx));
+         info!("{}: cranelift = {cranelift}", tcx.crate_name(LOCAL_CRATE));
+-        let backend = if cranelift { &self.cranelift } else { &self.llvm };
+-        Box::new(Ongoing { cranelift, codegen: backend.codegen_crate(tcx) })
++        let codegen = if cranelift {
++            catch_unwind(AssertUnwindSafe(|| self.cranelift.codegen_crate(tcx))).unwrap_or_else(|e| {
++                tcx.dcx().note(
++                    "the backend for development builds may not support this code: \
++                     set `RUSTC_DEV_BACKEND=llvm` in the environment to do without it",
++                );
++                resume_unwind(e)
++            })
++        } else {
++            self.llvm.codegen_crate(tcx)
++        };
++        Box::new(Ongoing { cranelift, codegen })
+     }
+ 
+     fn join_codegen(

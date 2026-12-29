@@ -1,0 +1,2 @@
+FROM debian:sid-slim
+RUN apt-get update -qq && (apt-cache search '^bolt-[0-9]+' ; B=$(apt-cache search --names-only '^bolt-[0-9]+$' | awk '{print $1}' | sort -V | tail -1); apt-get install -y -qq --no-install-recommends $B >/dev/null && ls /usr/bin | grep -i bolt; ln -s $(ls -d /usr/lib/llvm-*/bin/llvm-bolt | tail -1) /usr/local/bin/llvm-bolt; ln -s $(ls -d /usr/lib/llvm-*/bin/merge-fdata | tail -1) /usr/local/bin/merge-fdata; llvm-bolt --version | head -3)

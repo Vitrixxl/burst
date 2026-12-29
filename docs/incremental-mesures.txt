@@ -1,0 +1,9 @@
+i0         build amorce mur 270.16 s  cpu   0.00 s  instr  404.37 G  cycles  558.68 G  anon  2989 Mo  rss  3144 Mo  défauts 1976733
+i0         build const  mur  47.24 s  cpu  23.91 s  instr   41.30 G  cycles   54.65 G  anon  1834 Mo  rss  2271 Mo  défauts 461602
+i0         build ligne  mur 133.04 s  cpu  72.01 s  instr   85.55 G  cycles  133.41 G  anon  2414 Mo  rss  2883 Mo  défauts 847103
+i0         build appel  mur 132.48 s  cpu  73.31 s  instr  122.54 G  cycles  145.56 G  anon  2442 Mo  rss  2901 Mo  défauts 834801
+i0         build rien   mur 192.51 s  cpu  36.96 s  instr   37.39 G  cycles   58.38 G  anon  1532 Mo  rss  1809 Mo  défauts 652977
+i1         build amorce mur 829.87 s  cpu 372.27 s  instr  406.13 G  cycles  746.63 G  anon  2007 Mo  rss  2041 Mo  défauts 2803175
+i1         build const  mur 126.64 s  cpu  24.11 s  instr   26.76 G  cycles   39.88 G  anon  1070 Mo  rss  1647 Mo  défauts 351325
+ÉCHEC, voir /tmp/minc-erreur.txt
+

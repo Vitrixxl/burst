@@ -1,0 +1,65 @@
+From 15f5875602fca5cba5332d35f47f43da9a909a77 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:17:53 +0100
+Subject: [PATCH 1/2] Bootstrap : RUSTFLAGS_COMPILATEUR, des options pour le
+ compilateur et ses outils, jamais pour la std
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/bootstrap/src/core/builder/cargo.rs | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/bootstrap/src/core/builder/cargo.rs b/src/bootstrap/src/core/builder/cargo.rs
+index 754f4a5..3df888b 100644
+--- a/src/bootstrap/src/core/builder/cargo.rs
++++ b/src/bootstrap/src/core/builder/cargo.rs
+@@ -541,6 +541,15 @@ impl From<Cargo> for BootstrapCommand {
+         cargo.rustflags.propagate_rustflag_envs(cargo.build_compiler_stage);
+         cargo.rustdocflags.propagate_rustflag_envs(cargo.build_compiler_stage);
+ 
++        // Flags for the compiler and its tools alone, whatever the stage: optimizing them must not change the standard
++        // library, which ends up in the programs of users.
++        if matches!(
++            cargo.mode,
++            Mode::Rustc | Mode::Codegen | Mode::ToolRustcPrivate | Mode::ToolTarget
++        ) {
++            cargo.rustflags.env("RUSTFLAGS_COMPILATEUR");
++        }
++
+         cargo.rustdocflags.propagate_cargo_env("RUSTDOCFLAGS");
+ 
+         if cargo.build_compiler_stage == 0 {
+-- 
+2.56.1
+
+
+From 3dfad0d989b872e7526f0f24973e15bb1a3773fd Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 15:05:00 +0100
+Subject: [PATCH 2/2] Bootstrap : les chemins de la std gardent l'empreinte de
+ la version officielle
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/bootstrap/src/core/session.rs | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/bootstrap/src/core/session.rs b/src/bootstrap/src/core/session.rs
+index 4ad04df..b55fdae 100644
+--- a/src/bootstrap/src/core/session.rs
++++ b/src/bootstrap/src/core/session.rs
+@@ -969,7 +969,10 @@ impl Session {
+             return None;
+         }
+ 
+-        let sha = self.rust_sha().unwrap_or(&self.version);
++        // The commit of the release these sources come from, not ours: the paths in messages and backtraces stay the ones
++        // everybody knows, and a new commit does not rebuild every crate.
++        let release = std::fs::read_to_string(self.src.join("git-commit-hash")).ok();
++        let sha = release.as_deref().map(str::trim).or(self.rust_sha()).unwrap_or(&self.version);
+ 
+         match remap_scheme {
+             RemapScheme::Compiler => {
+-- 
+2.56.1
+

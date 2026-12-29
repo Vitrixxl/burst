@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:51:18 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20ne=20lire=20les=20sources=20que=20d?=
+ =?UTF-8?q?es=20crates=20=C3=A0=20recompiler?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ src/tools/cargo/src/compiler/job_queue/mod.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
+index 12396cf..47796bd 100644
+--- a/src/tools/cargo/src/compiler/job_queue/mod.rs
++++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
+@@ -474,7 +474,12 @@ impl<'gctx> JobQueue<'gctx> {
+             }
+         }
+ 
+-        let cost = self.expected_cost(unit);
++        // Looking at the sources takes time too: only for what is going to be compiled.
++        let cost = if job.freshness().is_dirty() {
++            self.expected_cost(unit)
++        } else {
++            0
++        };
+         self.queue.queue(unit.clone(), job, queue_deps, cost);
+         *self.counts.entry(unit.pkg.package_id()).or_insert(0) += 1;
+         Ok(())

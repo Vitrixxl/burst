@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:39:30 +0100
+Subject: [PATCH] =?UTF-8?q?M=C3=A9tadonn=C3=A9es=20anticip=C3=A9es=20:=20n?=
+ =?UTF-8?q?e=20plus=20attendre=20toute=20l'analyse=20pour=20lister=20les?=
+ =?UTF-8?q?=20d=C3=A9finitions?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ compiler/rustc_metadata/src/rmeta/encoder.rs | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/rustc_metadata/src/rmeta/encoder.rs b/compiler/rustc_metadata/src/rmeta/encoder.rs
+index afa5646..20105fc 100644
+--- a/compiler/rustc_metadata/src/rmeta/encoder.rs
++++ b/compiler/rustc_metadata/src/rmeta/encoder.rs
+@@ -521,8 +521,17 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+         }
+     }
+ 
++    /// All the definitions of the crate.
++    ///
++    /// Unlike `TyCtxt::definitions`, this does not wait for `analysis`: the metadata may be written before it
++    /// (`rustc_interface::passes::early_metadata`), once everything that creates definitions has run.
++    fn local_definitions(&self) -> &'tcx rustc_hir::definitions::Definitions {
++        self.tcx.ensure_ok().hir_crate_items(());
++        self.tcx.untracked().definitions.freeze()
++    }
++
+     fn encode_def_path_table(&mut self) {
+-        let defs = self.tcx.definitions();
++        let defs = self.local_definitions();
+         if self.is_proc_macro {
+             for def_id in std::iter::once(CRATE_DEF_ID)
+                 .chain(self.tcx.resolutions(()).proc_macros.iter().copied())
+@@ -1456,7 +1465,8 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+ 
+         let tcx = self.tcx;
+ 
+-        for local_id in tcx.iter_local_def_id() {
++        let count = self.local_definitions().num_definitions();
++        for local_id in (0..count).map(|i| LocalDefId { local_def_index: DefIndex::from_usize(i) }) {
+             let def_id = local_id.to_def_id();
+             let def_kind = tcx.def_kind(local_id);
+             self.tables.def_kind.set_some(def_id.index, def_kind);

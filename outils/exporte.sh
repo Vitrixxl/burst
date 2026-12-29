@@ -1,0 +1,22 @@
+#!/bin/bash
+# exporte.sh : réécrit patches/ depuis les branches git, reprend les scripts de travail, et refuse tout nom privé.
+# local.sed (remplacements) et local.interdit (motifs refusés) sont propres à la machine : ils ne sont pas publiés.
+set -euo pipefail
+ici=$(cd "$(dirname "$0")/.." && pwd); W=${RAPIDE:-$HOME/.cache/rustc-rapide}; cd "$W/src/patch"
+[ -s "$ici/local.interdit" ] || { echo "local.interdit manque : rien n'est exporté"; exit 1; }
+o=$(git rev-list --max-parents=0 rapide); rm -rf "$ici"/patches/*; mkdir -p "$ici/patches/rapide"
+f() { git format-patch -q --no-signature --zero-commit -N -o "$ici/patches/$1" "$2..$1"; }
+f rapide "$o"; : > "$ici/patches/departs"
+for s in incremental coupure final; do git rev-parse -q --verify $s >/dev/null || continue
+  b=$(git merge-base rapide $s); [ "$b" = "$(git rev-parse $s)" ] && continue; mkdir -p "$ici/patches/$s"; f $s "$b"; echo "$s $(git rev-list --count "$o..$b")" >> "$ici/patches/departs"; done
+# Les scripts de travail, sans les noms privés
+for x in agrege.py alterne.sh bench.py compte.c configs-ws2.py critique.py faux.sh fige.sh final.sh inc.py juste.sh pousse.sh profinc.sh quicpu.py reg.sh tableau.py x.sh; do [ -f "$W/$x" ] && cp "$W/$x" "$ici/outils/"; done
+c() { [ -d "$W/$1" ] && rsync -a --delete --exclude target --exclude '*.log' --exclude __pycache__ --exclude 'rustc-ice-*' "$W/$1/" "$ici/$2/" || true; }
+c outils-inc outils/incremental; c final outils/pgo; c alloc outils/alloc; c essai/juste essais/juste; c essai/faux essais/faux; c essai/coupure essais/coupure
+for n in pgo incremental coupure; do [ -f "$W/reprise/$n.md" ] && cp "$W/reprise/$n.md" "$ici/docs/"; done
+cd "$ici"
+# L'adresse de la machine n'a rien à faire dans la signature
+find patches outils -name '*.patch' -exec sed -i -E 's/^From: .*<[^>]*>$/From: rustc-rapide <rustc-rapide@localhost>/' {} +
+L=$(git ls-files -co --exclude-standard); [ -f local.sed ] && sed -i -f local.sed $(grep -lIE . $L)
+if grep -nIiE -f local.interdit $L; then echo "REFUSÉ : ces lignes ne doivent pas être publiées"; exit 1; fi
+echo "propre : $(wc -l <<< "$L") fichiers, $(du -ch $L | tail -1 | cut -f1)"; cat patches/departs

@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:08:21 +0100
+Subject: [PATCH] -Zearly-metadata-always, pour la suite de tests
+
+---
+ compiler/rustc_interface/src/passes.rs | 5 +++--
+ compiler/rustc_session/src/options.rs  | 2 ++
+ 2 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
+index 2685a81..573c8ba 100644
+--- a/compiler/rustc_interface/src/passes.rs
++++ b/compiler/rustc_interface/src/passes.rs
+@@ -1294,11 +1294,12 @@ fn analysis(tcx: TyCtxt<'_>, (): ()) {
+ pub fn early_metadata(tcx: TyCtxt<'_>) -> Option<EncodedMetadata> {
+     let sess = tcx.sess;
+     let types = &sess.opts.output_types;
++    let awaited =
++        types.contains_key(&OutputType::Metadata) && sess.opts.json_artifact_notifications;
+     if !sess.opts.unstable_opts.early_metadata
+-        || !types.contains_key(&OutputType::Metadata)
++        || !(awaited || sess.opts.unstable_opts.early_metadata_always)
+         || !tcx.needs_metadata()
+         || tcx.crate_types().contains(&CrateType::ProcMacro)
+-        || !sess.opts.json_artifact_notifications
+         || sess.opts.test
+         || sess.dcx().has_errors_or_delayed_bugs().is_some()
+     {
+diff --git a/compiler/rustc_session/src/options.rs b/compiler/rustc_session/src/options.rs
+index e25046e..918fc33 100644
+--- a/compiler/rustc_session/src/options.rs
++++ b/compiler/rustc_session/src/options.rs
+@@ -2496,6 +2496,8 @@ options! {
+         "generate Windows EHCont Guard tables"),
+     early_metadata: bool = (true, parse_bool, [UNTRACKED],
+         "write the crate metadata before checking the bodies that are not part of it (default: yes)"),
++    early_metadata_always: bool = (false, parse_bool, [UNTRACKED],
++        "same as `-Zearly-metadata`, even when nothing waits for the metadata -- used for testing (default: no)"),
+     embed_metadata: bool = (true, parse_bool, [TRACKED],
+         "embed metadata in rlibs and dylibs (default: yes)"),
+     embed_source: bool = (false, parse_bool, [TRACKED],

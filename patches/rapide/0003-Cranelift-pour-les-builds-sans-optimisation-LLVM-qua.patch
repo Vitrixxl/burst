@@ -1,0 +1,545 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 13:47:18 +0100
+Subject: [PATCH] Cranelift pour les builds sans optimisation, LLVM quand il le
+ faut
+
+---
+ compiler/rustc_codegen_cranelift/Cargo.toml |   2 +
+ compiler/rustc_hir_analysis/src/lib.rs      |  21 ++
+ compiler/rustc_interface/src/hybrid.rs      | 390 ++++++++++++++++++++
+ compiler/rustc_interface/src/interface.rs   |  15 +-
+ compiler/rustc_interface/src/lib.rs         |   2 +
+ compiler/rustc_interface/src/util.rs        |  29 ++
+ 6 files changed, 453 insertions(+), 6 deletions(-)
+ create mode 100644 compiler/rustc_interface/src/hybrid.rs
+
+diff --git a/compiler/rustc_codegen_cranelift/Cargo.toml b/compiler/rustc_codegen_cranelift/Cargo.toml
+index ca03be2..48ccd27 100644
+--- a/compiler/rustc_codegen_cranelift/Cargo.toml
++++ b/compiler/rustc_codegen_cranelift/Cargo.toml
+@@ -42,6 +42,8 @@ smallvec = "1.8.1"
+ #gimli = { path = "../" }
+ 
+ [features]
++# A build that lets a panic unwind has to keep doing it, whichever backend it goes through.
++default = ["unwinding"]
+ # Enable features not ready to be enabled when compiling as part of rustc
+ unstable-features = ["jit", "inline_asm_sym"]
+ jit = ["cranelift-jit", "libloading"]
+diff --git a/compiler/rustc_hir_analysis/src/lib.rs b/compiler/rustc_hir_analysis/src/lib.rs
+index 9bb3770..3c33851 100644
+--- a/compiler/rustc_hir_analysis/src/lib.rs
++++ b/compiler/rustc_hir_analysis/src/lib.rs
+@@ -159,8 +159,14 @@ pub fn check_items(tcx: TyCtxt<'_>) {
+         // first: see the comment in `check_crate`.
+         if tcx.is_closure_like(item_def_id.to_def_id()) {
+             let root = tcx.typeck_root_def_id_local(item_def_id);
++            typeck_enclosing_bodies(tcx, root);
+             tcx.ensure_ok().typeck(root);
+         }
++        // All anon consts are part of the metadata, and the type of one that is a const argument is only known once the
++        // body around it has been type-checked.
++        if tcx.def_kind(item_def_id) == DefKind::AnonConst {
++            typeck_enclosing_bodies(tcx, item_def_id);
++        }
+     });
+ 
+     // Not parallel, for the same reason as in `check_crate`.
+@@ -171,6 +177,21 @@ pub fn check_items(tcx: TyCtxt<'_>) {
+     });
+ }
+ 
++/// Type-checks the bodies around `def_id`, from the outermost one in: each feeds the types of the anon consts it holds.
++fn typeck_enclosing_bodies(tcx: TyCtxt<'_>, def_id: LocalDefId) {
++    let mut around = vec![];
++    let mut at = def_id;
++    while let Some(parent) = tcx.opt_local_parent(at) {
++        if tcx.hir_maybe_body_owned_by(parent).is_some() && !tcx.is_typeck_child(parent.to_def_id()) {
++            around.push(parent);
++        }
++        at = parent;
++    }
++    for parent in around.into_iter().rev() {
++        tcx.ensure_ok().typeck(parent);
++    }
++}
++
+ fn check_coherence(tcx: TyCtxt<'_>) {
+     tcx.sess.time("coherence_checking", || {
+         // When discarding query call results, use an explicit type to indicate
+diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
+new file mode 100644
+index 0000000..f98401f
+--- /dev/null
++++ b/compiler/rustc_interface/src/hybrid.rs
+@@ -0,0 +1,390 @@
++//! The backend used for unoptimized builds: Cranelift where it can, LLVM where it cannot.
++//!
++//! Cranelift generates unoptimized code several times faster than LLVM, but it lacks some vector intrinsics, which it
++//! would replace with a trap at run time. So the choice is made crate by crate, once it is known what has to be compiled
++//! and before anything is: a crate that uses something Cranelift does not know goes to LLVM, in the same process.
++//! Everything that comes before (`cfg`s, metadata, partitioning) does not depend on that choice.
++
++use std::any::Any;
++
++use rustc_codegen_ssa::traits::CodegenBackend;
++use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig};
++use rustc_hir::def::DefKind;
++use rustc_metadata::EncodedMetadata;
++use rustc_middle::dep_graph::WorkProductMap;
++use rustc_middle::mir::TerminatorKind;
++use rustc_middle::mono::MonoItem;
++use rustc_middle::ty::{self, TyCtxt};
++use rustc_middle::util::Providers;
++use rustc_session::config::{
++    InstrumentCoverage, LtoCli, OptLevel, OutputFilenames, OutputType, PrintRequest,
++};
++use rustc_session::{CodegenBackendInit, EarlySession, IncrCompSession, Session};
++use rustc_span::def_id::{DefId, LOCAL_CRATE};
++use rustc_span::sym;
++use rustc_structures::CrateType;
++use tracing::info;
++
++/// The LLVM intrinsics that `rustc_codegen_cranelift` implements for x86-64 (`src/intrinsics/llvm.rs` and `llvm_x86.rs`).
++/// One that is missing here only costs time.
++const LLVM_INTRINSICS: &[&str] = &[
++    "llvm.fptosi.sat.v4i32.v4f32",
++    "llvm.prefetch.p0",
++    "llvm.x86.addcarry.32",
++    "llvm.x86.addcarry.64",
++    "llvm.x86.addcarryx.u32",
++    "llvm.x86.addcarryx.u64",
++    "llvm.x86.aesni.aesdec",
++    "llvm.x86.aesni.aesdeclast",
++    "llvm.x86.aesni.aesenc",
++    "llvm.x86.aesni.aesenclast",
++    "llvm.x86.aesni.aesimc",
++    "llvm.x86.aesni.aeskeygenassist",
++    "llvm.x86.avx.ldu.dq.256",
++    "llvm.x86.avx.ptestz.256",
++    "llvm.x86.avx.vperm2f128.pd.256",
++    "llvm.x86.avx.vperm2f128.ps.256",
++    "llvm.x86.avx.vzeroupper",
++    "llvm.x86.avx2.gather.d.d",
++    "llvm.x86.avx2.gather.d.d.256",
++    "llvm.x86.avx2.gather.d.pd",
++    "llvm.x86.avx2.gather.d.pd.256",
++    "llvm.x86.avx2.gather.d.ps",
++    "llvm.x86.avx2.gather.d.ps.256",
++    "llvm.x86.avx2.gather.d.q",
++    "llvm.x86.avx2.gather.d.q.256",
++    "llvm.x86.avx2.gather.q.d",
++    "llvm.x86.avx2.gather.q.d.256",
++    "llvm.x86.avx2.gather.q.pd",
++    "llvm.x86.avx2.gather.q.pd.256",
++    "llvm.x86.avx2.gather.q.ps",
++    "llvm.x86.avx2.gather.q.ps.256",
++    "llvm.x86.avx2.gather.q.q",
++    "llvm.x86.avx2.gather.q.q.256",
++    "llvm.x86.avx2.packssdw",
++    "llvm.x86.avx2.packsswb",
++    "llvm.x86.avx2.packusdw",
++    "llvm.x86.avx2.packuswb",
++    "llvm.x86.avx2.permd",
++    "llvm.x86.avx2.pmadd.ub.sw",
++    "llvm.x86.avx2.pmadd.wd",
++    "llvm.x86.avx2.psad.bw",
++    "llvm.x86.avx2.pshuf.b",
++    "llvm.x86.avx2.vperm2i128",
++    "llvm.x86.pclmulqdq",
++    "llvm.x86.rdtsc",
++    "llvm.x86.sha1msg1",
++    "llvm.x86.sha1msg2",
++    "llvm.x86.sha1nexte",
++    "llvm.x86.sha1rnds4",
++    "llvm.x86.sha256msg1",
++    "llvm.x86.sha256msg2",
++    "llvm.x86.sha256rnds2",
++    "llvm.x86.sse.cmp.ps",
++    "llvm.x86.sse.max.ps",
++    "llvm.x86.sse.min.ps",
++    "llvm.x86.sse2.cmp.pd",
++    "llvm.x86.sse2.cvtps2dq",
++    "llvm.x86.sse2.cvttps2dq",
++    "llvm.x86.sse2.packssdw.128",
++    "llvm.x86.sse2.packsswb.128",
++    "llvm.x86.sse2.packuswb.128",
++    "llvm.x86.sse2.pause",
++    "llvm.x86.sse2.pavg.b",
++    "llvm.x86.sse2.pavg.w",
++    "llvm.x86.sse2.pmadd.wd",
++    "llvm.x86.sse2.psad.bw",
++    "llvm.x86.sse2.psra.w",
++    "llvm.x86.sse3.ldu.dq",
++    "llvm.x86.sse41.packusdw",
++    "llvm.x86.sse42.crc32.32.16",
++    "llvm.x86.sse42.crc32.32.32",
++    "llvm.x86.sse42.crc32.32.8",
++    "llvm.x86.sse42.crc32.64.64",
++    "llvm.x86.sse42.pcmpestri128",
++    "llvm.x86.sse42.pcmpestrm128",
++    "llvm.x86.ssse3.pabs.b.128",
++    "llvm.x86.ssse3.pabs.d.128",
++    "llvm.x86.ssse3.pabs.w.128",
++    "llvm.x86.ssse3.pmadd.ub.sw.128",
++    "llvm.x86.ssse3.pmul.hr.sw.128",
++    "llvm.x86.ssse3.pshuf.b.128",
++    "llvm.x86.subborrow.32",
++    "llvm.x86.subborrow.64",
++    "llvm.x86.vcvtps2ph.128",
++    "llvm.x86.xgetbv",
++];
++
++/// Same, by prefix.
++const LLVM_INTRINSIC_PREFIXES: &[&str] = &[
++    "llvm.ctlz.v",
++    "llvm.ctpop.v",
++    "llvm.fma.v",
++    "llvm.roundeven.v",
++];
++
++/// The `simd_*` intrinsics that `rustc_codegen_cranelift` implements (`src/intrinsics/simd.rs`).
++const SIMD_INTRINSICS: &[&str] = &[
++    "simd_add",
++    "simd_and",
++    "simd_arith_offset",
++    "simd_as",
++    "simd_bitmask",
++    "simd_bitreverse",
++    "simd_bswap",
++    "simd_cast",
++    "simd_cast_ptr",
++    "simd_ceil",
++    "simd_ctlz",
++    "simd_ctpop",
++    "simd_cttz",
++    "simd_div",
++    "simd_eq",
++    "simd_expose_provenance",
++    "simd_extract",
++    "simd_extract_dyn",
++    "simd_fabs",
++    "simd_fcos",
++    "simd_fexp",
++    "simd_fexp2",
++    "simd_flog",
++    "simd_flog10",
++    "simd_flog2",
++    "simd_floor",
++    "simd_fma",
++    "simd_fsin",
++    "simd_fsqrt",
++    "simd_gather",
++    "simd_ge",
++    "simd_gt",
++    "simd_insert",
++    "simd_insert_dyn",
++    "simd_le",
++    "simd_lt",
++    "simd_masked_load",
++    "simd_masked_store",
++    "simd_maximum_number_nsz",
++    "simd_minimum_number_nsz",
++    "simd_mul",
++    "simd_ne",
++    "simd_neg",
++    "simd_or",
++    "simd_reduce_add_ordered",
++    "simd_reduce_add_unordered",
++    "simd_reduce_all",
++    "simd_reduce_and",
++    "simd_reduce_any",
++    "simd_reduce_max",
++    "simd_reduce_min",
++    "simd_reduce_mul_ordered",
++    "simd_reduce_mul_unordered",
++    "simd_reduce_or",
++    "simd_reduce_xor",
++    "simd_relaxed_fma",
++    "simd_rem",
++    "simd_round",
++    "simd_round_ties_even",
++    "simd_saturating_add",
++    "simd_saturating_sub",
++    "simd_scatter",
++    "simd_select",
++    "simd_select_bitmask",
++    "simd_shl",
++    "simd_shr",
++    "simd_shuffle",
++    "simd_shuffle_const_generic",
++    "simd_splat",
++    "simd_sub",
++    "simd_trunc",
++    "simd_with_exposed_provenance",
++    "simd_xor",
++];
++
++pub(crate) struct HybridBackend {
++    llvm: Box<dyn CodegenBackend>,
++    cranelift: Box<dyn CodegenBackend>,
++}
++
++/// What `codegen_crate` started, and with which backend.
++struct Ongoing {
++    cranelift: bool,
++    codegen: Box<dyn Any>,
++}
++
++impl HybridBackend {
++    pub(crate) fn new(llvm: Box<dyn CodegenBackend>, cranelift: Box<dyn CodegenBackend>) -> Self {
++        HybridBackend { llvm, cranelift }
++    }
++
++    /// Whether this session only asks for things that both backends do the same way.
++    pub(crate) fn is_eligible(sess: &EarlySession) -> bool {
++        let opts = &sess.opts;
++        let cg = &opts.cg;
++        let unstable = &opts.unstable_opts;
++        &*sess.target.llvm_target == "x86_64-unknown-linux-gnu"
++            && opts.optimize == OptLevel::No
++            && matches!(cg.lto, LtoCli::Unspecified | LtoCli::No)
++            && !cg.linker_plugin_lto.enabled()
++            && cg.instrument_coverage() == InstrumentCoverage::No
++            && !cg.profile_generate.enabled()
++            && cg.profile_use.is_none()
++            && cg.target_cpu.is_none()
++            && cg.target_feature.is_empty()
++            && cg.llvm_args.is_empty()
++            && cg.passes.is_empty()
++            && cg.relocation_model.is_none()
++            && cg.code_model.is_none()
++            && unstable.sanitizer.is_empty()
++            && unstable.offload.is_empty()
++            && unstable.autodiff.is_empty()
++            && !unstable.build_sdylib_interface
++            && opts.output_types.contains_key(&OutputType::Exe)
++            && opts.output_types.keys().all(|t| {
++                matches!(t, OutputType::Metadata | OutputType::DepInfo | OutputType::Exe)
++            })
++    }
++}
++
++/// Whether Cranelift would have to give up on something in this crate.
++fn needs_llvm(tcx: TyCtxt<'_>) -> bool {
++    let partitions = tcx.collect_and_partition_mono_items(());
++
++    // Cranelift hands assembly to an external assembler, with fewer kinds of operands.
++    if partitions
++        .codegen_units
++        .iter()
++        .any(|cgu| cgu.items().keys().any(|item| matches!(item, MonoItem::GlobalAsm(_))))
++    {
++        return true;
++    }
++
++    // Vector intrinsics are only reachable through `core::arch` and `core::simd`, whose functions are all inline: the
++    // ones in use are compiled again in this crate.
++    partitions.all_mono_items.items().any(|&def_id| {
++        tcx.crate_name(def_id.krate) == sym::core && is_unsupported_vector_function(tcx, def_id)
++    })
++}
++
++fn is_unsupported_vector_function(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
++    if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn)
++        || !tcx.is_mir_available(def_id)
++    {
++        return false;
++    }
++    let body = tcx.optimized_mir(def_id);
++    body.basic_blocks.iter().any(|block| {
++        let func = match &block.terminator().kind {
++            TerminatorKind::Call { func, .. } | TerminatorKind::TailCall { func, .. } => func,
++            _ => return false,
++        };
++        let ty::FnDef(callee, _) = *func.ty(&body.local_decls, tcx).kind() else { return false };
++        if tcx.is_foreign_item(callee) {
++            let Some(name) = tcx.codegen_fn_attrs(callee).symbol_name else { return false };
++            let name = name.as_str();
++            name.starts_with("llvm.")
++                && !LLVM_INTRINSICS.contains(&name)
++                && !LLVM_INTRINSIC_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
++        } else if let Some(intrinsic) = tcx.intrinsic(callee) {
++            let name = intrinsic.name.as_str();
++            name.starts_with("simd_") && !SIMD_INTRINSICS.contains(&name)
++        } else {
++            false
++        }
++    })
++}
++
++impl CodegenBackend for HybridBackend {
++    fn name(&self) -> &'static str {
++        self.llvm.name()
++    }
++
++    fn init(&mut self, sess: &EarlySession) -> CodegenBackendInit {
++        self.cranelift.init(sess);
++        CodegenBackendInit {
++            // The fallback bodies that only LLVM can do without: they have to be there for Cranelift.
++            replaced_intrinsics: vec![],
++            fallback_intrinsics: vec![sym::type_id_eq],
++            ..self.llvm.init(sess)
++        }
++    }
++
++    fn print(&self, req: &PrintRequest, out: &mut String, sess: &Session) {
++        self.llvm.print(req, out, sess)
++    }
++
++    fn target_config(&self, sess: &EarlySession) -> TargetConfig {
++        self.llvm.target_config(sess)
++    }
++
++    fn supported_crate_types(&self, sess: &Session) -> Vec<CrateType> {
++        self.llvm.supported_crate_types(sess)
++    }
++
++    fn print_passes(&self) {
++        self.llvm.print_passes()
++    }
++
++    fn print_version(&self) {
++        self.llvm.print_version()
++    }
++
++    fn has_zstd(&self) -> bool {
++        self.llvm.has_zstd()
++    }
++
++    fn has_mnemonic(&self, sess: &Session, mnemonic: &str) -> bool {
++        self.llvm.has_mnemonic(sess, mnemonic)
++    }
++
++    fn provide(&self, providers: &mut Providers) {
++        self.llvm.provide(providers)
++    }
++
++    fn target_cpu(&self, sess: &Session) -> String {
++        self.llvm.target_cpu(sess)
++    }
++
++    fn codegen_crate<'tcx>(&self, tcx: TyCtxt<'tcx>) -> Box<dyn Any> {
++        let cranelift = !tcx.sess.time("choose_backend", || needs_llvm(tcx));
++        info!("{}: cranelift = {cranelift}", tcx.crate_name(LOCAL_CRATE));
++        let backend = if cranelift { &self.cranelift } else { &self.llvm };
++        Box::new(Ongoing { cranelift, codegen: backend.codegen_crate(tcx) })
++    }
++
++    fn join_codegen(
++        &self,
++        ongoing_codegen: Box<dyn Any>,
++        sess: &Session,
++        incr_comp_session: Option<&IncrCompSession>,
++        outputs: &OutputFilenames,
++        crate_info: &CrateInfo,
++    ) -> (CompiledModules, WorkProductMap) {
++        let ongoing =
++            ongoing_codegen.downcast::<Ongoing>().expect("not started by the hybrid backend");
++        let backend = if ongoing.cranelift { &self.cranelift } else { &self.llvm };
++        backend.join_codegen(ongoing.codegen, sess, incr_comp_session, outputs, crate_info)
++    }
++
++    fn print_pass_timings(&self) {
++        self.llvm.print_pass_timings()
++    }
++
++    fn print_statistics(&self) {
++        self.llvm.print_statistics()
++    }
++
++    fn print_statistics_json(&self) -> String {
++        self.llvm.print_statistics_json()
++    }
++
++    fn link(
++        &self,
++        sess: &Session,
++        compiled_modules: CompiledModules,
++        crate_info: CrateInfo,
++        metadata: EncodedMetadata,
++        outputs: &OutputFilenames,
++    ) {
++        self.llvm.link(sess, compiled_modules, crate_info, metadata, outputs)
++    }
++}
+diff --git a/compiler/rustc_interface/src/interface.rs b/compiler/rustc_interface/src/interface.rs
+index 3e73bdb..7532c94 100644
+--- a/compiler/rustc_interface/src/interface.rs
++++ b/compiler/rustc_interface/src/interface.rs
+@@ -422,12 +422,15 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
+                 rustc_session::build_early_session(config.opts, target, config.ice_file);
+ 
+             let mut codegen_backend = match config.make_codegen_backend {
+-                None => util::get_codegen_backend(
+-                    &early_dcx,
+-                    &early_sess.opts.sysroot,
+-                    early_sess.opts.unstable_opts.codegen_backend.as_deref(),
+-                    &early_sess.target,
+-                ),
++                None => match util::get_hybrid_backend(&early_sess) {
++                    Some(backend) => backend,
++                    None => util::get_codegen_backend(
++                        &early_dcx,
++                        &early_sess.opts.sysroot,
++                        early_sess.opts.unstable_opts.codegen_backend.as_deref(),
++                        &early_sess.target,
++                    ),
++                },
+                 Some(make_codegen_backend) => {
+                     // N.B. `make_codegen_backend` takes precedence over
+                     // `target.default_codegen_backend`, which is ignored in this case.
+diff --git a/compiler/rustc_interface/src/lib.rs b/compiler/rustc_interface/src/lib.rs
+index 3bbe790..dfbd6bd 100644
+--- a/compiler/rustc_interface/src/lib.rs
++++ b/compiler/rustc_interface/src/lib.rs
+@@ -7,6 +7,8 @@
+ 
+ mod callbacks;
+ pub mod diagnostics;
++#[cfg(feature = "llvm")]
++mod hybrid;
+ pub mod interface;
+ mod limits;
+ pub mod passes;
+diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
+index 912f139..c2b1db3 100644
+--- a/compiler/rustc_interface/src/util.rs
++++ b/compiler/rustc_interface/src/util.rs
+@@ -397,6 +397,35 @@ pub fn get_codegen_backend(
+     unsafe { load() }
+ }
+ 
++/// Cranelift with LLVM as a fallback, when nothing asks for a given backend and the build is an unoptimized one.
++///
++/// `RUSTC_DEV_BACKEND=llvm` goes back to LLVM alone.
++pub(crate) fn get_hybrid_backend(sess: &EarlySession) -> Option<Box<dyn CodegenBackend>> {
++    #[cfg(feature = "llvm")]
++    if sess.opts.unstable_opts.codegen_backend.is_none()
++        && sess.target.default_codegen_backend.is_none()
++        && crate::hybrid::HybridBackend::is_eligible(sess)
++        && env::var_os("RUSTC_DEV_BACKEND").is_none_or(|b| b != "llvm")
++    {
++        let dir = filesearch::make_target_lib_path(sess.opts.sysroot.path(), host_tuple())
++            .with_file_name("codegen-backends");
++        let name = format!(
++            "{DLL_PREFIX}rustc_codegen_cranelift-{}{DLL_SUFFIX}",
++            env!("CFG_RELEASE")
++        );
++        let path = dir.join(name);
++        if path.exists() {
++            let early_dcx = EarlyDiagCtxt::new(sess.opts.error_format);
++            let cranelift = load_backend_from_dylib(&early_dcx, &path)();
++            return Some(Box::new(crate::hybrid::HybridBackend::new(
++                rustc_codegen_llvm::LlvmCodegenBackend::new(),
++                cranelift,
++            )));
++        }
++    }
++    None
++}
++
+ pub struct DummyCodegenBackend;
+ 
+ impl CodegenBackend for DummyCodegenBackend {

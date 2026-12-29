@@ -1,0 +1,9 @@
+[package]
+name = "prog"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+haut = { path = "../haut" }
+milieu = { path = "../milieu" }
+mac = { path = "../mac" }
+bas = { path = "../bas", features = [] }
