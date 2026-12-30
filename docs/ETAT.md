@@ -1,7 +1,7 @@
 # Où en est le travail (30 décembre 2026, 7 h)
 
-**La cible (÷ 4) n'est pas atteinte, et rien n'est installé chez l'utilisateur.** Mais les quatre branches sont réunies, passent presque toutes les suites officielles, et une
-modification dans une grosse crate coûte deux fois moins.
+**La cible (÷ 4) n'est pas atteinte : on est entre ÷ 1,6 et ÷ 3 selon le cas, et la RAM monte encore à froid.** Rien n'est installé chez l'utilisateur. La première chaîne complète et optimisée existe
+(`tout-v3`).
 
 ## En bref
 - La branche **`tout`** réunit `rapide`, `coupure`, `incremental` et `final`. Dernière chaîne entièrement vérifiée : **`t5`**. `t6` y ajoute le rendu de la mémoire avant l'édition de liens et l'ordre fixe de Cargo ; elle passe les essais courts et `valide.sh`.
@@ -14,7 +14,25 @@ modification dans une grosse crate coûte deux fois moins.
 | `coupure` | ne pas recompiler les crates dépendantes | [coupure.md](coupure.md) |
 | `final` | construire le compilateur avec PGO et BOLT | [pgo.md](pgo.md) |
 
-## Mesures
+## Mesures de `tout-v3` (PGO, ThinLTO, BOLT)
+Contre le rustc actuel de l'utilisateur, sur `workstation` au calme (`autres` de 1 à 5 %), un passage.
+
+| Grosse crate de 106 000 lignes, rustc seul | Instructions | CPU | RAM |
+|---|---|---|---|
+| à froid | 486 → 299 G (÷ 1,6) | 148 → 80 s | 3405 → 3127 Mo |
+| une constante | 41,6 → 21,3 G (÷ 2,0) | 8,8 → 4,6 s | 1811 → 1144 Mo |
+| **une ligne de plus** | 100,5 → 33,8 G (**÷ 3,0**) | 22,9 → 7,9 s | 2532 → 1410 Mo |
+| un appel générique de plus | 149,8 → 57,5 G (÷ 2,6) | 37,7 → 13,3 s | 2824 → 1805 Mo |
+| rien (lignes vides) | 37,0 → 15,2 G (÷ 2,4) | 8,0 → 3,1 s | 1695 → 822 Mo |
+
+| `hub`, tous les processus | Temps | CPU | Instructions | RAM de pointe |
+|---|---|---|---|---|
+| à froid | 71,6 → 38,4 s (÷ 1,9) | 575 → 278 s | 1130 → 633 G | 1374 → **1625 Mo** |
+| `check` à froid | 36,6 → 20,6 s (÷ 1,8) | 303 → 186 s | 577 → 404 G | 1072 → **1542 Mo** |
+| `check` après une modification | 0,94 → 0,40 s (÷ 2,4) | 1,4 → 0,4 s | 5,1 → 1,9 G | 122 → 128 Mo |
+| après une modification | faussé par le disque | 3,2 → 1,9 s | 23,2 → 14,0 G | 937 → 732 Mo |
+
+## Mesures des chaînes non optimisées
 Contre le rustc actuel de l'utilisateur (`tc/base`, sans PGO, allocateur de glibc). **Fiables : instructions et RAM.** Les temps viennent de machines partagées.
 
 **Une grosse crate de 106 000 lignes** (`mesure-fleet.sh`), rustc seul, `t4` :
@@ -78,9 +96,9 @@ converti en `i128` donnait 0 quand la fonction de libgcc était liée à la plac
 - Un `rmeta` incrémental diffère de celui à froid, avec l'officiel aussi. Les chemins des sources et de la cible finissent dans les fichiers : ne comparer que des builds faits au même endroit.
 
 ## À faire, dans l'ordre
-1. **Mesurer `tout-v3`**, la première chaîne complète avec PGO, ThinLTO et BOLT (`final.sh`, sur `workstation`) : rustc, cargo, clippy, rustfmt, rustdoc, std gnu, musl et i686. Elle passe `juste.sh`
-   (Cranelift et LLVM) et `faux.sh`. Durées : instrumentation 6 min, entraînement 20, rustc et outils 10 à 21, std 2, BOLT 10. **BOLT par instrumentation demande plus de 16 Go** : il échantillonne donc
-   un entraînement normal avec `perf` et les compteurs de branches (processeur Intel). Lui passer ensuite les suites officielles.
+1. **La RAM à froid** : +18 % en `build`, +44 % en `check` sur `hub`. Chaque rustc prend moins ou autant ; il y en a plus en même temps. Piste : que Cargo tienne compte de la mémoire avant d'en lancer un de plus.
+   Et passer les suites officielles sur `tout-v3`. Durées de `final.sh` : instrumentation 6 min, entraînement 20, rustc et outils 10 à 21, std 2, BOLT 10. BOLT par instrumentation demande plus de 16 Go :
+   il échantillonne donc un entraînement normal avec `perf` et les compteurs de branches (processeur Intel).
 2. Refaire l'entraînement quand le code ne bouge plus : une dizaine de fonctions modifiées depuis n'ont plus de profil, dont `Span::prepare_to_combine`, très chaude.
 3. Regarder la RAM de `--release` sur `hub` : 1800 → 2121 Mo, pour 179 → 137 s et −23 % d'instructions (un passage ; le gain vient sans doute du LLVM officiel, déjà optimisé).
 4. `natif` (`t6`, après une modification) : 25,4 → 22,4 G et 629 → 587 Mo en `build` ; 3,6 → 3,3 G et 249 → 215 Mo en `check`. Jamais mesuré à froid.
