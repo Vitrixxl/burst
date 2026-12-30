@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:15:57 +0100
+Subject: [PATCH] =?UTF-8?q?Magasin=20:=20un=20script=20imbriqu=C3=A9=20ou?=
+ =?UTF-8?q?=20en=20cours=20ailleurs,=20et=20de=20quoi=20passer=20toute=20l?=
+ =?UTF-8?q?a=20suite=20de=20Cargo=20avec=20le=20magasin?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/src/compiler/custom_build.rs  | 20 ++++++--
+ src/tools/cargo/src/compiler/magasin/mod.rs   | 47 +++++++++++++------
+ .../src/compiler/magasin/surroundings.rs      | 10 +++-
+ 3 files changed, 55 insertions(+), 22 deletions(-)
+
+diff --git a/src/tools/cargo/src/compiler/custom_build.rs b/src/tools/cargo/src/compiler/custom_build.rs
+index 7d2831b..08c66ca 100644
+--- a/src/tools/cargo/src/compiler/custom_build.rs
++++ b/src/tools/cargo/src/compiler/custom_build.rs
+@@ -333,7 +333,7 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+     let script_out_dir = script_out_dir(build_runner, unit);
+     let run_dir = build_runner.files().build_script_run_dir(unit);
+     let dirty = script_work(build_runner, unit, &script_out_dir, &run_dir, None)?;
+-    let fresh = fresh_work(build_runner, unit);
++    let fresh = fresh_work(build_runner, unit, true);
+ 
+     let mut job = fingerprint::prepare_target(build_runner, unit, false)?;
+     if job.freshness().is_dirty() {
+@@ -768,10 +768,19 @@ pub(super) fn script_work(
+     }))
+ }
+ 
+-/// The work of a build script that doesn't need to run, because the output of a previous run is there.
+-pub(super) fn fresh_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> Work {
+-    let (prev_output, prev_script_out_dir) = prev_build_output(build_runner, unit);
++/// The work of a build script that doesn't need to run, because the output of a previous run is there, now or, if not
++/// `is_there`, only when this work begins.
++pub(super) fn fresh_work(
++    build_runner: &mut BuildRunner<'_, '_>,
++    unit: &Unit,
++    is_there: bool,
++) -> Work {
+     let script_out_dir = script_out_dir(build_runner, unit);
++    let (prev_output, prev_script_out_dir) = if is_there {
++        prev_build_output(build_runner, unit)
++    } else {
++        (None, script_out_dir.clone())
++    };
+     let output_file = BuildScriptRunFiles::for_unit(build_runner, unit).stdout;
+     let library_name = unit.pkg.library().map(|t| t.crate_name());
+     let pkg_descr = unit.pkg.to_string();
+@@ -1387,7 +1396,8 @@ pub fn build_map(build_runner: &mut BuildRunner<'_, '_>) -> CargoResult<()> {
+             }
+         }
+ 
+-        if unit.mode.is_run_custom_build() {
++        // The store knows by itself what a build script depends on.
++        if unit.mode.is_run_custom_build() && build_runner.files().place(unit).is_none() {
+             parse_previous_explicit_deps(build_runner, unit);
+         }
+ 
+diff --git a/src/tools/cargo/src/compiler/magasin/mod.rs b/src/tools/cargo/src/compiler/magasin/mod.rs
+index f547d46..528674d 100644
+--- a/src/tools/cargo/src/compiler/magasin/mod.rs
++++ b/src/tools/cargo/src/compiler/magasin/mod.rs
+@@ -192,7 +192,11 @@ fn root(build_runner: &BuildRunner<'_, '_>) -> Option<PathBuf> {
+         Some("1") => gctx.home().as_path_unlocked().join("magasin"),
+         Some(_) => return None,
+         // The test suite of Cargo says where each file is expected.
+-        None if gctx.get_env("__CARGO_TEST_ROOT").is_ok() => return None,
++        None if gctx.get_env("__CARGO_TEST_ROOT").is_ok()
++            && gctx.get_env("__CARGO_TEST_MAGASIN").is_err() =>
++        {
++            return None;
++        }
+         None => gctx.home().as_path_unlocked().join("magasin"),
+     };
+     let is_usual = cfg!(target_os = "linux")
+@@ -598,8 +602,8 @@ struct Builder {
+ enum Source {
+     /// The information that Cargo keeps from what rustc says.
+     DepInfo { path: PathBuf, build_root: PathBuf },
+-    /// The output of the build script that has just run.
+-    Script(Arc<Mutex<Option<BuildOutput>>>),
++    /// The output of the build script that has just run, and the variables that Cargo gives it.
++    Script(Arc<Mutex<Option<BuildOutput>>>, HashSet<String>),
+ }
+ 
+ /// The job for a unit that is in the store.
+@@ -617,7 +621,7 @@ pub fn job(
+     };
+ 
+     let fresh = if runs_script {
+-        custom_build::fresh_work(build_runner, unit)
++        custom_build::fresh_work(build_runner, unit, place.is_built())
+     } else {
+         super::fresh_work(build_runner, unit)?
+     };
+@@ -653,7 +657,16 @@ pub fn job(
+             .collect::<CargoResult<_>>()?
+     };
+     let source = if runs_script {
+-        Source::Script(output)
++        let magasin = build_runner.magasin.as_ref().unwrap();
++        let cmd = custom_build::script_command(build_runner, unit)?;
++        let given = cmd
++            .get_envs()
++            .keys()
++            .filter(|name| !magasin.surroundings.is_configured(name))
++            .cloned()
++            .chain(["OUT_DIR".to_string()])
++            .collect();
++        Source::Script(output, given)
+     } else {
+         Source::DepInfo {
+             path: fingerprint::dep_info_loc(build_runner, unit),
+@@ -717,14 +730,12 @@ impl Builder {
+         let started = SystemTime::now();
+         match self.source {
+             Source::DepInfo { .. } => {
+-                if let Err(error) = work.call(state) {
+-                    entry::clear(dir)?;
+-                    return Err(error);
+-                }
++                // If it fails, what is there stays: others can already be reading the metadata.
++                work.call(state)?;
+                 self.complete(dir, nonce, started);
+                 self.check_macro()
+             }
+-            Source::Script(_) => {
++            Source::Script(..) => {
+                 self.run_script(state, dir, work)?;
+                 self.complete(dir, nonce, started);
+                 fresh.call(state)
+@@ -790,7 +801,7 @@ impl Builder {
+             entry::clear(dir)?;
+             return self.exclude(Exclusion::Unsuitable);
+         }
+-        let Source::Script(output) = &self.source else {
++        let Source::Script(output, _) = &self.source else {
+             unreachable!()
+         };
+         let output = output.lock().unwrap();
+@@ -830,7 +841,7 @@ impl Builder {
+ 
+     /// Whether the result of someone else is good for this project too.
+     fn agrees_with(&self, entry: &Entry) -> bool {
+-        let is_script = matches!(self.source, Source::Script(_));
++        let is_script = matches!(self.source, Source::Script(..));
+         entry.deps == self.deps()
+             && entry.reads_the_same(&self.surroundings)
+             && entry.files_are_the_same()
+@@ -853,7 +864,7 @@ impl Builder {
+     /// Makes what has just been built in `dir` available to the others. If that's impossible, it's still good for this build.
+     fn complete(&self, dir: &Path, nonce: String, started: SystemTime) {
+         let complete = || -> CargoResult<()> {
+-            let is_script = matches!(self.source, Source::Script(_));
++            let is_script = matches!(self.source, Source::Script(..));
+             let outputs: Vec<_> = self.outputs.iter().map(|path| dir.join(path)).collect();
+             let entry = Entry::new(
+                 dir,
+@@ -878,11 +889,17 @@ impl Builder {
+ 
+     fn declared(&self, dir: &Path) -> CargoResult<Declared> {
+         let mut declared = match &self.source {
+-            Source::Script(output) => {
++            Source::Script(output, given) => {
+                 let output = output.lock().unwrap();
+                 let output = output.as_ref().context("no output")?;
+                 Declared {
+-                    env: output.rerun_if_env_changed.clone(),
++                    // The others are in the key.
++                    env: output
++                        .rerun_if_env_changed
++                        .iter()
++                        .filter(|name| !given.contains(*name))
++                        .cloned()
++                        .collect(),
+                     files: output.rerun_if_changed.clone(),
+                 }
+             }
+diff --git a/src/tools/cargo/src/compiler/magasin/surroundings.rs b/src/tools/cargo/src/compiler/magasin/surroundings.rs
+index 795f536..72582f1 100644
+--- a/src/tools/cargo/src/compiler/magasin/surroundings.rs
++++ b/src/tools/cargo/src/compiler/magasin/surroundings.rs
+@@ -150,6 +150,7 @@ const IGNORED_PREFIXES: &[&str] = &[
+     "CARGO_NET_",
+     "CARGO_PKG_",
+     "CARGO_TERM_",
++    "CLIPPY_",
+     "SCCACHE_",
+ ];
+ 
+@@ -207,6 +208,11 @@ const COMMON: &[&str] = &[
+     "USER",
+ ];
+ 
++/// Lists of directories, some of which only exist for the session or the project.
++fn dir_lists() -> [&'static str; 3] {
++    ["PATH", "XDG_DATA_DIRS", paths::dylib_path_envvar()]
++}
++
+ fn matches(name: &str, names: &[&str], prefixes: &[&str]) -> bool {
+     names.contains(&name) || prefixes.iter().any(|prefix| name.starts_with(prefix))
+ }
+@@ -242,7 +248,7 @@ impl Surroundings {
+ 
+         // Without the directories of the session or of the project.
+         let mut lists = Vec::new();
+-        for name in ["PATH", paths::dylib_path_envvar()] {
++        for name in dir_lists() {
+             if let Some(value) = gctx.get_env_os(name) {
+                 lists.push((name, without_transient(value, project_dirs)));
+             }
+@@ -311,7 +317,7 @@ impl Surroundings {
+         for name in &self.sealed {
+             cmd.env_remove(name);
+         }
+-        for name in ["PATH", paths::dylib_path_envvar()] {
++        for name in dir_lists() {
+             // Cargo may have added directories to the value of the environment.
+             if let Some(value) = cmd.get_env(name) {
+                 cmd.env(name, without_transient(&value, project_dirs));

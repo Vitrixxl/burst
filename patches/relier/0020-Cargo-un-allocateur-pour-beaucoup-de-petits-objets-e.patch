@@ -1,0 +1,303 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:24:00 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20un=20allocateur=20pour=20beaucoup?=
+ =?UTF-8?q?=20de=20petits=20objets,=20et=20ne=20plus=20les=20lib=C3=A9rer?=
+ =?UTF-8?q?=20un=20par=20un=20avant=20de=20finir?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ src/tools/cargo/src/bin/cargo/alloc.rs       | 235 +++++++++++++++++++
+ src/tools/cargo/src/bin/cargo/main.rs        |   6 +
+ src/tools/cargo/src/ops/cargo_compile/mod.rs |   9 +-
+ 3 files changed, 248 insertions(+), 2 deletions(-)
+ create mode 100644 src/tools/cargo/src/bin/cargo/alloc.rs
+
+diff --git a/src/tools/cargo/src/bin/cargo/alloc.rs b/src/tools/cargo/src/bin/cargo/alloc.rs
+new file mode 100644
+index 0000000..7574930
+--- /dev/null
++++ b/src/tools/cargo/src/bin/cargo/alloc.rs
+@@ -0,0 +1,235 @@
++//! The allocator of the `cargo` binary.
++//!
++//! When there is nothing to compile, or not much, a quarter of the time that Cargo takes goes into a general-purpose `malloc`: it
++//! makes hundreds of thousands of small allocations, nearly all of them from its main thread, and it is gone in a fraction of a
++//! second. This does the least that will do for those: blocks are cut from large chunks, and the ones that are freed are kept in
++//! a list for each size, to be used again. There is no header, and nothing is ever merged or given back.
++//!
++//! Every thread has its own lists. A block that is freed by another thread than the one that allocated it just changes hands.
++//! What a thread has left when it ends goes to the next one that needs some memory, so what is set aside depends on how many
++//! threads there are at the same time, not on how many there have been.
++//!
++//! This is only for Linux with the GNU C library, where neither [`Mutex`] nor the destructor of a thread-local variable
++//! allocates memory.
++
++use std::alloc::{GlobalAlloc, Layout, System};
++use std::cell::UnsafeCell;
++use std::ptr::null_mut;
++use std::sync::Mutex;
++
++/// Sizes are rounded up to a multiple of this, which is also the alignment of all blocks.
++const STEP: usize = 16;
++/// Anything larger is left to the system.
++const MAX: usize = 1024;
++const CLASSES: usize = MAX / STEP;
++
++/// What a thread asks for when it runs out: as much as it already had, within these limits. Most threads only wait for a
++/// process, and need very little.
++const MIN_CHUNK: usize = 16 << 10;
++const MAX_CHUNK: usize = 1 << 20;
++
++pub struct Allocator;
++
++/// A block that isn't in use.
++struct Free {
++    next: *mut Free,
++}
++
++struct Blocks {
++    free: [*mut Free; CLASSES],
++    /// What remains of the last chunk.
++    start: *mut u8,
++    left: usize,
++    /// The size of the next one.
++    chunk: usize,
++}
++
++// SAFETY: these pointers aren't tied to a thread, they are the only ones to these blocks.
++unsafe impl Send for Blocks {}
++
++impl Blocks {
++    const EMPTY: Blocks = Blocks {
++        free: [null_mut(); CLASSES],
++        start: null_mut(),
++        left: 0,
++        chunk: MIN_CHUNK,
++    };
++
++    /// `class` is the size in steps, minus one. Returns null if there is no memory left.
++    #[inline]
++    unsafe fn alloc(&mut self, class: usize) -> *mut u8 {
++        unsafe {
++            let block = self.free[class];
++            if !block.is_null() {
++                self.free[class] = (*block).next;
++                return block.cast();
++            }
++            let size = (class + 1) * STEP;
++            if self.left < size && !self.refill(size) {
++                return null_mut();
++            }
++            let block = self.start;
++            self.start = block.add(size);
++            self.left -= size;
++            block
++        }
++    }
++
++    #[inline]
++    unsafe fn dealloc(&mut self, block: *mut u8, class: usize) {
++        let block: *mut Free = block.cast();
++        unsafe { (*block).next = self.free[class] };
++        self.free[class] = block;
++    }
++
++    /// Makes room for a block of `size`.
++    #[cold]
++    unsafe fn refill(&mut self, size: usize) -> bool {
++        unsafe {
++            // Before anything else, what the threads that are gone have left. If that's what this is, it is locked already.
++            if let Ok(mut orphans) = ORPHANS.try_lock()
++                && let Some(blocks) = orphans.take()
++            {
++                drop(orphans);
++                self.absorb(blocks);
++                if self.left >= size {
++                    return true;
++                }
++            }
++            self.discard_rest();
++            let layout = Layout::from_size_align_unchecked(self.chunk, STEP);
++            let start = System.alloc(layout);
++            if start.is_null() {
++                return false;
++            }
++            self.start = start;
++            self.left = self.chunk;
++            self.chunk = (self.chunk * 2).min(MAX_CHUNK);
++            true
++        }
++    }
++
++    /// Turns what remains of the chunk into free blocks.
++    unsafe fn discard_rest(&mut self) {
++        while self.left > 0 {
++            let size = self.left.min(MAX);
++            unsafe {
++                self.dealloc(self.start, size / STEP - 1);
++                self.start = self.start.add(size);
++            }
++            self.left -= size;
++        }
++    }
++
++    /// Takes the blocks of another thread, or of none.
++    unsafe fn absorb(&mut self, mut other: Blocks) {
++        unsafe {
++            if other.left > self.left {
++                std::mem::swap(&mut self.start, &mut other.start);
++                std::mem::swap(&mut self.left, &mut other.left);
++            }
++            other.discard_rest();
++            for (mine, theirs) in self.free.iter_mut().zip(other.free) {
++                if mine.is_null() {
++                    *mine = theirs;
++                } else if !theirs.is_null() {
++                    let mut last = theirs;
++                    while !(*last).next.is_null() {
++                        last = (*last).next;
++                    }
++                    (*last).next = *mine;
++                    *mine = theirs;
++                }
++            }
++        }
++    }
++}
++
++/// What the threads that have ended had left. Never locked while memory is allocated.
++static ORPHANS: Mutex<Option<Blocks>> = Mutex::new(None);
++
++struct Local(UnsafeCell<Blocks>);
++
++impl Drop for Local {
++    fn drop(&mut self) {
++        let blocks = std::mem::replace(self.0.get_mut(), Blocks::EMPTY);
++        let mut orphans = ORPHANS.lock().unwrap_or_else(|e| e.into_inner());
++        // SAFETY: nobody else knows about these blocks.
++        unsafe { orphans.get_or_insert(Blocks::EMPTY).absorb(blocks) };
++    }
++}
++
++thread_local! {
++    static LOCAL: Local = const { Local(UnsafeCell::new(Blocks::EMPTY)) };
++}
++
++#[inline]
++fn class(layout: Layout) -> Option<usize> {
++    (layout.size() <= MAX && layout.size() > 0 && layout.align() <= STEP)
++        .then(|| (layout.size() - 1) / STEP)
++}
++
++// SAFETY: a block belongs to one list or to one caller at a time, and all the blocks of a list are at least as large as its size.
++// Nothing here allocates while it holds a reference to the lists: `System` doesn't come back to this allocator.
++unsafe impl GlobalAlloc for Allocator {
++    #[inline]
++    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
++        let Some(class) = class(layout) else {
++            return unsafe { System.alloc(layout) };
++        };
++        LOCAL
++            .try_with(|local| unsafe { (*local.0.get()).alloc(class) })
++            // This thread is ending. All blocks come from chunks, so that they can go to the lists whoever frees them.
++            .unwrap_or_else(|_| {
++                let mut orphans = ORPHANS.lock().unwrap_or_else(|e| e.into_inner());
++                unsafe { orphans.get_or_insert(Blocks::EMPTY).alloc(class) }
++            })
++    }
++
++    #[inline]
++    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
++        let Some(class) = class(layout) else {
++            return unsafe { System.dealloc(block, layout) };
++        };
++        LOCAL
++            .try_with(|local| unsafe { (*local.0.get()).dealloc(block, class) })
++            .unwrap_or_else(|_| {
++                let mut orphans = ORPHANS.lock().unwrap_or_else(|e| e.into_inner());
++                unsafe { orphans.get_or_insert(Blocks::EMPTY).dealloc(block, class) };
++            })
++    }
++
++    #[inline]
++    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
++        if class(layout).is_none() {
++            return unsafe { System.alloc_zeroed(layout) };
++        }
++        unsafe {
++            let block = self.alloc(layout);
++            if !block.is_null() {
++                block.write_bytes(0, layout.size());
++            }
++            block
++        }
++    }
++
++    #[inline]
++    unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
++        unsafe {
++            let new_layout = Layout::from_size_align_unchecked(new_size, layout.align());
++            match (class(layout), class(new_layout)) {
++                (None, None) => System.realloc(block, layout, new_size),
++                (Some(old), Some(new)) if old == new => block,
++                _ => {
++                    let new_block = self.alloc(new_layout);
++                    if !new_block.is_null() {
++                        let size = layout.size().min(new_size);
++                        std::ptr::copy_nonoverlapping(block, new_block, size);
++                        self.dealloc(block, layout);
++                    }
++                    new_block
++                }
++            }
++        }
++    }
++}
+diff --git a/src/tools/cargo/src/bin/cargo/main.rs b/src/tools/cargo/src/bin/cargo/main.rs
+index 77dd77c..3fb9ae3 100644
+--- a/src/tools/cargo/src/bin/cargo/main.rs
++++ b/src/tools/cargo/src/bin/cargo/main.rs
+@@ -9,11 +9,17 @@ use std::ffi::OsStr;
+ use std::fs;
+ use std::path::{Path, PathBuf};
+ 
++#[cfg(all(target_os = "linux", target_env = "gnu"))]
++mod alloc;
+ mod cli;
+ mod commands;
+ 
+ use crate::command_prelude::*;
+ 
++#[cfg(all(target_os = "linux", target_env = "gnu"))]
++#[global_allocator]
++static ALLOCATOR: alloc::Allocator = alloc::Allocator;
++
+ fn main() {
+     let _guard = setup_logger();
+ 
+diff --git a/src/tools/cargo/src/ops/cargo_compile/mod.rs b/src/tools/cargo/src/ops/cargo_compile/mod.rs
+index bf55ba1..c59a32d 100644
+--- a/src/tools/cargo/src/ops/cargo_compile/mod.rs
++++ b/src/tools/cargo/src/ops/cargo_compile/mod.rs
+@@ -203,11 +203,16 @@ fn compile_ws<'a>(
+     }
+     crate::workspace::gc::auto_gc(bcx.gctx);
+     let build_runner = BuildRunner::new(&bcx)?;
+-    if options.build_config.dry_run {
++    let compilation = if options.build_config.dry_run {
+         build_runner.dry_run()
+     } else {
+         build_runner.compile(exec)
+-    }
++    };
++    // This is made of a great many small objects. There is little left to do for this process, and freeing them one by one would
++    // only delay its end. Not the rest: some of it is saved when it is dropped.
++    std::mem::forget((bcx.packages, bcx.unit_graph, bcx.unit_to_index, bcx.roots));
++    std::mem::forget(interner);
++    compilation
+ }
+ 
+ /// Executes `rustc --print <VALUE>`.

@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:32:13 +0100
+Subject: [PATCH] Semis : compile
+
+---
+ src/tools/cargo/src/compiler/semis/mod.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/tools/cargo/src/compiler/semis/mod.rs b/src/tools/cargo/src/compiler/semis/mod.rs
+index 3836d2a..7a63667 100644
+--- a/src/tools/cargo/src/compiler/semis/mod.rs
++++ b/src/tools/cargo/src/compiler/semis/mod.rs
+@@ -399,7 +399,7 @@ impl Wanted {
+                 None => format!("{}.d", unit.target.crate_name()),
+             };
+             Kind::Compiled {
+-                outputs: outputs.iter().map(|o| (o.path.clone(), o.flavor)).collect(),
++                outputs: outputs.iter().map(|o| (o.path.clone(), o.flavor.clone())).collect(),
+                 rustc_dep_info: out_dir.join(dep_info_name),
+                 out_dir,
+                 dep_info: files.fingerprint_file_path(unit, "dep-"),

@@ -1,0 +1,312 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:26:45 +0100
+Subject: [PATCH] =?UTF-8?q?Magasin=20:=20comparer=20un=20script=20=C3=A0?=
+ =?UTF-8?q?=20tous=20ses=20anciens=20r=C3=A9sultats,=20et=20ne=20pas=20exc?=
+ =?UTF-8?q?lure=20pour=20un=20accident?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/src/compiler/magasin/entry.rs |   2 +-
+ src/tools/cargo/src/compiler/magasin/mod.rs   | 133 ++++++++++++------
+ .../src/compiler/magasin/surroundings.rs      |   5 +-
+ 3 files changed, 91 insertions(+), 49 deletions(-)
+
+diff --git a/src/tools/cargo/src/compiler/magasin/entry.rs b/src/tools/cargo/src/compiler/magasin/entry.rs
+index ded879a..8310bc8 100644
+--- a/src/tools/cargo/src/compiler/magasin/entry.rs
++++ b/src/tools/cargo/src/compiler/magasin/entry.rs
+@@ -25,7 +25,7 @@ pub struct Entry {
+     unit: String,
+     /// Different each time that the unit is built.
+     pub nonce: String,
+-    /// The place and the nonce of each direct dependency.
++    /// The place and the nonce of each direct dependency, sorted.
+     pub deps: Vec<(String, String)>,
+     /// The environment variables that it has read, as far as Cargo knows, and that aren't in the key.
+     env: Vec<(String, Option<String>)>,
+diff --git a/src/tools/cargo/src/compiler/magasin/mod.rs b/src/tools/cargo/src/compiler/magasin/mod.rs
+index eed87af..edb81f8 100644
+--- a/src/tools/cargo/src/compiler/magasin/mod.rs
++++ b/src/tools/cargo/src/compiler/magasin/mod.rs
+@@ -62,7 +62,7 @@ use std::fs::{self, OpenOptions};
+ use std::io::Write as _;
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Mutex, OnceLock};
+-use std::time::SystemTime;
++use std::time::{Duration, SystemTime};
+ 
+ use anyhow::Context as _;
+ use cargo_util::paths;
+@@ -125,8 +125,13 @@ enum State {
+     Ready,
+     /// To build, unless someone else does it first.
+     Missing,
+-    /// The build script has never been run in this context: to run again on the side, in this directory.
+-    Unverified { side: PathBuf },
++    /// The build script has never been run in this context.
++    Unverified {
++        /// Where to run it again.
++        side: PathBuf,
++        /// The other results that it has given.
++        others: Vec<PathBuf>,
++    },
+ }
+ 
+ impl Place {
+@@ -175,7 +180,7 @@ pub struct Attempts {
+ enum Exclusion {
+     /// Forever.
+     Unsuitable,
+-    /// As long as the context is the same.
++    /// In this context, and for some time.
+     Failed,
+ }
+ 
+@@ -454,9 +459,11 @@ impl Planner<'_, '_, '_> {
+             return Ok(None);
+         }
+ 
++        let mut sorted_deps: Vec<&Arc<Place>> = deps.iter().collect();
++        sorted_deps.sort_by(|a, b| a.name.cmp(&b.name));
+         let mut free = None;
+         let mut ready = None;
+-        let mut unverified = None;
++        let mut unverified = Vec::new();
+         // Suitable if the dependencies that are being built by someone else turn out to be the ones that it was built with.
+         let mut doubtful = None;
+         for n in 0..MAX_PLACES {
+@@ -473,8 +480,8 @@ impl Planner<'_, '_, '_> {
+                 }
+                 continue;
+             };
+-            let same_deps = deps.len() == entry.deps.len()
+-                && deps.iter().zip(&entry.deps).all(|(dep, (name, nonce))| {
++            let same_deps = sorted_deps.len() == entry.deps.len()
++                && sorted_deps.iter().zip(&entry.deps).all(|(dep, (name, nonce))| {
+                     dep.name == *name && dep.nonce.get().is_none_or(|known| known == nonce)
+                 });
+             if !same_deps || !entry.reads_the_same(surroundings) {
+@@ -502,8 +509,7 @@ impl Planner<'_, '_, '_> {
+                 ready = Some((name, entry.nonce));
+                 break;
+             }
+-            // The most recent one is the most likely to be the right one.
+-            unverified = Some((name, entry.nonce));
++            unverified.push((name, entry.nonce));
+         }
+ 
+         let place = |name: String, state: State, nonce: Option<String>, deps| {
+@@ -546,15 +552,23 @@ impl Planner<'_, '_, '_> {
+             }
+             CargoResult::Ok(Arc::new(place))
+         };
+-        let place = match (ready, unverified, doubtful.or(free)) {
++        // The most recent one is the most likely to be the right one.
++        let last = unverified.pop();
++        let place = match (ready, last, doubtful.or(free)) {
+             (Some((name, nonce)), _, _) => {
+                 Entry::mark_used(&parent.join(&name));
+                 place(name, State::Ready, Some(nonce), deps)?
+             }
+             // The dependencies are all complete, so nothing is doubtful.
+             (None, Some((name, nonce)), Some(side)) => {
+-                let side = parent.join(side);
+-                place(name, State::Unverified { side }, Some(nonce), deps)?
++                let state = State::Unverified {
++                    side: parent.join(side),
++                    others: unverified
++                        .into_iter()
++                        .map(|(name, _)| parent.join(name))
++                        .collect(),
++                };
++                place(name, state, Some(nonce), deps)?
+             }
+             (None, None, Some(name)) => place(name, State::Missing, None, deps)?,
+             (None, _, None) => return Ok(None),
+@@ -585,13 +599,20 @@ fn exclusion_path(parent: &Path, key: &str) -> PathBuf {
+ 
+ /// The file contains the contexts in which the unit is excluded, or this if it's all of them.
+ const ALWAYS: &str = "always";
++/// A build script can also have failed by accident. After that, new projects try again.
++const FAILURE_LASTS: Duration = Duration::from_secs(24 * 3600);
+ 
+ fn is_excluded(parent: &Path, key: &str, surroundings: &Surroundings) -> bool {
+-    fs::read_to_string(exclusion_path(parent, key)).is_ok_and(|contexts| {
+-        contexts
+-            .lines()
+-            .any(|context| context == ALWAYS || context == surroundings.context)
+-    })
++    let path = exclusion_path(parent, key);
++    let Ok(contexts) = fs::read_to_string(&path) else {
++        return false;
++    };
++    let is_recent = || {
++        let modified = fs::metadata(&path).and_then(|meta| meta.modified());
++        modified.is_ok_and(|time| time.elapsed().is_ok_and(|age| age < FAILURE_LASTS))
++    };
++    contexts.lines().any(|context| context == ALWAYS)
++        || contexts.lines().any(|context| context == surroundings.context) && is_recent()
+ }
+ 
+ /// Everything it takes to build a unit in the store from another thread.
+@@ -627,7 +648,7 @@ pub fn job(
+     let runs_script = unit.mode.is_run_custom_build();
+     let output = Arc::new(Mutex::new(None));
+     let side = match &place.state {
+-        State::Unverified { side } => side,
++        State::Unverified { side, .. } => side,
+         _ => &place.dir,
+     };
+ 
+@@ -713,7 +734,7 @@ impl Builder {
+         match &self.place.state {
+             State::Ready => fresh.call(state),
+             State::Missing => self.build(state, work, fresh),
+-            State::Unverified { side } => self.verify(state, side, work, fresh),
++            State::Unverified { side, others } => self.verify(state, side, others, work, fresh),
+         }
+     }
+ 
+@@ -772,14 +793,15 @@ impl Builder {
+         &self,
+         state: &JobState<'_, '_>,
+         side: &Path,
++        others: &[PathBuf],
+         work: Work,
+         fresh: Work,
+     ) -> CargoResult<()> {
+         let dir = &self.place.dir;
+         let _lock = lock(side)?;
+-        let files = || Entry::load(dir).map(|entry| entry.files_now());
+-        let known = files().map(|files| (self.surroundings.context.clone(), files));
+-        if known.is_some_and(|known| entry::contexts(dir).contains(&known)) {
++        if let Some(entry) = Entry::load(dir)
++            && self.is_known(dir, &entry)
++        {
+             return fresh.call(state);
+         }
+         if entry::is_started(side) {
+@@ -789,12 +811,17 @@ impl Builder {
+         paths::create_dir_all(side.join(self.place.out_dir.strip_prefix(dir)?))?;
+         let started = SystemTime::now();
+         self.run_script(state, side, work)?;
+-        if entry::same_result(dir, side)
+-            && let Some(files) = files()
+-        {
+-            entry::clear(side)?;
+-            entry::add_context(dir, &self.surroundings.context, &files)?;
+-            return fresh.call(state);
++        for result in std::iter::once(dir).chain(others) {
++            if let Some(entry) = Entry::load(result)
++                && entry::same_result(result, side)
++            {
++                entry::clear(side)?;
++                entry::add_context(result, &self.surroundings.context, &entry.files_now())?;
++                if result == dir {
++                    return fresh.call(state);
++                }
++                return Err(Replan.into());
++            }
+         }
+         info!("{} is different in this context", self.place.name);
+         self.complete(side, new_nonce(), started);
+@@ -856,45 +883,59 @@ impl Builder {
+         entry.deps == self.deps()
+             && entry.reads_the_same(&self.surroundings)
+             && entry.files_are_the_same()
+-            && (!is_script
+-                || entry::contexts(&self.place.dir)
+-                    .contains(&(self.surroundings.context.clone(), entry.files_now())))
++            && (!is_script || self.is_known(&self.place.dir, entry))
++    }
++
++    /// Whether this result of the build script is known to be the right one in this context.
++    fn is_known(&self, dir: &Path, entry: &Entry) -> bool {
++        let context = (self.surroundings.context.clone(), entry.files_now());
++        entry::contexts(dir).contains(&context)
+     }
+ 
++    /// The place and the nonce of the dependencies, in the order of the entries.
+     fn deps(&self) -> Vec<(String, String)> {
+-        self.place
++        let nonce = |dep: &Place| dep.nonce.get().cloned().unwrap_or_default();
++        let mut deps: Vec<_> = self
++            .place
+             .deps
+             .iter()
+-            .map(|dep| {
+-                let nonce = dep.nonce.get().cloned().unwrap_or_default();
+-                (dep.name.clone(), nonce)
+-            })
+-            .collect()
++            .map(|dep| (dep.name.clone(), nonce(dep)))
++            .collect();
++        deps.sort();
++        deps
+     }
+ 
+     /// Makes what has just been built in `dir` available to the others. If that's impossible, it's still good for this build.
+     fn complete(&self, dir: &Path, nonce: String, started: SystemTime) {
+-        let complete = || -> CargoResult<()> {
+-            let is_script = matches!(self.source, Source::Script(..));
+-            let outputs: Vec<_> = self.outputs.iter().map(|path| dir.join(path)).collect();
+-            let entry = Entry::new(
++        let is_script = matches!(self.source, Source::Script(..));
++        let outputs: Vec<_> = self.outputs.iter().map(|path| dir.join(path)).collect();
++        let entry = self.declared(dir).and_then(|declared| {
++            Entry::new(
+                 dir,
+                 self.unit.clone(),
+                 nonce,
+                 self.deps(),
+-                self.declared(dir)?,
++                declared,
+                 &outputs,
+                 &self.surroundings,
+                 started,
+-            )?;
++            )
++        });
++        let entry = match entry {
++            Ok(entry) => entry,
++            Err(error) => {
++                info!("{} can't be shared: {error:?}", self.place.name);
++                return self.save_exclusion(Exclusion::Unsuitable);
++            }
++        };
++        let save = || -> CargoResult<()> {
+             if is_script {
+                 entry::add_context(dir, &self.surroundings.context, &entry.files_now())?;
+             }
+             entry.save(dir)
+         };
+-        if let Err(error) = complete() {
+-            info!("{} can't be shared: {error:?}", self.place.name);
+-            self.save_exclusion(Exclusion::Unsuitable);
++        if let Err(error) = save() {
++            info!("{} can't be written: {error:?}", self.place.name);
+         }
+     }
+ 
+diff --git a/src/tools/cargo/src/compiler/magasin/surroundings.rs b/src/tools/cargo/src/compiler/magasin/surroundings.rs
+index 79360ec..58d8c62 100644
+--- a/src/tools/cargo/src/compiler/magasin/surroundings.rs
++++ b/src/tools/cargo/src/compiler/magasin/surroundings.rs
+@@ -190,10 +190,11 @@ const NOT_RUSTC_VARS: &[&str] = &[
+     "RUSTC_LOG",
+ ];
+ 
+-/// Variables that are nearly always there and that nobody would use to choose what to generate, but whose names are in the
+-/// standard library, and so everywhere.
++/// Variables that nobody would use to choose what a macro generates, but whose names are everywhere, in the standard library or
++/// because they are short.
+ const COMMON: &[&str] = &[
+     "CARGO_HOME",
++    "CI",
+     "HOME",
+     "LANG",
+     "LOGNAME",

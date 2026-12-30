@@ -1,10 +1,11 @@
-# Où en est le travail (30 décembre 2026, 7 h)
+# Où en est le travail (30 décembre 2026, 10 h 30)
 
 **La cible (÷ 4) n'est pas atteinte : on est entre ÷ 1,6 et ÷ 3 selon le cas, et la RAM monte encore à froid.** Rien n'est installé chez l'utilisateur. La première chaîne complète et optimisée existe
 (`tout-v3`).
 
 ## En bref
-- La branche **`tout`** réunit `rapide`, `coupure`, `incremental` et `final`. Dernière chaîne entièrement vérifiée : **`t5`**. `t6` y ajoute le rendu de la mémoire avant l'édition de liens et l'ordre fixe de Cargo ; elle passe les essais courts et `valide.sh`.
+- La branche **`tout`** réunit `rapide`, `coupure`, `incremental` et `final`. Dernière chaîne passée par toutes les suites officielles : **`t5`** (`t6` pour Cargo). La plus récente est **`t10`** : tous les essais
+  courts passent (`juste.sh` avec LTO et fonctions variadiques, 160 erreurs sur 160 deux fois, coupure 87 sur 87, hasard 4 sur 4), les suites officielles sont à repasser.
 - Les branches se rebasent sur `rapide` puis `tout` se refait : `git reset --hard coupure`, puis `git cherry-pick rapide..incremental rapide..final`. Aucun conflit à ce jour.
 
 | Branche | Contenu | Note |
@@ -35,13 +36,13 @@ Contre le rustc actuel de l'utilisateur, sur `workstation` au calme (`autres` de
 ## Mesures des chaînes non optimisées
 Contre le rustc actuel de l'utilisateur (`tc/base`, sans PGO, allocateur de glibc). **Fiables : instructions et RAM.** Les temps viennent de machines partagées.
 
-**Une grosse crate de 106 000 lignes** (`mesure-fleet.sh`), rustc seul, `t4` :
+**Une grosse crate de 106 000 lignes** (`mesure-fleet.sh`), rustc seul, `t10` (RAM : `t4`) :
 
 | Modification | Instructions | RAM |
 |---|---|---|
 | une constante | 41,1 → 27,1 G (÷ 1,5) | 1807 → 1035 Mo |
-| une ligne de plus | 99,4 → 43,3 G (÷ 2,3) | 2514 → 1321 Mo |
-| un appel générique de plus | 148,2 → 73,1 G (÷ 2,0) | 2698 → 1703 Mo |
+| une ligne de plus | 99,4 → 41,4 G (÷ 2,4) | 2514 → 1321 Mo |
+| un appel générique de plus | 148,2 → 71,6 G (÷ 2,1) | 2698 → 1703 Mo |
 | rien (lignes vides) | 36,8 → 19,4 G (÷ 1,9) | 1685 → 740 Mo |
 | à froid (`t5`) | 479 → 401 G (÷ 1,2) | 3357 → 3013 Mo |
 
@@ -102,7 +103,8 @@ converti en `i128` donnait 0 quand la fonction de libgcc était liée à la plac
 ## Ce que la nuit a appris
 - **Frontal à 8 fils : retiré.** La même commande ne donne pas toujours les mêmes octets (`pareil.py` ; le 1.100.1 officiel non plus), et la RAM augmente, pour presque aucun temps gagné.
 - **Une ligne de plus** refaisait les vérifications des fonctions suivantes : rustc notait leur position absolue pour comparer deux positions, et `?`, `while` et `.await` la mettaient dans leur empreinte.
-  `lignes.py` le mesure. Restent les macros définies dans la même crate, et `return`, `while`, `for`, `.await` pour la vérification des types seulement.
+  `lignes.py` le mesure. `t9` et `t10` règlent aussi `return`, `while`, `for`, `.await` et les `derive`. Restent les macros définies dans la même
+  crate. Le gain est petit (43,3 → 41,4 G) : ce qui coûte n'est plus là, voir « À faire ensuite ».
 - **Un appel de plus** recompilait presque toute la crate : au-delà de 256 unités, la fusion se faisait selon les tailles exactes. Elle se fait maintenant par nom et par ordre de grandeur.
 - **Bug trouvé à la relecture** : la table du graphe incrémental ne se vidait jamais, et la recherche aurait fini par ne plus s'arrêter. Corrigé, avec un essai unitaire.
 - Un `rmeta` incrémental diffère de celui à froid, avec l'officiel aussi. Les chemins des sources et de la cible finissent dans les fichiers : ne comparer que des builds faits au même endroit.
@@ -129,7 +131,8 @@ bibliothèques sur le disque dès qu'elles sont écrites (en ext4, les derniers 
 
 ## À faire ensuite
 1. Réunir les trois chantiers, puis refaire l'entraînement et `final.sh` (une dizaine de fonctions modifiées n'ont plus de profil, dont `Span::prepare_to_combine`, très chaude).
-2. Ce qui reste dans « une ligne » sur une grosse crate : HIR refait en entier (77 000 éléments), expansion, métadonnées, 4 300 fonctions regénérées pour leurs numéros de ligne.
+2. Ce qui reste dans « une ligne » sur une grosse crate, `t10`, écart avec « une constante » (14 G) : attente de la génération de code (4 300 fonctions refaites pour leurs numéros de ligne, contre 312), découpage
+   en unités (+0,3 s) et collecte (+0,3 s) refaits en entier, 139 vérifications de types. Dans les deux cas : HIR (77 000 éléments, 0,9 s), expansion (0,7 s), résolution des noms (0,4 s).
 3. Clippy et rustdoc sur de vrais projets, suite de Cargo sur la chaîne optimisée.
 4. Proposer une installation à l'utilisateur.
 

@@ -547,10 +547,10 @@ index 5b8f9eb..09b69f7 100644
  /// script. This is an internal helper of [`calculate`], don't call directly.
  fn calculate_normal(
 diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
-index a178344..8b4389e 100644
+index a54a346..46827ca 100644
 --- a/src/tools/cargo/src/compiler/job_queue/mod.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
-@@ -136,6 +136,7 @@ use super::CompileMode;
+@@ -137,6 +137,7 @@ use super::CompileMode;
  use super::Unit;
  use super::UnitIndex;
  use super::custom_build::Severity;
@@ -558,7 +558,7 @@ index a178344..8b4389e 100644
  use super::timings::SectionTiming;
  use super::timings::Timings;
  use crate::compiler::descriptive_pkg_name;
-@@ -265,6 +266,8 @@ pub enum FixableWarnings {
+@@ -268,6 +269,8 @@ pub enum FixableWarnings {
  
  pub struct ErrorsDuringDrain {
      pub count: usize,
@@ -567,7 +567,7 @@ index a178344..8b4389e 100644
  }
  
  struct ErrorToHandle {
-@@ -769,6 +772,7 @@ impl<'gctx> DrainState<'gctx> {
+@@ -778,6 +781,7 @@ impl<'gctx> DrainState<'gctx> {
                              .insert(build_runner.files().metadata(&unit).unit_id());
                          self.queue.finish(&unit, &artifact);
                      }
@@ -575,7 +575,7 @@ index a178344..8b4389e 100644
                      Err(error) => {
                          let show_warnings = true;
                          self.emit_log_messages(&unit, build_runner, show_warnings)?;
-@@ -859,12 +863,16 @@ impl<'gctx> DrainState<'gctx> {
+@@ -873,12 +877,16 @@ impl<'gctx> DrainState<'gctx> {
          // successful and otherwise wait for pending work to finish if it failed
          // and then immediately return (or keep going, if requested by the build
          // config).
@@ -594,7 +594,7 @@ index a178344..8b4389e 100644
                  if let Err(e) = self.spawn_work_if_possible(build_runner, jobserver_helper, scope) {
                      self.handle_error(&mut build_runner.bcx.gctx.shell(), &mut errors, e);
                  }
-@@ -889,6 +897,11 @@ impl<'gctx> DrainState<'gctx> {
+@@ -903,6 +911,11 @@ impl<'gctx> DrainState<'gctx> {
          }
          self.progress.clear();
  
@@ -606,7 +606,7 @@ index a178344..8b4389e 100644
          let mut global_stats = GlobalDiagnosticStats::new();
          drop(unused_dependencies::lint_build_results(
              build_runner,
-@@ -966,6 +979,10 @@ impl<'gctx> DrainState<'gctx> {
+@@ -980,6 +993,10 @@ impl<'gctx> DrainState<'gctx> {
          new_err: impl Into<ErrorToHandle>,
      ) {
          let new_err = new_err.into();

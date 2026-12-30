@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:23:13 +0100
+Subject: [PATCH] =?UTF-8?q?Cache=20de=20requ=C3=AAtes=20incr=C3=A9mental?=
+ =?UTF-8?q?=20:=20ne=20fermer=20l'ancien=20fichier=20qu'apr=C3=A8s=20l'?=
+ =?UTF-8?q?=C3=A9criture=20du=20nouveau,=20sinon=20rustc=20plante=20quand?=
+ =?UTF-8?q?=20une=20constante=20pointe=20vers=20une=20statique?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ compiler/rustc_incremental/src/persist/save.rs | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/compiler/rustc_incremental/src/persist/save.rs b/compiler/rustc_incremental/src/persist/save.rs
+index 51fd234..aa8a0c7 100644
+--- a/compiler/rustc_incremental/src/persist/save.rs
++++ b/compiler/rustc_incremental/src/persist/save.rs
+@@ -73,8 +73,12 @@ pub(crate) fn save_dep_graph(tcx: TyCtxt<'_>) {
+                     // before dropping the mmap.
+                     tcx.dep_graph.exec_cache_promotions(tcx, plan.to_promote());
+ 
+-                    // Drop the memory maps so that we can remove the file and write to it.
+-                    on_disk_cache.close_serialized_data_mmap();
++                    // Encoding a value can run a query, about a static that it points to for instance. The
++                    // result can be one of those that were left where they are, so the files have to stay
++                    // open until the end. Only on Windows does that prevent from removing them.
++                    if cfg!(windows) {
++                        on_disk_cache.close_serialized_data_mmap();
++                    }
+ 
+                     if let Some(file) = plan.base_file() {
+                         let from = match file {
+@@ -97,6 +101,7 @@ pub(crate) fn save_dep_graph(tcx: TyCtxt<'_>) {
+                             OnDiskCache::serialize(tcx, encoder, plan)
+                         })
+                     });
++                    on_disk_cache.close_serialized_data_mmap();
+                 });
+             },
+         );
