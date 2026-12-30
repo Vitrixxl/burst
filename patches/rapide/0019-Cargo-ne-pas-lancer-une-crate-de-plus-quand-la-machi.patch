@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:02:12 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20ne=20pas=20lancer=20une=20crate=20d?=
+ =?UTF-8?q?e=20plus=20quand=20la=20machine=20n'a=20plus=20la=20m=C3=A9moir?=
+ =?UTF-8?q?e=20pour?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../cargo/src/compiler/job_queue/memory.rs    | 60 +++++++++++++++++++
+ src/tools/cargo/src/compiler/job_queue/mod.rs | 16 ++++-
+ 2 files changed, 75 insertions(+), 1 deletion(-)
+ create mode 100644 src/tools/cargo/src/compiler/job_queue/memory.rs
+
+diff --git a/src/tools/cargo/src/compiler/job_queue/memory.rs b/src/tools/cargo/src/compiler/job_queue/memory.rs
+new file mode 100644
+index 0000000..2a3f838
+--- /dev/null
++++ b/src/tools/cargo/src/compiler/job_queue/memory.rs
+@@ -0,0 +1,60 @@
++//! Whether there is enough memory left on the machine to start one more job.
++
++/// What has to be available before a second job is started, in KiB.
++const FIRST: u64 = 600 * 1024;
++/// How much more for each job that is already running: most of them will keep growing.
++const PER_ACTIVE_JOB: u64 = 250 * 1024;
++
++/// Whether another job can start next to `active` others.
++///
++/// The number of jobs that run at once is that of the threads of the machine, which says nothing of its memory, nor of
++/// the other builds that are using it. A machine that starts to swap takes much longer than one that does fewer things at
++/// once. This never prevents the only job from running, and does nothing where the answer is unknown.
++pub fn allows_another_job(active: usize) -> bool {
++    active == 0 || available().is_none_or(|available| is_enough(available, active))
++}
++
++fn is_enough(available: u64, active: usize) -> bool {
++    available >= FIRST + PER_ACTIVE_JOB * active as u64
++}
++
++/// The memory that can be used without swapping, in KiB.
++#[cfg(target_os = "linux")]
++fn available() -> Option<u64> {
++    parse_available(&std::fs::read_to_string("/proc/meminfo").ok()?)
++}
++
++#[cfg(not(target_os = "linux"))]
++fn available() -> Option<u64> {
++    None
++}
++
++#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
++fn parse_available(meminfo: &str) -> Option<u64> {
++    let line = meminfo
++        .lines()
++        .find_map(|line| line.strip_prefix("MemAvailable:"))?;
++    line.trim().strip_suffix("kB")?.trim().parse().ok()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_meminfo() {
++        let meminfo = "MemTotal:       16202240 kB\nMemFree:          512 kB\nMemAvailable:    8388608 kB\n";
++        assert_eq!(parse_available(meminfo), Some(8 * 1024 * 1024));
++        assert_eq!(parse_available("MemTotal: 1 kB\n"), None);
++    }
++
++    #[test]
++    fn needs_more_for_more_jobs() {
++        let gib = 1024 * 1024;
++        assert!(is_enough(8 * gib, 12));
++        assert!(!is_enough(2 * gib, 12));
++        assert!(is_enough(2 * gib, 3));
++        assert!(!is_enough(gib / 2, 1));
++        assert!(allows_another_job(0));
++    }
++}
+diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
+index 47796bd..1d0d501 100644
+--- a/src/tools/cargo/src/compiler/job_queue/mod.rs
++++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
+@@ -111,6 +111,7 @@
+ //! [`push_bounded`]: Queue::push_bounded
+ 
+ mod job;
++mod memory;
+ mod job_state;
+ 
+ use crate::util::data_structures::{HashMap, HashSet};
+@@ -206,6 +207,8 @@ struct DrainState<'gctx> {
+     /// The list of jobs that we have not yet started executing, but have
+     /// retrieved from the `queue`. We eagerly pull jobs off the main queue to
+     /// allow us to request jobserver tokens pretty early.
++    /// Whether the last job that could have started was not, for lack of memory.
++    waits_for_memory: bool,
+     pending_queue: Vec<(Unit, Job, usize)>,
+     print: DiagnosticPrinter<'gctx>,
+ 
+@@ -557,6 +560,7 @@ impl<'gctx> JobQueue<'gctx> {
+                 .map(|(unit, &index)| (index, unit.clone()))
+                 .collect(),
+             tokens: Vec::new(),
++            waits_for_memory: false,
+             pending_queue: Vec::new(),
+             print: DiagnosticPrinter::new(
+                 build_runner.bcx.gctx,
+@@ -629,7 +633,12 @@ impl<'gctx> DrainState<'gctx> {
+         // The `pending_queue` is sorted in ascending priority order, and we
+         // remove items from its end to schedule the highest priority items
+         // sooner.
++        self.waits_for_memory = false;
+         while self.has_extra_tokens() && !self.pending_queue.is_empty() {
++            if !memory::allows_another_job(self.active.len()) {
++                self.waits_for_memory = true;
++                break;
++            }
+             let (unit, job, _) = self.pending_queue.pop().unwrap();
+             *self.counts.get_mut(&unit.pkg.package_id()).unwrap() -= 1;
+             // Print out some nice progress information.
+@@ -820,12 +829,17 @@ impl<'gctx> DrainState<'gctx> {
+         if events.is_empty() {
+             loop {
+                 self.tick_progress();
+-                self.tokens.truncate(self.active.len() - 1);
++                // The tokens will be needed as soon as there is memory: they are only asked for once.
++                if !self.waits_for_memory {
++                    self.tokens.truncate(self.active.len() - 1);
++                }
+                 match self.messages.pop(Duration::from_millis(500)) {
+                     Some(message) => {
+                         events.push(message);
+                         break;
+                     }
++                    // Something else than this build may have freed some memory.
++                    None if self.waits_for_memory => break,
+                     None => continue,
+                 }
+             }

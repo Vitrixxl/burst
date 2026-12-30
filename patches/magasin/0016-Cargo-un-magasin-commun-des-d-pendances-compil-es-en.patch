@@ -1,0 +1,2696 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:01:16 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20un=20magasin=20commun=20des=20d?=
+ =?UTF-8?q?=C3=A9pendances=20compil=C3=A9es=20(en=20cours,=20pas=20encore?=
+ =?UTF-8?q?=20essay=C3=A9)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../build_runner/compilation_files.rs         |  32 +
+ .../cargo/src/compiler/build_runner/mod.rs    |  21 +-
+ src/tools/cargo/src/compiler/custom_build.rs  | 170 +++-
+ .../cargo/src/compiler/fingerprint/mod.rs     |  43 +
+ src/tools/cargo/src/compiler/job_queue/mod.rs |  21 +-
+ .../cargo/src/compiler/magasin/cleanup.rs     | 130 +++
+ src/tools/cargo/src/compiler/magasin/entry.rs | 371 ++++++++
+ src/tools/cargo/src/compiler/magasin/key.rs   | 213 +++++
+ src/tools/cargo/src/compiler/magasin/mod.rs   | 900 ++++++++++++++++++
+ .../src/compiler/magasin/surroundings.rs      | 329 +++++++
+ src/tools/cargo/src/compiler/mod.rs           |  33 +-
+ src/tools/cargo/src/ops/cargo_compile/mod.rs  |  13 +-
+ 12 files changed, 2214 insertions(+), 62 deletions(-)
+ create mode 100644 src/tools/cargo/src/compiler/magasin/cleanup.rs
+ create mode 100644 src/tools/cargo/src/compiler/magasin/entry.rs
+ create mode 100644 src/tools/cargo/src/compiler/magasin/key.rs
+ create mode 100644 src/tools/cargo/src/compiler/magasin/mod.rs
+ create mode 100644 src/tools/cargo/src/compiler/magasin/surroundings.rs
+
+diff --git a/src/tools/cargo/src/compiler/build_runner/compilation_files.rs b/src/tools/cargo/src/compiler/build_runner/compilation_files.rs
+index ee2b660..4aed1d9 100644
+--- a/src/tools/cargo/src/compiler/build_runner/compilation_files.rs
++++ b/src/tools/cargo/src/compiler/build_runner/compilation_files.rs
+@@ -10,6 +10,7 @@ use std::sync::Arc;
+ use tracing::debug;
+ 
+ use super::{BuildContext, BuildRunner, CompileKind, FileFlavor, Layout};
++use crate::compiler::magasin::Place;
+ use crate::compiler::trim_paths;
+ use crate::compiler::{CompileMode, CompileTarget, CrateType, FileType, Unit};
+ use crate::util::{self, CargoResult, OnceExt, StableHasher};
+@@ -136,6 +137,8 @@ pub struct CompilationFiles<'a, 'gctx> {
+     metas: HashMap<Unit, Metadata>,
+     /// For each Unit, a list all files produced.
+     outputs: HashMap<Unit, OnceCell<Arc<Vec<OutputFile>>>>,
++    /// The units that aren't in the directory of this project, but in the store common to all of them.
++    places: HashMap<Unit, Arc<Place>>,
+ }
+ 
+ /// Info about a single file emitted by the compiler.
+@@ -185,9 +188,20 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+             roots: build_runner.bcx.roots.clone(),
+             metas,
+             outputs,
++            places: HashMap::default(),
+         }
+     }
+ 
++    /// Says which units are in the store. To be called before asking where the files of a unit are.
++    pub(super) fn set_places(&mut self, places: HashMap<Unit, Arc<Place>>) {
++        self.places = places;
++    }
++
++    /// Where a unit is in the store, if it is there.
++    pub fn place(&self, unit: &Unit) -> Option<&Arc<Place>> {
++        self.places.get(unit)
++    }
++
+     /// Returns the appropriate directory layout for either a plugin or not.
+     pub fn layout(&self, kind: CompileKind) -> &Layout {
+         match kind {
+@@ -281,6 +295,9 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+ 
+     /// Returns the host `deps` directory path for a given build unit.
+     pub fn host_deps(&self, unit: &Unit) -> PathBuf {
++        if let Some(place) = self.place(unit) {
++            return place.out_dir().to_path_buf();
++        }
+         let dir = self.pkg_dir(unit);
+         self.host.build_dir().deps(&dir)
+     }
+@@ -288,6 +305,9 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+     /// Returns the directories where Rust crate dependencies are found for the
+     /// specified unit.
+     pub fn deps_dir(&self, unit: &Unit) -> PathBuf {
++        if let Some(place) = self.place(unit) {
++            return place.out_dir().to_path_buf();
++        }
+         let dir = self.pkg_dir(unit);
+         self.layout(unit.kind).build_dir().deps(&dir)
+     }
+@@ -297,6 +317,9 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+     ///
+     /// New features should consider using this so we can avoid their migrations.
+     pub fn out_dir_new_layout(&self, unit: &Unit) -> PathBuf {
++        if let Some(place) = self.place(unit) {
++            return place.out_dir().to_path_buf();
++        }
+         let dir = self.pkg_dir(unit);
+         self.layout(unit.kind)
+             .build_dir()
+@@ -305,6 +328,9 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+ 
+     /// Directory where the fingerprint for the given unit should go.
+     pub fn fingerprint_dir(&self, unit: &Unit) -> PathBuf {
++        if let Some(place) = self.place(unit) {
++            return place.fingerprint_dir();
++        }
+         let dir = self.pkg_dir(unit);
+         self.layout(unit.kind).build_dir().fingerprint(&dir)
+     }
+@@ -359,6 +385,9 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+         assert!(unit.target.is_custom_build());
+         assert!(!unit.mode.is_run_custom_build());
+         assert!(self.metas.contains_key(unit));
++        if let Some(place) = self.place(unit) {
++            return place.out_dir().to_path_buf();
++        }
+         let dir = self.pkg_dir(unit);
+         self.layout(CompileKind::Host)
+             .build_dir()
+@@ -395,6 +424,9 @@ impl<'a, 'gctx: 'a> CompilationFiles<'a, 'gctx> {
+     pub fn build_script_run_dir(&self, unit: &Unit) -> PathBuf {
+         assert!(unit.target.is_custom_build());
+         assert!(unit.mode.is_run_custom_build());
++        if let Some(place) = self.place(unit) {
++            return place.run_dir();
++        }
+         let dir = self.pkg_dir(unit);
+         self.layout(unit.kind)
+             .build_dir()
+diff --git a/src/tools/cargo/src/compiler/build_runner/mod.rs b/src/tools/cargo/src/compiler/build_runner/mod.rs
+index 24c64b0..a8a3ea7 100644
+--- a/src/tools/cargo/src/compiler/build_runner/mod.rs
++++ b/src/tools/cargo/src/compiler/build_runner/mod.rs
+@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
+ 
+ use crate::compiler::compilation::{self, UnitOutput};
+ use crate::compiler::locking::LockManager;
++use crate::compiler::magasin::{self, Magasin};
+ use crate::compiler::{self, Unit, UserIntent, artifact};
+ use crate::util::cache_lock::CacheLockMode;
+ use crate::util::errors::CargoResult;
+@@ -94,6 +95,9 @@ pub struct BuildRunner<'a, 'gctx> {
+ 
+     /// Manages locks for build units when fine grain locking is enabled.
+     pub lock_manager: Arc<LockManager>,
++
++    /// The units that are built in the store common to all projects.
++    pub magasin: Option<Magasin>,
+ }
+ 
+ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+@@ -135,6 +139,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+             failed_scrape_units: Arc::new(Mutex::new(HashSet::default())),
+             unused_dep_state: UnusedDepState::new(bcx),
+             lock_manager: Arc::new(LockManager::new()),
++            magasin: None,
+         })
+     }
+ 
+@@ -166,7 +171,11 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+     ///
+     /// [`ops::cargo_compile`]: crate::ops::cargo_compile
+     #[tracing::instrument(skip_all)]
+-    pub fn compile(mut self, exec: &Arc<dyn Executor>) -> CargoResult<Compilation<'gctx>> {
++    pub fn compile(
++        mut self,
++        exec: &Arc<dyn Executor>,
++        attempts: &Arc<magasin::Attempts>,
++    ) -> CargoResult<Compilation<'gctx>> {
+         // A shared lock is held during the duration of the build since rustc
+         // needs to read from the `src` cache, and we don't want other
+         // commands modifying the `src` cache while it is running.
+@@ -177,6 +186,11 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+         let mut queue = JobQueue::new(self.bcx);
+         self.lto = super::lto::generate(self.bcx)?;
+         self.prepare_units()?;
++        self.magasin = Magasin::plan(&self, attempts)?;
++        if let Some(magasin) = &self.magasin {
++            let places = magasin.places().clone();
++            self.files.as_mut().unwrap().set_places(places);
++        }
+         self.prepare()?;
+         custom_build::build_map(&mut self)?;
+         self.check_collisions()?;
+@@ -311,6 +325,9 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+                     .insert(dir.clone().into_path_buf());
+             }
+         }
++        if let Some(magasin) = self.magasin.take() {
++            magasin.finish();
++        }
+         Ok(self.compilation)
+     }
+ 
+@@ -486,7 +503,7 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
+             }
+             if self.bcx.gctx.cli_unstable().build_dir_new_layout {
+                 for (unit, _) in self.bcx.unit_graph.iter() {
+-                    if kind != unit.kind {
++                    if kind != unit.kind || self.files().place(unit).is_some() {
+                         continue;
+                     }
+                     let dep_dir = self.files().deps_dir(unit);
+diff --git a/src/tools/cargo/src/compiler/custom_build.rs b/src/tools/cargo/src/compiler/custom_build.rs
+index e23a2ec..7d2831b 100644
+--- a/src/tools/cargo/src/compiler/custom_build.rs
++++ b/src/tools/cargo/src/compiler/custom_build.rs
+@@ -44,7 +44,7 @@ use crate::util::machine_message::{self, Message};
+ use crate::workspace::{PackageId, Target, profiles::ProfileRoot};
+ use anyhow::{Context as _, bail};
+ use cargo_platform::Cfg;
+-use cargo_util::paths;
++use cargo_util::{ProcessBuilder, paths};
+ use cargo_util_schemas::manifest::RustVersion;
+ use std::collections::BTreeSet;
+ use std::collections::hash_map::Entry;
+@@ -330,25 +330,62 @@ fn emit_build_output(
+ /// * Determine if the build script needs a re-run.
+ /// * Run the build script and store its output.
+ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<Job> {
+-    assert!(unit.mode.is_run_custom_build());
+-    let bcx = &build_runner.bcx;
+-    let dependencies = build_runner.unit_deps(unit);
+-    let build_script_unit = dependencies
+-        .iter()
+-        .find(|d| !d.unit.mode.is_run_custom_build() && d.unit.target.is_custom_build())
+-        .map(|d| &d.unit)
+-        .expect("running a script not depending on an actual script");
+-    let script_dir = build_runner.files().build_script_dir(build_script_unit);
++    let script_out_dir = script_out_dir(build_runner, unit);
++    let run_dir = build_runner.files().build_script_run_dir(unit);
++    let dirty = script_work(build_runner, unit, &script_out_dir, &run_dir, None)?;
++    let fresh = fresh_work(build_runner, unit);
++
++    let mut job = fingerprint::prepare_target(build_runner, unit, false)?;
++    if job.freshness().is_dirty() {
++        job.before(dirty);
++    } else {
++        job.before(fresh);
++    }
++    Ok(job)
++}
+ 
+-    let script_out_dir = if bcx.gctx.cli_unstable().build_dir_new_layout {
++/// The `$OUT_DIR` of a build script.
++fn script_out_dir(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> PathBuf {
++    if build_runner.bcx.gctx.cli_unstable().build_dir_new_layout {
+         build_runner.files().out_dir_new_layout(unit)
+     } else {
+         build_runner.files().build_script_out_dir(unit)
+-    };
+-
+-    if let Some(deps) = unit.pkg.manifest().metabuild() {
+-        prepare_metabuild(build_runner, build_script_unit, deps)?;
+     }
++}
++
++/// The unit that compiles the build script that `unit` runs.
++fn build_script_unit<'a>(build_runner: &'a BuildRunner<'_, '_>, unit: &Unit) -> &'a Unit {
++    build_runner
++        .unit_deps(unit)
++        .iter()
++        .find(|d| !d.unit.mode.is_run_custom_build() && d.unit.target.is_custom_build())
++        .map(|d| &d.unit)
++        .expect("running a script not depending on an actual script")
++}
++
++/// Whether the package uses the unstable feature [`Feature::multiple_build_scripts`].
++///
++/// [`Feature::multiple_build_scripts`]: crate::workspace::Feature::multiple_build_scripts
++pub(super) fn has_multiple_scripts(unit: &Unit) -> bool {
++    unit.pkg
++        .targets()
++        .iter()
++        .filter(|target| target.is_custom_build())
++        .count()
++        > 1
++}
++
++/// The command that runs a build script, with all that is known before its dependencies are built, except `$OUT_DIR`.
++pub(super) fn script_command(
++    build_runner: &BuildRunner<'_, '_>,
++    unit: &Unit,
++) -> CargoResult<ProcessBuilder> {
++    assert!(unit.mode.is_run_custom_build());
++    let bcx = &build_runner.bcx;
++    let dependencies = build_runner.unit_deps(unit);
++    let script_dir = build_runner
++        .files()
++        .build_script_dir(build_script_unit(build_runner, unit));
+ 
+     // Building the command to execute
+     let bin_name = if bcx.gctx.cli_unstable().build_dir_new_layout {
+@@ -368,8 +405,7 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+     let to_exec = to_exec.into_os_string();
+     let mut cmd = build_runner.compilation.host_process(to_exec, &unit.pkg)?;
+     let debug = unit.profile.debuginfo.is_turned_on();
+-    cmd.env("OUT_DIR", &script_out_dir)
+-        .env("CARGO_MANIFEST_DIR", unit.pkg.root())
++    cmd.env("CARGO_MANIFEST_DIR", unit.pkg.root())
+         .env("CARGO_MANIFEST_PATH", unit.pkg.manifest_path())
+         .env("NUM_JOBS", &bcx.jobs().to_string())
+         .env("TARGET", bcx.target_data.short_name(&unit.kind))
+@@ -469,6 +505,30 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+     if build_runner.bcx.ws.gctx().extra_verbose() {
+         cmd.display_env_vars();
+     }
++    Ok(cmd)
++}
++
++/// The work of running a build script, which gives its output in `sink` if there is one, and otherwise makes it that of the unit.
++pub(super) fn script_work(
++    build_runner: &mut BuildRunner<'_, '_>,
++    unit: &Unit,
++    script_out_dir: &Path,
++    run_dir: &Path,
++    sink: Option<Arc<Mutex<Option<BuildOutput>>>>,
++) -> CargoResult<Work> {
++    if let Some(deps) = unit.pkg.manifest().metabuild() {
++        prepare_metabuild(build_runner, build_script_unit(build_runner, unit), deps)?;
++    }
++    let mut cmd = script_command(build_runner, unit)?;
++    cmd.env("OUT_DIR", script_out_dir);
++    if sink.is_some()
++        && let Some(magasin) = &build_runner.magasin
++    {
++        magasin.seal(&mut cmd);
++    }
++    let bcx = &build_runner.bcx;
++    let dependencies = build_runner.unit_deps(unit);
++    let script_out_dir = script_out_dir.to_path_buf();
+ 
+     let any_build_script_metadata = bcx.gctx.cli_unstable().any_build_script_metadata;
+ 
+@@ -504,32 +564,26 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+     let pkg_descr = unit.pkg.to_string();
+     let build_script_outputs = Arc::clone(&build_runner.build_script_outputs);
+     let id = unit.pkg.package_id();
+-    let run_files = BuildScriptRunFiles::for_unit(build_runner, unit);
++    let run_files = BuildScriptRunFiles::in_dir(build_runner, run_dir.to_path_buf());
+     let host_target_root = build_runner.files().host_dest().map(|v| v.to_path_buf());
+-    let all = (
+-        id,
+-        library_name.clone(),
+-        pkg_descr.clone(),
+-        Arc::clone(&build_script_outputs),
+-        run_files.stdout.clone(),
+-        script_out_dir.clone(),
+-    );
+     let build_scripts = build_runner.build_scripts.get(unit).cloned();
+     let json_messages = bcx.build_config.emit_json();
+     let extra_verbose = bcx.gctx.extra_verbose();
+-    let (prev_output, prev_script_out_dir) = prev_build_output(build_runner, unit);
+     let metadata_hash = build_runner.get_run_build_script_metadata(unit);
+ 
+-    paths::create_dir_all(&script_dir)?;
+-    paths::create_dir_all(&script_out_dir)?;
+-    paths::create_dir_all(&run_files.root)?;
++    // Nothing is written in the store before it's locked.
++    if sink.is_none() {
++        let script_dir = build_runner
++            .files()
++            .build_script_dir(build_script_unit(build_runner, unit));
++        paths::create_dir_all(&script_dir)?;
++        paths::create_dir_all(&script_out_dir)?;
++        paths::create_dir_all(&run_files.root)?;
++    }
+ 
+     let nightly_features_allowed = build_runner.bcx.gctx.nightly_features_allowed;
+     let targets: Vec<Target> = unit.pkg.targets().to_vec();
+     let msrv = unit.pkg.rust_version().cloned();
+-    // Need a separate copy for the fresh closure.
+-    let targets_fresh = targets.clone();
+-    let msrv_fresh = msrv.clone();
+ 
+     let env_profile_name = unit.profile.name.to_uppercase();
+     let built_with_debuginfo = build_runner
+@@ -545,13 +599,14 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+     //
+     // Note that this has to do some extra work just before running the command
+     // to determine extra environment variables and such.
+-    let dirty = Work::new(move |state| {
++    Ok(Work::new(move |state| {
+         // Make sure that OUT_DIR exists.
+         //
+         // If we have an old build directory, then just move it into place,
+         // otherwise create it!
+         paths::create_dir_all(&script_out_dir)
+             .context("failed to create script output directory for build command")?;
++        paths::create_dir_all(&run_files.root)?;
+ 
+         // For all our native lib dependencies, pick up their metadata to pass
+         // along to this custom build command. We're also careful to augment our
+@@ -698,6 +753,10 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+             &msrv,
+         )?;
+ 
++        if let Some(sink) = sink {
++            *sink.lock().unwrap() = Some(parsed_output);
++            return Ok(());
++        }
+         if json_messages {
+             emit_build_output(state, &parsed_output, script_out_dir.as_path(), id)?;
+         }
+@@ -706,13 +765,25 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+             .unwrap()
+             .insert(id, metadata_hash, parsed_output);
+         Ok(())
+-    });
++    }))
++}
++
++/// The work of a build script that doesn't need to run, because the output of a previous run is there.
++pub(super) fn fresh_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> Work {
++    let (prev_output, prev_script_out_dir) = prev_build_output(build_runner, unit);
++    let script_out_dir = script_out_dir(build_runner, unit);
++    let output_file = BuildScriptRunFiles::for_unit(build_runner, unit).stdout;
++    let library_name = unit.pkg.library().map(|t| t.crate_name());
++    let pkg_descr = unit.pkg.to_string();
++    let build_script_outputs = Arc::clone(&build_runner.build_script_outputs);
++    let id = unit.pkg.package_id();
++    let json_messages = build_runner.bcx.build_config.emit_json();
++    let metadata_hash = build_runner.get_run_build_script_metadata(unit);
++    let nightly_features_allowed = build_runner.bcx.gctx.nightly_features_allowed;
++    let targets: Vec<Target> = unit.pkg.targets().to_vec();
++    let msrv = unit.pkg.rust_version().cloned();
+ 
+-    // Now that we've prepared our work-to-do, we need to prepare the fresh work
+-    // itself to run when we actually end up just discarding what we calculated
+-    // above.
+-    let fresh = Work::new(move |state| {
+-        let (id, library_name, pkg_descr, build_script_outputs, output_file, script_out_dir) = all;
++    Work::new(move |state| {
+         let output = match prev_output {
+             Some(output) => output,
+             None => BuildOutput::parse_file(
+@@ -722,8 +793,8 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+                 &prev_script_out_dir,
+                 &script_out_dir,
+                 nightly_features_allowed,
+-                &targets_fresh,
+-                &msrv_fresh,
++                &targets,
++                &msrv,
+             )?,
+         };
+ 
+@@ -736,15 +807,7 @@ fn build_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResul
+             .unwrap()
+             .insert(id, metadata_hash, output);
+         Ok(())
+-    });
+-
+-    let mut job = fingerprint::prepare_target(build_runner, unit, false)?;
+-    if job.freshness().is_dirty() {
+-        job.before(dirty);
+-    } else {
+-        job.before(fresh);
+-    }
+-    Ok(job)
++    })
+ }
+ 
+ /// When a build script run fails, store only log messages, and nuke other
+@@ -1459,7 +1522,10 @@ struct BuildScriptRunFiles {
+ 
+ impl BuildScriptRunFiles {
+     pub fn for_unit(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> Self {
+-        let root = build_runner.files().build_script_run_dir(unit);
++        Self::in_dir(build_runner, build_runner.files().build_script_run_dir(unit))
++    }
++
++    fn in_dir(build_runner: &BuildRunner<'_, '_>, root: PathBuf) -> Self {
+         let stdout = if build_runner.bcx.gctx.cli_unstable().build_dir_new_layout {
+             root.join("stdout")
+         } else {
+diff --git a/src/tools/cargo/src/compiler/fingerprint/mod.rs b/src/tools/cargo/src/compiler/fingerprint/mod.rs
+index 5b8f9eb..09b69f7 100644
+--- a/src/tools/cargo/src/compiler/fingerprint/mod.rs
++++ b/src/tools/cargo/src/compiler/fingerprint/mod.rs
+@@ -434,6 +434,7 @@ use super::Unit;
+ use super::UnitIndex;
+ use super::Work;
+ use super::custom_build::BuildDeps;
++use super::magasin::Place;
+ 
+ pub use self::dep_info::Checksum;
+ pub use self::dep_info::parse_dep_info;
+@@ -1662,6 +1663,13 @@ fn calculate(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+     if let Some(s) = build_runner.fingerprints.get(unit) {
+         return Ok(Arc::clone(s));
+     }
++    if let Some(place) = build_runner.files().place(unit).cloned() {
++        let fingerprint = Arc::new(stored_fingerprint(build_runner, unit, &place)?);
++        build_runner
++            .fingerprints
++            .insert(unit.clone(), Arc::clone(&fingerprint));
++        return Ok(fingerprint);
++    }
+     let mut fingerprint = if unit.mode.is_run_custom_build() {
+         calculate_run_custom_build(build_runner, unit)?
+     } else if unit.mode.is_doc_test() {
+@@ -1692,6 +1700,41 @@ fn calculate(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+     Ok(fingerprint)
+ }
+ 
++/// The fingerprint of a unit of the store, for those that depend on it: its place says everything, and nothing changes there.
++fn stored_fingerprint(
++    build_runner: &BuildRunner<'_, '_>,
++    unit: &Unit,
++    place: &Place,
++) -> CargoResult<Fingerprint> {
++    let outputs = if unit.mode.is_run_custom_build() {
++        vec![place.run_dir().join("stdout")]
++    } else {
++        build_runner
++            .outputs(unit)?
++            .iter()
++            .filter(|output| !matches!(output.flavor, FileFlavor::DebugInfo | FileFlavor::Auxiliary))
++            .map(|output| output.path.clone())
++            .collect()
++    };
++    let mtimes = outputs
++        .iter()
++        .map(|path| Some((path.clone(), paths::mtime(path).ok()?)))
++        .collect::<Option<HashMap<_, _>>>();
++    let fs_status = match mtimes {
++        Some(mtimes) if place.is_built() => FsStatus::UpToDate { mtimes },
++        _ => FsStatus::Stale,
++    };
++    let local = LocalFingerprint::Precalculated(place.name.clone());
++    Ok(Fingerprint {
++        rustc: util::hash_u64(&build_runner.bcx.rustc().verbose_version),
++        local: Mutex::new(vec![local]),
++        index: build_runner.bcx.unit_to_index[unit],
++        fs_status,
++        outputs,
++        ..Fingerprint::new()
++    })
++}
++
+ /// Calculate a fingerprint for a "normal" unit, or anything that's not a build
+ /// script. This is an internal helper of [`calculate`], don't call directly.
+ fn calculate_normal(
+diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
+index a178344..8b4389e 100644
+--- a/src/tools/cargo/src/compiler/job_queue/mod.rs
++++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
+@@ -136,6 +136,7 @@ use super::CompileMode;
+ use super::Unit;
+ use super::UnitIndex;
+ use super::custom_build::Severity;
++use super::magasin::Replan;
+ use super::timings::SectionTiming;
+ use super::timings::Timings;
+ use crate::compiler::descriptive_pkg_name;
+@@ -265,6 +266,8 @@ pub enum FixableWarnings {
+ 
+ pub struct ErrorsDuringDrain {
+     pub count: usize,
++    /// See [`Replan`].
++    replan: bool,
+ }
+ 
+ struct ErrorToHandle {
+@@ -769,6 +772,7 @@ impl<'gctx> DrainState<'gctx> {
+                             .insert(build_runner.files().metadata(&unit).unit_id());
+                         self.queue.finish(&unit, &artifact);
+                     }
++                    Err(error) if error.is::<Replan>() => return Err(error.into()),
+                     Err(error) => {
+                         let show_warnings = true;
+                         self.emit_log_messages(&unit, build_runner, show_warnings)?;
+@@ -859,12 +863,16 @@ impl<'gctx> DrainState<'gctx> {
+         // successful and otherwise wait for pending work to finish if it failed
+         // and then immediately return (or keep going, if requested by the build
+         // config).
+-        let mut errors = ErrorsDuringDrain { count: 0 };
++        let mut errors = ErrorsDuringDrain {
++            count: 0,
++            replan: false,
++        };
+         // CAUTION! Do not use `?` or break out of the loop early. Every error
+         // must be handled in such a way that the loop is still allowed to
+         // drain event messages.
+         loop {
+-            if errors.count == 0 || build_runner.bcx.build_config.keep_going {
++            let go_on = errors.count == 0 || build_runner.bcx.build_config.keep_going;
++            if go_on && !errors.replan {
+                 if let Err(e) = self.spawn_work_if_possible(build_runner, jobserver_helper, scope) {
+                     self.handle_error(&mut build_runner.bcx.gctx.shell(), &mut errors, e);
+                 }
+@@ -889,6 +897,11 @@ impl<'gctx> DrainState<'gctx> {
+         }
+         self.progress.clear();
+ 
++        if errors.replan && errors.count == 0 {
++            // It isn't over.
++            return (Err(Replan.into()),);
++        }
++
+         let mut global_stats = GlobalDiagnosticStats::new();
+         drop(unused_dependencies::lint_build_results(
+             build_runner,
+@@ -966,6 +979,10 @@ impl<'gctx> DrainState<'gctx> {
+         new_err: impl Into<ErrorToHandle>,
+     ) {
+         let new_err = new_err.into();
++        if new_err.error.is::<Replan>() {
++            err_state.replan = true;
++            return;
++        }
+         if new_err.print_always || err_state.count == 0 {
+             crate::display_error(&new_err.error, shell);
+             if err_state.count == 0 && !self.active.is_empty() {
+diff --git a/src/tools/cargo/src/compiler/magasin/cleanup.rs b/src/tools/cargo/src/compiler/magasin/cleanup.rs
+new file mode 100644
+index 0000000..2f72b14
+--- /dev/null
++++ b/src/tools/cargo/src/compiler/magasin/cleanup.rs
+@@ -0,0 +1,130 @@
++//! Keeps the store from growing forever.
++//!
++//! What hasn't been used for a month goes away, then what hasn't been used for the longest time until the store is not too big:
++//! 20 GB, or what `CARGO_MAGASIN_MAX` says.
++
++use std::fs;
++use std::path::{Path, PathBuf};
++use std::time::{Duration, SystemTime};
++
++use cargo_util::paths;
++use tracing::{debug, info};
++
++use super::entry::{self, Entry};
++use crate::util::data_structures::HashSet;
++use crate::util::{CargoResult, Filesystem};
++
++const DAY: Duration = Duration::from_secs(24 * 3600);
++const UNUSED: Duration = Duration::from_secs(30 * 24 * 3600);
++/// In bytes.
++const MAX_SIZE: u64 = 20 * GB;
++const GB: u64 = 1_000_000_000;
++
++/// Cleans up if it hasn't been done today and if nobody is using the store.
++pub fn run_sometimes(root: &Path) {
++    #[expect(clippy::disallowed_methods, reason = "not worth a field")]
++    let max_size = std::env::var("CARGO_MAGASIN_MAX")
++        .ok()
++        .and_then(|max| max.parse::<f64>().ok())
++        .map_or(MAX_SIZE, |max| (max * GB as f64) as u64);
++    let stamp = root.join("last-cleanup");
++    let now = SystemTime::now();
++    let last = fs::metadata(&stamp).and_then(|meta| meta.modified());
++    if last.is_ok_and(|last| now.duration_since(last).is_ok_and(|age| age < DAY)) {
++        return;
++    }
++    let clean = || -> CargoResult<()> {
++        // Nothing can be deleted while it's used.
++        let store = Filesystem::new(root.to_path_buf());
++        let Some(_lock) = store.try_open_rw_exclusive_create(entry::LOCK)? else {
++            debug!("someone else is using the store");
++            return Ok(());
++        };
++        paths::write(&stamp, "")?;
++        clean(root, now, max_size)
++    };
++    if let Err(error) = clean() {
++        debug!("the store hasn't been cleaned up: {error:?}");
++    }
++}
++
++struct Unit {
++    dir: PathBuf,
++    name: String,
++    deps: Vec<String>,
++    size: u64,
++    used: SystemTime,
++}
++
++/// `root` is locked.
++fn clean(root: &Path, now: SystemTime, max_size: u64) -> CargoResult<()> {
++    let is_old = |time: SystemTime, age| now.duration_since(time).is_ok_and(|found| found > age);
++    let mut units = Vec::new();
++    for package in fs::read_dir(root)? {
++        let package = package?.path();
++        if !package.is_dir() {
++            continue;
++        }
++        for place in fs::read_dir(&package)? {
++            let place = place?;
++            let dir = place.path();
++            let modified = place.metadata()?.modified()?;
++            if !place.file_type()?.is_dir() {
++                // An exclusion.
++                if is_old(modified, UNUSED) {
++                    paths::remove_file(&dir)?;
++                }
++                continue;
++            }
++            match (Entry::load(&dir), Entry::last_used(&dir)) {
++                (Some(entry), Some(used)) => units.push(Unit {
++                    name: place.file_name().to_string_lossy().into_owned(),
++                    deps: entry.deps.into_iter().map(|(name, _)| name).collect(),
++                    size: entry.size,
++                    used,
++                    dir,
++                }),
++                // Interrupted or damaged.
++                _ => {
++                    if is_old(modified, DAY) {
++                        delete(&dir)?;
++                    }
++                }
++            }
++        }
++        // Only if it's empty.
++        drop(fs::remove_dir(&package));
++    }
++
++    // Those that have been used most recently first.
++    units.sort_by(|a, b| b.used.cmp(&a.used));
++    let mut size = 0;
++    let (mut kept, mut deleted): (Vec<Unit>, Vec<Unit>) = units.into_iter().partition(|unit| {
++        size += unit.size;
++        size <= max_size && !is_old(unit.used, UNUSED)
++    });
++    // Without one of its dependencies, a unit can't be used any more.
++    loop {
++        let names: HashSet<String> = kept.iter().map(|unit| unit.name.clone()).collect();
++        let (complete, orphans): (Vec<Unit>, Vec<Unit>) = kept
++            .into_iter()
++            .partition(|unit| unit.deps.iter().all(|dep| names.contains(dep)));
++        kept = complete;
++        if orphans.is_empty() {
++            break;
++        }
++        deleted.extend(orphans);
++    }
++    info!("{} units kept, {} deleted", kept.len(), deleted.len());
++    for unit in deleted {
++        delete(&unit.dir)?;
++    }
++    Ok(())
++}
++
++/// Without ever leaving a unit that looks complete.
++fn delete(dir: &Path) -> CargoResult<()> {
++    drop(fs::remove_file(dir.join("entry.json")));
++    paths::remove_dir_all(dir)?;
++    Ok(())
++}
+diff --git a/src/tools/cargo/src/compiler/magasin/entry.rs b/src/tools/cargo/src/compiler/magasin/entry.rs
+new file mode 100644
+index 0000000..c1b4cc1
+--- /dev/null
++++ b/src/tools/cargo/src/compiler/magasin/entry.rs
+@@ -0,0 +1,371 @@
++//! What is written next to a unit of the store once it is complete, and never changes after that.
++
++use std::fs;
++use std::io::{Read, Write};
++use std::path::{Component, Path, PathBuf};
++
++use anyhow::Context as _;
++use cargo_util::paths;
++use serde::{Deserialize, Serialize};
++use tracing::debug;
++
++use super::surroundings::{FileState, Surroundings, file_state};
++use crate::util::CargoResult;
++
++const VERSION: u32 = 1;
++const ENTRY: &str = "entry.json";
++/// The contexts in which a build script gives this result, see [`Surroundings::context`].
++const CONTEXTS: &str = "contexts";
++pub const LOCK: &str = ".lock";
++
++#[derive(Serialize, Deserialize)]
++pub struct Entry {
++    version: u32,
++    /// For who looks at it.
++    unit: String,
++    /// Different each time that the unit is built.
++    pub nonce: String,
++    /// The place and the nonce of each direct dependency.
++    pub deps: Vec<(String, String)>,
++    /// The environment variables that it has read, as far as Cargo knows, and that aren't in the key.
++    env: Vec<(String, Option<String>)>,
++    /// The files and directories out of the store that it depends on.
++    files: Vec<(PathBuf, FileState)>,
++    /// The size of its files, relative to its directory.
++    outputs: Vec<(PathBuf, u64)>,
++    /// The size of the whole, in bytes.
++    pub size: u64,
++}
++
++/// What a unit says that it depends on, once it is built.
++#[derive(Default)]
++pub struct Declared {
++    pub env: Vec<String>,
++    pub files: Vec<PathBuf>,
++}
++
++impl Entry {
++    /// Describes the unit that has just been built in `dir`.
++    ///
++    /// `outputs` are its main files, and `started` when it was started.
++    pub fn new(
++        dir: &Path,
++        unit: String,
++        nonce: String,
++        deps: Vec<(String, String)>,
++        declared: Declared,
++        outputs: &[PathBuf],
++        surroundings: &Surroundings,
++        started: std::time::SystemTime,
++    ) -> CargoResult<Entry> {
++        let mut size = 0;
++        let mut files_of_script = Vec::new();
++        for file in walkdir::WalkDir::new(dir) {
++            let file = file?;
++            if file.file_type().is_file() {
++                size += file.metadata()?.len();
++                files_of_script.push(file.into_path());
++            }
++        }
++        // Looking at all of them each time would take too long if there are many.
++        const MANY: usize = 32;
++        files_of_script.retain(|path| path.starts_with(dir.join(SCRIPT_ROOT)));
++        files_of_script.sort();
++        files_of_script.truncate(MANY);
++        let outputs = outputs
++            .iter()
++            .chain(&files_of_script)
++            .map(|path| {
++                let len = fs::metadata(path)
++                    .with_context(|| format!("{} is missing", path.display()))?
++                    .len();
++                Ok((path.strip_prefix(dir)?.to_path_buf(), len))
++            })
++            .collect::<CargoResult<Vec<_>>>()?;
++
++        let mut files = Vec::new();
++        for path in declared.files {
++            let state = file_state(&path);
++            let started = filetime::FileTime::from_system_time(started);
++            if state >= Some((started.unix_seconds(), started.nanoseconds())) {
++                anyhow::bail!("{} has changed in the meantime", path.display());
++            }
++            files.push((path, state));
++        }
++        Ok(Entry {
++            version: VERSION,
++            unit,
++            nonce,
++            deps,
++            env: declared
++                .env
++                .into_iter()
++                .map(|name| {
++                    let value = surroundings.var(&name);
++                    (name, value)
++                })
++                .collect(),
++            files,
++            outputs,
++            size,
++        })
++    }
++
++    /// Reads the entry of a complete unit, whose files are still there.
++    pub fn load(dir: &Path) -> Option<Entry> {
++        let bytes = fs::read(dir.join(ENTRY)).ok()?;
++        let entry: Entry = serde_json::from_slice(&bytes).ok()?;
++        if entry.version != VERSION {
++            return None;
++        }
++        for (path, len) in &entry.outputs {
++            let found = fs::metadata(dir.join(path)).ok().map(|meta| meta.len());
++            if found != Some(*len) {
++                debug!("damaged: {:?} in {dir:?}", path);
++                return None;
++            }
++        }
++        Some(entry)
++    }
++
++    /// Whether there was an entry one day, even if it can't be used any more.
++    pub fn exists(dir: &Path) -> bool {
++        dir.join(ENTRY).exists()
++    }
++
++    /// Makes the unit available to all, at once.
++    pub fn save(&self, dir: &Path) -> CargoResult<()> {
++        let tmp = dir.join("entry.tmp");
++        paths::write(&tmp, serde_json::to_vec(self)?)?;
++        fs::rename(&tmp, dir.join(ENTRY))?;
++        Ok(())
++    }
++
++    /// Whether what it has read would be the same now.
++    pub fn reads_the_same(&self, surroundings: &Surroundings) -> bool {
++        self.env
++            .iter()
++            .all(|(name, value)| surroundings.var(name) == *value)
++    }
++
++    /// Identifies the current state of the files it depends on.
++    pub fn files_now(&self) -> String {
++        let mut state = String::new();
++        for (path, _) in &self.files {
++            state += &format!("{:?}", file_state(path));
++        }
++        if state.is_empty() {
++            return "-".to_string();
++        }
++        super::key::KeyHasher::new("files").str(&state).finish()
++    }
++
++    /// Whether the files it depends on haven't changed since.
++    pub fn files_are_the_same(&self) -> bool {
++        self.files
++            .iter()
++            .all(|(path, state)| file_state(path) == *state)
++    }
++
++    /// When it was last used, for the ones that clean up.
++    pub fn mark_used(dir: &Path) {
++        let path = dir.join(ENTRY);
++        let now = std::time::SystemTime::now();
++        let used = fs::metadata(&path).and_then(|meta| meta.modified());
++        let day = std::time::Duration::from_secs(24 * 3600);
++        if used.is_ok_and(|used| now.duration_since(used).is_ok_and(|age| age > day)) {
++            paths::set_file_time_no_err(&path, filetime::FileTime::from_system_time(now));
++        }
++    }
++
++    pub fn last_used(dir: &Path) -> Option<std::time::SystemTime> {
++        fs::metadata(dir.join(ENTRY)).ok()?.modified().ok()
++    }
++}
++
++/// The contexts in which a build script has given the result that is in `dir`: with the hash of what surrounds it, that of the
++/// state of the files it depends on.
++pub fn contexts(dir: &Path) -> Vec<(String, String)> {
++    let contexts = fs::read_to_string(dir.join(CONTEXTS)).unwrap_or_default();
++    contexts
++        .lines()
++        .filter_map(|line| line.split_once(' '))
++        .map(|(context, files)| (context.to_string(), files.to_string()))
++        .collect()
++}
++
++pub fn add_context(dir: &Path, context: &str, files: &str) -> CargoResult<()> {
++    let mut file = fs::OpenOptions::new()
++        .create(true)
++        .append(true)
++        .open(dir.join(CONTEXTS))?;
++    file.write_all(format!("{context} {files}\n").as_bytes())?;
++    Ok(())
++}
++
++/// Removes what a build that was interrupted has left.
++pub fn clear(dir: &Path) -> CargoResult<()> {
++    for entry in fs::read_dir(dir)? {
++        let entry = entry?;
++        if entry.file_name() == LOCK {
++            continue;
++        }
++        if entry.file_type()?.is_dir() {
++            paths::remove_dir_all(entry.path())?;
++        } else {
++            paths::remove_file(entry.path())?;
++        }
++    }
++    Ok(())
++}
++
++/// A build script gets a path that looks like that of a project: `target/debug/build/<package>/<hash>/out`.
++///
++/// Some of them go up from there to copy files next to the programs. Nobody would find them here, so [`has_escaped`] looks for
++/// them.
++pub const SCRIPT_ROOT: &str = "target";
++
++/// Whether a build script has written in the directories above `$OUT_DIR`.
++pub fn has_escaped(dir: &Path, out_dir: &Path) -> bool {
++    let Ok(relative) = out_dir.strip_prefix(dir) else {
++        return true;
++    };
++    let mut current = dir.to_path_buf();
++    for component in relative.components() {
++        let Component::Normal(name) = component else {
++            return true;
++        };
++        let is_root = current == dir;
++        let Ok(entries) = fs::read_dir(&current) else {
++            return true;
++        };
++        for entry in entries.flatten() {
++            let found = entry.file_name();
++            let expected = found == name
++                || is_root && [LOCK, "run", "fingerprint"].iter().any(|n| found == *n);
++            if !expected {
++                debug!("{:?} is out of {out_dir:?}", entry.path());
++                return true;
++            }
++        }
++        current.push(name);
++    }
++    false
++}
++
++/// Whether two runs of a build script, in directories whose names only differ by a few characters, have given the same result.
++pub fn same_result(a: &Path, b: &Path) -> bool {
++    let compare = || -> CargoResult<bool> {
++        let names = (file_name(a), file_name(b));
++        if !same_file(&a.join("run/stdout"), &b.join("run/stdout"), names)? {
++            return Ok(false);
++        }
++        let list = |dir: &Path| -> CargoResult<Vec<(PathBuf, fs::FileType)>> {
++            walkdir::WalkDir::new(dir.join(SCRIPT_ROOT))
++                .sort_by_file_name()
++                .into_iter()
++                .map(|entry| {
++                    let entry = entry?;
++                    let path = entry.path().strip_prefix(dir)?.to_path_buf();
++                    Ok((path, entry.file_type()))
++                })
++                .collect()
++        };
++        let files = list(a)?;
++        if files != list(b)? {
++            return Ok(false);
++        }
++        for (path, kind) in files {
++            let (a, b) = (a.join(&path), b.join(&path));
++            let same = if kind.is_file() {
++                fs::metadata(&a)?.permissions() == fs::metadata(&b)?.permissions()
++                    && same_file(&a, &b, names)?
++            } else if kind.is_symlink() {
++                let (a, b) = (fs::read_link(&a)?, fs::read_link(&b)?);
++                same_bytes(
++                    paths::path2bytes(&a)?,
++                    paths::path2bytes(&b)?,
++                    names.0.as_bytes(),
++                    names.1.as_bytes(),
++                )
++            } else {
++                kind.is_dir()
++            };
++            if !same {
++                debug!("{path:?} isn't the same this time");
++                return Ok(false);
++            }
++        }
++        Ok(true)
++    };
++    compare().unwrap_or(false)
++}
++
++fn file_name(path: &Path) -> &str {
++    path.file_name()
++        .and_then(|name| name.to_str())
++        .unwrap_or("")
++}
++
++fn same_file(a: &Path, b: &Path, names: (&str, &str)) -> CargoResult<bool> {
++    let (len_a, len_b) = (fs::metadata(a)?.len(), fs::metadata(b)?.len());
++    if len_a != len_b {
++        return Ok(false);
++    }
++    let read = |path: &Path| -> CargoResult<Vec<u8>> {
++        let mut bytes = Vec::with_capacity(len_a as usize);
++        fs::File::open(path)?.read_to_end(&mut bytes)?;
++        Ok(bytes)
++    };
++    Ok(same_bytes(
++        &read(a)?,
++        &read(b)?,
++        names.0.as_bytes(),
++        names.1.as_bytes(),
++    ))
++}
++
++/// Whether `a` and `b` are the same once `name_b` is replaced with `name_a`, which has the same length.
++fn same_bytes(a: &[u8], b: &[u8], name_a: &[u8], name_b: &[u8]) -> bool {
++    if a.len() != b.len() || name_a.len() != name_b.len() {
++        return false;
++    }
++    let mut start = 0;
++    while let Some(offset) = a[start..].iter().zip(&b[start..]).position(|(a, b)| a != b) {
++        let first = start + offset;
++        // The difference has to be inside of the name.
++        let Some(name_start) = first
++            .checked_sub(name_a.iter().zip(name_b).position(|(a, b)| a != b).unwrap_or(0))
++        else {
++            return false;
++        };
++        let end = name_start + name_a.len();
++        if a.get(name_start..end) != Some(name_a) || b.get(name_start..end) != Some(name_b) {
++            return false;
++        }
++        start = end;
++    }
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    use super::same_bytes;
++
++    #[test]
++    fn paths_in_results() {
++        let same = |a: &str, b: &str| same_bytes(a.as_bytes(), b.as_bytes(), b"k-00", b"k-17");
++        assert!(same("", ""));
++        assert!(same("abc", "abc"));
++        assert!(same("x k-00 k-00", "x k-17 k-17"));
++        assert!(same("k-00", "k-17"));
++        assert!(same("k-00/k-00", "k-17/k-17"));
++        // The other name stays what it is.
++        assert!(same("k-00 k-17", "k-17 k-17"));
++        assert!(!same("x-00", "x-17"));
++        assert!(!same("k-00", "k-18"));
++        assert!(!same("00", "17"));
++        assert!(!same("k-00", "k-00 "));
++        assert!(!same("k-00 a", "k-17 b"));
++    }
++}
+diff --git a/src/tools/cargo/src/compiler/magasin/key.rs b/src/tools/cargo/src/compiler/magasin/key.rs
+new file mode 100644
+index 0000000..a43b4f6
+--- /dev/null
++++ b/src/tools/cargo/src/compiler/magasin/key.rs
+@@ -0,0 +1,213 @@
++//! What identifies a unit of the store: everything Cargo knows about it before it is built.
++
++use std::ffi::OsStr;
++use std::path::Path;
++use std::sync::Arc;
++
++use anyhow::Context as _;
++use cargo_util::paths;
++use filetime::FileTime;
++
++use super::Place;
++use super::surroundings::Surroundings;
++use crate::compiler::{BuildRunner, Unit, custom_build, prepare_rustc_without_deps};
++use crate::util::CargoResult;
++
++/// To change when what the store contains does.
++const VERSION: &str = "1";
++
++/// Hashes a sequence of fields, each of them with its length.
++pub struct KeyHasher(blake3::Hasher);
++
++impl KeyHasher {
++    pub fn new(purpose: &str) -> KeyHasher {
++        let mut hasher = KeyHasher(blake3::Hasher::new());
++        hasher.str(VERSION).str(purpose);
++        hasher
++    }
++
++    pub fn bytes(&mut self, bytes: &[u8]) -> &mut Self {
++        self.0.update(&(bytes.len() as u64).to_le_bytes());
++        self.0.update(bytes);
++        self
++    }
++
++    pub fn str(&mut self, s: &str) -> &mut Self {
++        self.bytes(s.as_bytes())
++    }
++
++    pub fn os(&mut self, s: &OsStr) -> &mut Self {
++        self.bytes(s.as_encoded_bytes())
++    }
++
++    pub fn int(&mut self, n: u64) -> &mut Self {
++        self.0.update(&n.to_le_bytes());
++        self
++    }
++
++    /// The date and the size of a file, or that it doesn't exist.
++    fn stat(&mut self, path: &Path) -> &mut Self {
++        self.os(path.as_os_str());
++        match std::fs::metadata(path) {
++            Ok(meta) => {
++                let mtime = FileTime::from_last_modification_time(&meta);
++                self.int(meta.len())
++                    .int(mtime.unix_seconds() as u64)
++                    .int(mtime.nanoseconds() as u64)
++            }
++            Err(_) => self.int(u64::MAX),
++        }
++    }
++
++    pub fn finish(&self) -> String {
++        let mut hex = self.0.finalize().to_hex().to_string();
++        hex.truncate(24);
++        hex
++    }
++}
++
++/// Identifies the tools: this very rustc and its standard library, and the system they run on.
++pub fn toolchain(build_runner: &BuildRunner<'_, '_>) -> CargoResult<String> {
++    let bcx = build_runner.bcx;
++    let mut hasher = KeyHasher::new("toolchain");
++    hasher.str(&crate::version().to_string());
++    hasher.str(&bcx.rustc().verbose_version);
++    // Two compilers which are being worked on can say that they have the same version.
++    let mut kinds: Vec<_> = bcx.all_kinds.iter().collect();
++    kinds.sort();
++    for kind in kinds {
++        let info = bcx.target_data.info(*kind);
++        hasher.str(&bcx.target_data.short_name(kind));
++        hasher.int(kind.fingerprint_hash());
++        hasher.stat(&info.sysroot_target_libdir);
++        hasher.stat(&info.sysroot.join("bin").join("rustc"));
++        let lib = info.sysroot.join("lib");
++        let mut drivers: Vec<_> = std::fs::read_dir(&lib)
++            .into_iter()
++            .flatten()
++            .filter_map(|entry| Some(entry.ok()?.path()))
++            .filter(|path| path.is_file())
++            .collect();
++        drivers.sort();
++        for driver in drivers {
++            hasher.stat(&driver);
++        }
++    }
++    // The same `$CARGO_HOME` can be used from several containers.
++    hasher.bytes(&std::fs::read("/etc/os-release").unwrap_or_default());
++    Ok(hasher.finish())
++}
++
++/// The key of a unit whose dependencies are all in the store.
++pub fn unit_key(
++    build_runner: &BuildRunner<'_, '_>,
++    unit: &Unit,
++    toolchain: &str,
++    surroundings: &Surroundings,
++    deps: &[Arc<Place>],
++) -> CargoResult<String> {
++    let mut hasher = KeyHasher::new("unit");
++    hasher.str(toolchain);
++    hasher.str(&unit.pkg.package_id().to_spec().to_string());
++    hasher.str(&format!("{:?} {:?}", unit.mode, unit.target.kind()));
++    hasher.int(unit.kind.fingerprint_hash());
++
++    let runs_script = unit.mode.is_run_custom_build();
++    // The whole command, rather than a list of what matters: nothing can be forgotten.
++    let cmd = if runs_script {
++        custom_build::script_command(build_runner, unit)?
++    } else {
++        prepare_rustc_without_deps(build_runner, unit)?
++    };
++    if !runs_script {
++        hasher.os(cmd.get_program());
++    }
++    let lints = unit.pkg.manifest().lint_rustflags();
++    let mut args = cmd.get_args();
++    while let Some(arg) = args.next() {
++        let arg = arg.as_os_str();
++        match arg.to_str() {
++            // The place in the store depends on the key.
++            Some("--out-dir") => _ = args.next(),
++            // How messages are displayed: the ones that are kept are displayed again in the same way.
++            Some("--cap-lints") => _ = args.next(),
++            Some(arg) if arg.starts_with("--diagnostic-width=") || arg.starts_with("--json=") => {}
++            Some(arg) if lints.iter().any(|lint| lint == arg) => {}
++            _ => _ = hasher.os(arg),
++        }
++    }
++    hasher.str("env");
++    for (name, value) in cmd.get_envs() {
++        let is_elsewhere = name == paths::dylib_path_envvar()
++            // The place in the store depends on the key.
++            || name == "OUT_DIR"
++            || name == "NUM_JOBS"
++            // The context, or the entry in the store if they are used, tell their values.
++            || surroundings.is_configured(name);
++        if !is_elsewhere {
++            hasher.str(name);
++            hasher.os(value.as_deref().unwrap_or(OsStr::new("\0")));
++        }
++    }
++    hasher.str("cwd");
++    hasher.os(cmd.get_cwd().context("no directory")?.as_os_str());
++
++    if !runs_script {
++        surroundings.hash_rustc_vars(&mut hasher);
++        let profile_flags = unit.profile.rustflags.iter().map(|flag| flag.as_str());
++        let flags = unit.rustflags.iter().map(|flag| flag.as_str());
++        for flag in flags.chain(profile_flags) {
++            hash_files(&mut hasher, flag);
++            if flag.contains("native") {
++                hash_processor(&mut hasher);
++            }
++        }
++    }
++
++    // The names of the dependencies and the way they are used; what they are is in the name of their place.
++    hasher.str("deps");
++    let mut edges = Vec::new();
++    for (dep, place) in build_runner.unit_deps(unit).iter().zip(deps) {
++        let only_rmeta = build_runner.only_requires_rmeta(unit, &dep.unit);
++        edges.push(format!(
++            "{} {} {:?} {} {} {} {}",
++            place.name,
++            dep.extern_crate_name,
++            dep.dep_name,
++            dep.public,
++            dep.noprelude,
++            dep.nounused,
++            only_rmeta
++        ));
++    }
++    edges.sort();
++    for edge in edges {
++        hasher.str(&edge);
++    }
++    Ok(hasher.finish())
++}
++
++/// Flags can name files, such as a profile or a linker script, and the result depends on what they contain.
++fn hash_files(hasher: &mut KeyHasher, flag: &str) {
++    for part in flag.split(['=', ',', ':']) {
++        if let Some(start) = part.find('/') {
++            let path = Path::new(&part[start..]);
++            if path.is_file() {
++                hasher.stat(path);
++            }
++        }
++    }
++}
++
++/// `-Ctarget-cpu=native` doesn't mean the same thing everywhere.
++fn hash_processor(hasher: &mut KeyHasher) {
++    let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
++    for line in info.lines().take_while(|line| !line.is_empty()) {
++        if ["model name", "flags", "Features", "CPU part"]
++            .iter()
++            .any(|field| line.starts_with(field))
++        {
++            hasher.str(line);
++        }
++    }
++}
+diff --git a/src/tools/cargo/src/compiler/magasin/mod.rs b/src/tools/cargo/src/compiler/magasin/mod.rs
+new file mode 100644
+index 0000000..cc20829
+--- /dev/null
++++ b/src/tools/cargo/src/compiler/magasin/mod.rs
+@@ -0,0 +1,900 @@
++//! A store of compiled units, common to all the projects of the machine.
++//!
++//! What comes from a registry or a Git repository at a given revision never changes: once it has been compiled, there is no
++//! need to do it again for another project, another worktree or an empty `target` directory. So the units whose package and all
++//! of whose dependencies are in that case are built directly in `$CARGO_HOME/magasin`, whatever they are: libraries, procedural
++//! macros, build scripts, and also what running these gives. Nothing is copied: the paths that end up in the files are the same
++//! for everyone.
++//!
++//! `CARGO_MAGASIN=0` disables it, and an absolute path puts it somewhere else.
++//!
++//! # Places
++//!
++//! ```text
++//! magasin/v1/
++//!     .lock                      # shared by all the running Cargos, exclusive to clean up
++//!     <package>/
++//!         <key>-<n>/             # a place: one result
++//!             .lock              # exclusive for the one that builds it
++//!             entry.json         # written last: the unit is complete, and won't change any more
++//!             contexts           # for build scripts, see below
++//!             out/ fingerprint/ run/ target/
++//!         <key>.excluded         # not for the store
++//! ```
++//!
++//! The *key* is made of everything that Cargo knows beforehand, see [`key`]: the command, the place of each dependency, the
++//! compiler. The rest is only known afterwards: the environment variables that the code has read and the files that a build
++//! script depends on. If they are different in another project, it gets another place with the same key and the next number.
++//! They don't disturb each other: a complete unit is never modified, only deleted as a whole by [`cleanup`], when no Cargo is
++//! running.
++//!
++//! A unit is only as good as the dependencies that it was built with. If one of them disappears and is built again, that can
++//! give something else (some procedural macros aren't deterministic), so each time has its *nonce*, and an entry contains
++//! those of the dependencies.
++//!
++//! # Build scripts
++//!
++//! They can look at anything without saying it. So the *context* is taken into account too: nearly all the environment, and when
++//! what is installed on the system has last changed, see [`Surroundings`]. When a script has never been run in this context, it's
++//! run again on the side. If it gives the same thing, which is what nearly always happens, then this context is written down,
++//! and nothing else has to be built. If it doesn't, that's another place.
++//!
++//! A project that has already used a place keeps it as long as what the script *declares* is the same, as without the store.
++//!
++//! # When in doubt
++//!
++//! The unit is built in the project, as if there was no store, as well as all those that depend on it. There can be doubts
++//! before, see [`is_eligible`], but also after: a build script that fails, that writes out of its directory or that wants one of
++//! the variables that are hidden from it. What had been planned then doesn't hold any more: the job returns [`Replan`], and
++//! everything starts again from the beginning, with what has already been built and an [exclusion](Exclusion).
++
++mod cleanup;
++mod entry;
++mod key;
++mod surroundings;
++
++use std::cell::RefCell;
++use std::fmt;
++use std::fs::{self, OpenOptions};
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Mutex, OnceLock};
++use std::time::SystemTime;
++
++use anyhow::Context as _;
++use cargo_util::paths;
++use tracing::{debug, info};
++
++use self::entry::{Declared, Entry};
++use self::surroundings::Surroundings;
++use super::custom_build::{self, BuildOutput};
++use super::fingerprint::{self, DirtyReason, parse_dep_info};
++use super::job_queue::{Job, JobState, Work};
++use super::{BuildRunner, CompileMode, CrateType, Executor, FileFlavor, Unit};
++use crate::util::data_structures::{HashMap, HashSet};
++use crate::util::flock::{self, is_on_nfs_mount};
++use crate::util::{CargoResult, FileLock, Filesystem};
++use crate::workspace::TargetKind;
++use crate::workspace::manifest::ManifestMetadata;
++
++/// Where the store of this process is, once it is open.
++static ROOT: OnceLock<PathBuf> = OnceLock::new();
++
++/// How many times to start again before giving up on the store.
++const MAX_ROUNDS: usize = 50;
++/// How many results there can be for the same key.
++const MAX_PLACES: usize = 100;
++
++/// The units to build in the store, and where.
++pub struct Magasin {
++    root: PathBuf,
++    places: HashMap<Unit, Arc<Place>>,
++    surroundings: Arc<Surroundings>,
++    attempts: Arc<Attempts>,
++    /// The directories where the project is built.
++    project_dirs: Vec<PathBuf>,
++    /// The places that this project has used last time, for its build scripts.
++    habits: RefCell<Habits>,
++    /// So that nobody cleans up.
++    lock: FileLock,
++}
++
++/// Where a unit is, or will be.
++pub struct Place {
++    /// What identifies it among the units of the same package.
++    pub name: String,
++    key: String,
++    dir: PathBuf,
++    /// The outputs of rustc, or `$OUT_DIR` for a build script that runs.
++    out_dir: PathBuf,
++    state: State,
++    deps: Vec<Arc<Place>>,
++    /// Known once someone begins to build it.
++    nonce: OnceLock<String>,
++}
++
++enum State {
++    /// Complete.
++    Ready,
++    /// To build, unless someone else does it first.
++    Missing,
++    /// The build script has never been run in this context: to run again on the side, in this directory.
++    Unverified { side: PathBuf },
++}
++
++impl Place {
++    pub fn out_dir(&self) -> &Path {
++        &self.out_dir
++    }
++
++    pub fn fingerprint_dir(&self) -> PathBuf {
++        self.dir.join("fingerprint")
++    }
++
++    pub fn run_dir(&self) -> PathBuf {
++        self.dir.join("run")
++    }
++
++    /// Whether the files are there already.
++    pub fn is_built(&self) -> bool {
++        !matches!(self.state, State::Missing)
++    }
++}
++
++/// What a job returns when the plan has to be made again.
++#[derive(Debug)]
++pub struct Replan;
++
++impl fmt::Display for Replan {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.write_str("the plan of the build has to be made again")
++    }
++}
++
++impl std::error::Error for Replan {}
++
++/// What is remembered from an attempt to the next one.
++#[derive(Default)]
++pub struct Attempts {
++    rounds: Mutex<usize>,
++    /// Keys of the units that aren't for the store after all.
++    excluded: Mutex<HashSet<String>>,
++}
++
++/// Why a unit can't be in the store.
++#[derive(Copy, Clone, Debug)]
++enum Exclusion {
++    /// Forever.
++    Unsuitable,
++    /// As long as the context is the same.
++    Failed,
++}
++
++/// Whether this path is in the store.
++pub fn contains(path: &Path) -> bool {
++    ROOT.get().is_some_and(|root| path.starts_with(root))
++}
++
++/// Where to put the store, if there is to be one.
++fn root(build_runner: &BuildRunner<'_, '_>) -> Option<PathBuf> {
++    let bcx = build_runner.bcx;
++    let gctx = bcx.gctx;
++    let unstable = gctx.cli_unstable();
++    let root = match gctx.get_env("CARGO_MAGASIN").ok() {
++        Some(path) if Path::new(path).is_absolute() => PathBuf::from(path),
++        Some("1") => gctx.home().as_path_unlocked().join("magasin"),
++        Some(_) => return None,
++        // The test suite of Cargo says where each file is expected.
++        None if gctx.get_env("__CARGO_TEST_ROOT").is_ok() => return None,
++        None => gctx.home().as_path_unlocked().join("magasin"),
++    };
++    let is_usual = cfg!(target_os = "linux")
++        && unstable.build_dir_new_layout
++        && unstable.build_std.is_none()
++        && !unstable.checksum_freshness
++        && !unstable.section_timings
++        && !unstable.binary_dep_depinfo
++        && !bcx.build_config.sbom
++        // `cargo fix`
++        && bcx.build_config.rustfix_diagnostic_server.borrow().is_none();
++    is_usual.then(|| root.join("v1"))
++}
++
++impl Magasin {
++    /// Decides what to build in the store. To be called when the layout of the project is known, and before anything is created.
++    #[tracing::instrument(skip_all)]
++    pub fn plan(
++        build_runner: &BuildRunner<'_, '_>,
++        attempts: &Arc<Attempts>,
++    ) -> CargoResult<Option<Magasin>> {
++        let Some(root) = root(build_runner) else {
++            return Ok(None);
++        };
++        {
++            let mut rounds = attempts.rounds.lock().unwrap();
++            *rounds += 1;
++            if *rounds > MAX_ROUNDS {
++                build_runner.bcx.gctx.shell().warn(
++                    "the store of dependencies doesn't settle down, it won't be used this time",
++                )?;
++                return Ok(None);
++            }
++        }
++        let open = || -> CargoResult<FileLock> {
++            paths::create_dir_all(&root)?;
++            anyhow::ensure!(!is_on_nfs_mount(&root), "no reliable locks there");
++            Filesystem::new(root.clone()).open_ro_shared_create(
++                entry::LOCK,
++                build_runner.bcx.gctx,
++                "the store of dependencies",
++            )
++        };
++        let lock = match open() {
++            Ok(lock) => lock,
++            Err(error) => {
++                debug!("no store: {error:?}");
++                return Ok(None);
++            }
++        };
++        if ROOT.get_or_init(|| root.clone()) != &root {
++            return Ok(None);
++        }
++
++        let ws = build_runner.bcx.ws;
++        let project_dirs = vec![
++            ws.target_dir().into_path_unlocked(),
++            ws.build_dir().into_path_unlocked(),
++        ];
++        let mut magasin = Magasin {
++            places: HashMap::default(),
++            surroundings: Arc::new(Surroundings::new(build_runner.bcx.gctx, &project_dirs)?),
++            attempts: Arc::clone(attempts),
++            habits: RefCell::new(Habits::load(build_runner.files().host_build_root())),
++            project_dirs,
++            root,
++            lock,
++        };
++        let sources = [
++            build_runner.bcx.gctx.registry_source_path(),
++            build_runner.bcx.gctx.git_checkouts_path(),
++        ]
++        .map(|path| path.into_path_unlocked());
++        let mut planner = Planner {
++            build_runner,
++            magasin: &mut magasin,
++            toolchain: key::toolchain(build_runner)?,
++            sources: &sources,
++            refused: HashSet::default(),
++        };
++        for unit in &build_runner.bcx.roots {
++            planner.place(unit)?;
++        }
++        Ok(Some(magasin))
++    }
++
++    pub fn places(&self) -> &HashMap<Unit, Arc<Place>> {
++        &self.places
++    }
++
++    /// Hides from a build script of the store what isn't in its context.
++    pub fn seal(&self, cmd: &mut cargo_util::ProcessBuilder) {
++        self.surroundings.seal(cmd, &self.project_dirs);
++    }
++
++    /// To be called at the end of a successful build.
++    pub fn finish(self) {
++        let mut habits = self.habits.into_inner();
++        for (unit, place) in &self.places {
++            if unit.mode.is_run_custom_build()
++                && let Some(nonce) = place.nonce.get()
++            {
++                habits.set(&place.key, &place.name, nonce);
++            }
++        }
++        habits.save();
++        drop(self.lock);
++        cleanup::run_sometimes(&self.root);
++    }
++}
++
++struct Planner<'a, 'b, 'gctx> {
++    build_runner: &'a BuildRunner<'b, 'gctx>,
++    magasin: &'a mut Magasin,
++    toolchain: String,
++    /// The directories where the sources never change.
++    sources: &'a [PathBuf],
++    refused: HashSet<Unit>,
++}
++
++impl Planner<'_, '_, '_> {
++    /// Finds a place for a unit, after its dependencies. `None` if it isn't for the store.
++    fn place(&mut self, unit: &Unit) -> CargoResult<Option<Arc<Place>>> {
++        if let Some(place) = self.magasin.places.get(unit) {
++            return Ok(Some(Arc::clone(place)));
++        }
++        if self.refused.contains(unit) {
++            return Ok(None);
++        }
++        let mut deps = Vec::new();
++        let mut suitable = self.is_eligible(unit);
++        // Even if it isn't suitable, its dependencies can be.
++        for dep in self.build_runner.unit_deps(unit) {
++            match self.place(&dep.unit)? {
++                Some(place) => deps.push(place),
++                None => suitable = false,
++            }
++        }
++        let place = if suitable {
++            self.find_place(unit, deps)?
++        } else {
++            None
++        };
++        match &place {
++            Some(place) => _ = self.magasin.places.insert(unit.clone(), Arc::clone(place)),
++            None => _ = self.refused.insert(unit.clone()),
++        }
++        Ok(place)
++    }
++
++    /// Whether the package of the unit never changes, and nothing is special about it.
++    fn is_eligible(&self, unit: &Unit) -> bool {
++        let build_runner = self.build_runner;
++        let source = unit.pkg.package_id().source_id();
++        let manifest = unit.pkg.manifest();
++        // Not that of a project which has its own copy of the sources.
++        let never_changes = (source.is_registry() || source.is_git())
++            && self.sources.iter().any(|dir| unit.pkg.root().starts_with(dir));
++        let is_known_mode = matches!(
++            unit.mode,
++            CompileMode::Build | CompileMode::Check { test: false } | CompileMode::RunCustomBuild
++        );
++        // A dynamic library is copied next to the program.
++        let is_known_kind = match unit.target.kind() {
++            TargetKind::Lib(kinds) => kinds.iter().all(|kind| {
++                matches!(
++                    kind,
++                    CrateType::Lib
++                        | CrateType::Rlib
++                        | CrateType::Cdylib
++                        | CrateType::Staticlib
++                        | CrateType::ProcMacro
++                )
++            }),
++            TargetKind::CustomBuild => true,
++            _ => false,
++        };
++        let is_overridden = unit.mode.is_run_custom_build()
++            && manifest
++                .links()
++                .is_some_and(|links| unit.links_overrides.contains_key(links));
++        // Cargo says that there is something wrong with that each time it compiles it.
++        let has_useless_dep = {
++            let deps = build_runner.unit_deps(unit);
++            !deps.iter().any(|dep| dep.unit.target.is_linkable())
++                && deps.iter().any(|dep| dep.unit.target.is_lib())
++        };
++        never_changes
++            && is_known_mode
++            && is_known_kind
++            && !is_overridden
++            && !has_useless_dep
++            && !build_runner.bcx.ws.is_member(&unit.pkg)
++            && !build_runner.bcx.roots.contains(unit)
++            && !build_runner.is_primary_package(unit)
++            && !unit.artifact.is_true()
++            && unit.artifact_target_for_features.is_none()
++            && !unit.is_std
++            && !unit.skip_non_compile_time_dep
++            && !unit.profile.incremental
++            && unit.profile.trim_paths.is_none()
++            && manifest.metabuild().is_none()
++            && !manifest.is_embedded()
++            && !custom_build::has_multiple_scripts(unit)
++    }
++
++    /// Looks for a result that suits this project, or decides where to put it.
++    fn find_place(&mut self, unit: &Unit, deps: Vec<Arc<Place>>) -> CargoResult<Option<Arc<Place>>> {
++        let magasin = &*self.magasin;
++        let surroundings = &magasin.surroundings;
++        let key = key::unit_key(self.build_runner, unit, &self.toolchain, surroundings, &deps)?;
++        let package = unit.pkg.package_id();
++        let parent = magasin
++            .root
++            .join(format!("{}-{}", package.name(), package.version()));
++        if magasin.attempts.excluded.lock().unwrap().contains(&key)
++            || is_excluded(&parent, &key, surroundings)
++        {
++            return Ok(None);
++        }
++
++        let runs_script = unit.mode.is_run_custom_build();
++        let habits = magasin.habits.borrow();
++        let habit = runs_script.then(|| habits.get(&key)).flatten();
++        let mut free = None;
++        let mut ready = None;
++        let mut unverified = None;
++        // Suitable if the dependencies that are being built by someone else turn out to be the ones that it was built with.
++        let mut doubtful = None;
++        for n in 0..MAX_PLACES {
++            let name = format!("{key}-{n:02}");
++            let dir = parent.join(&name);
++            let Some(entry) = Entry::load(&dir) else {
++                // If it is damaged, someone may still be using it.
++                if !Entry::exists(&dir) {
++                    free.get_or_insert_with(|| name);
++                }
++                if dir.exists() { continue } else { break };
++            };
++            let same_deps = deps.len() == entry.deps.len()
++                && deps.iter().zip(&entry.deps).all(|(dep, (name, nonce))| {
++                    dep.name == *name && dep.nonce.get().is_none_or(|known| known == nonce)
++                });
++            if !same_deps || !entry.reads_the_same(surroundings) {
++                continue;
++            }
++            if deps.iter().any(|dep| dep.nonce.get().is_none()) {
++                doubtful.get_or_insert(name);
++                continue;
++            }
++            if !runs_script {
++                if entry.files_are_the_same() {
++                    ready = Some((name, entry.nonce));
++                    break;
++                }
++                continue;
++            }
++            let files = entry.files_now();
++            let contexts = entry::contexts(&dir);
++            let is_known = contexts.iter().any(|(context, known)| {
++                *known == files
++                    && (*context == surroundings.context
++                        || habit == Some((name.as_str(), entry.nonce.as_str())))
++            });
++            if is_known {
++                ready = Some((name, entry.nonce));
++                break;
++            }
++            // The most recent one is the most likely to be the right one.
++            unverified = Some((name, entry.nonce));
++        }
++
++        let place = |name: String, state: State, nonce: Option<String>, deps| {
++            let dir = parent.join(&name);
++            let out_dir = if runs_script {
++                let root = match unit.profile.root {
++                    crate::workspace::profiles::ProfileRoot::Release => "release",
++                    crate::workspace::profiles::ProfileRoot::Debug => "debug",
++                };
++                dir.join(entry::SCRIPT_ROOT)
++                    .join(root)
++                    .join("build")
++                    .join(package.name().as_str())
++                    .join(&key[..16])
++                    .join("out")
++            } else {
++                dir.join("out")
++            };
++            let place = Place {
++                out_dir,
++                name,
++                key: key.clone(),
++                dir,
++                state,
++                deps,
++                nonce: OnceLock::new(),
++            };
++            if let Some(nonce) = nonce {
++                _ = place.nonce.set(nonce);
++            }
++            Some(Arc::new(place))
++        };
++        Ok(match (ready, unverified, doubtful.or(free)) {
++            (Some((name, nonce)), _, _) => {
++                Entry::mark_used(&parent.join(&name));
++                place(name, State::Ready, Some(nonce), deps)
++            }
++            // The dependencies are all complete, so nothing is doubtful.
++            (None, Some((name, nonce)), Some(side)) => {
++                let side = parent.join(side);
++                place(name, State::Unverified { side }, Some(nonce), deps)
++            }
++            (None, None, Some(name)) => place(name, State::Missing, None, deps),
++            (None, _, None) => None,
++        })
++    }
++}
++
++fn exclusion_path(parent: &Path, key: &str) -> PathBuf {
++    parent.join(format!("{key}.excluded"))
++}
++
++fn is_excluded(parent: &Path, key: &str, surroundings: &Surroundings) -> bool {
++    match fs::read_to_string(exclusion_path(parent, key)) {
++        Ok(context) => context.is_empty() || context == surroundings.context,
++        Err(_) => false,
++    }
++}
++
++/// Everything it takes to build a unit in the store from another thread.
++struct Builder {
++    place: Arc<Place>,
++    unit: String,
++    surroundings: Arc<Surroundings>,
++    attempts: Arc<Attempts>,
++    /// The main outputs, relative to the directory of the place.
++    outputs: Vec<PathBuf>,
++    /// Where to find out what the unit depends on.
++    source: Source,
++    pkg_root: PathBuf,
++    /// The directories where nothing changes.
++    immutable: Vec<PathBuf>,
++}
++
++enum Source {
++    /// The information that Cargo keeps from what rustc says.
++    DepInfo { path: PathBuf, build_root: PathBuf },
++    /// The output of the build script that has just run.
++    Script(Arc<Mutex<Option<BuildOutput>>>),
++}
++
++/// The job for a unit that is in the store.
++pub fn job(
++    build_runner: &mut BuildRunner<'_, '_>,
++    unit: &Unit,
++    exec: &Arc<dyn Executor>,
++) -> CargoResult<Job> {
++    let place = Arc::clone(build_runner.files().place(unit).unwrap());
++    let runs_script = unit.mode.is_run_custom_build();
++    let output = Arc::new(Mutex::new(None));
++    let side = match &place.state {
++        State::Unverified { side } => side,
++        _ => &place.dir,
++    };
++
++    let fresh = if runs_script {
++        custom_build::fresh_work(build_runner, unit)
++    } else {
++        super::fresh_work(build_runner, unit)?
++    };
++    if let State::Ready = place.state {
++        let mut job = Job::new_fresh();
++        job.before(fresh);
++        return Ok(job);
++    }
++
++    let work = if runs_script {
++        let out_dir = side.join(place.out_dir.strip_prefix(&place.dir)?);
++        custom_build::script_work(
++            build_runner,
++            unit,
++            &out_dir,
++            &side.join("run"),
++            Some(Arc::clone(&output)),
++        )?
++    } else {
++        super::rustc(build_runner, unit, exec)?.then(super::link_targets(build_runner, unit, false)?)
++    };
++
++    let outputs = if runs_script {
++        vec![PathBuf::from("run/stdout")]
++    } else {
++        build_runner
++            .outputs(unit)?
++            .iter()
++            .filter(|output| {
++                !matches!(output.flavor, FileFlavor::DebugInfo | FileFlavor::Auxiliary)
++            })
++            .map(|output| Ok(output.path.strip_prefix(&place.dir)?.to_path_buf()))
++            .collect::<CargoResult<_>>()?
++    };
++    let source = if runs_script {
++        Source::Script(output)
++    } else {
++        Source::DepInfo {
++            path: fingerprint::dep_info_loc(build_runner, unit),
++            build_root: build_runner.bcx.ws.build_dir().into_path_unlocked(),
++        }
++    };
++    let magasin = build_runner.magasin.as_ref().unwrap();
++    let gctx = build_runner.bcx.gctx;
++    let builder = Builder {
++        unit: format!("{} {:?} {:?}", unit.pkg, unit.mode, unit.target.kind()),
++        surroundings: Arc::clone(&magasin.surroundings),
++        attempts: Arc::clone(&magasin.attempts),
++        outputs,
++        source,
++        pkg_root: unit.pkg.root().to_path_buf(),
++        immutable: vec![
++            magasin.root.clone(),
++            gctx.registry_source_path().into_path_unlocked(),
++            gctx.git_checkouts_path().into_path_unlocked(),
++            build_runner.bcx.target_data.info(unit.kind).sysroot.clone(),
++        ],
++        place,
++    };
++    Ok(Job::new_dirty(
++        Work::new(move |state| builder.run(state, work, fresh)),
++        DirtyReason::FreshBuild,
++    ))
++}
++
++impl Builder {
++    fn run(self, state: &JobState<'_, '_>, work: Work, fresh: Work) -> CargoResult<()> {
++        match &self.place.state {
++            State::Ready => fresh.call(state),
++            State::Missing => self.build(state, work, fresh),
++            State::Unverified { side } => self.verify(state, side, work, fresh),
++        }
++    }
++
++    fn build(&self, state: &JobState<'_, '_>, work: Work, fresh: Work) -> CargoResult<()> {
++        let dir = &self.place.dir;
++        // If someone else is building the same thing, waiting is faster than doing the same.
++        let _lock = lock(dir)?;
++        if Entry::exists(dir) {
++            let Some(entry) = Entry::load(dir).filter(|entry| self.agrees_with(entry)) else {
++                info!("{} isn't suitable after all", self.place.name);
++                return Err(Replan.into());
++            };
++            _ = self.place.nonce.set(entry.nonce);
++            return fresh.call(state);
++        }
++        entry::clear(dir)?;
++        paths::create_dir_all(&self.place.out_dir)?;
++        paths::create_dir_all(self.place.fingerprint_dir())?;
++        let nonce = new_nonce();
++        _ = self.place.nonce.set(nonce.clone());
++        let started = SystemTime::now();
++        match self.source {
++            Source::DepInfo { .. } => {
++                work.call(state)?;
++                self.complete(dir, nonce, started);
++                Ok(())
++            }
++            Source::Script(_) => {
++                self.run_script(state, dir, work)?;
++                self.complete(dir, nonce, started);
++                fresh.call(state)
++            }
++        }
++    }
++
++    /// Runs a build script again, to know whether it gives the same thing as what is already there.
++    fn verify(
++        &self,
++        state: &JobState<'_, '_>,
++        side: &Path,
++        work: Work,
++        fresh: Work,
++    ) -> CargoResult<()> {
++        let dir = &self.place.dir;
++        let _lock = lock(side)?;
++        let files = || Entry::load(dir).map(|entry| entry.files_now());
++        let known = files().map(|files| (self.surroundings.context.clone(), files));
++        if known.is_some_and(|known| entry::contexts(dir).contains(&known)) {
++            return fresh.call(state);
++        }
++        if Entry::exists(side) {
++            // Someone else has done it, and it's not the same.
++            return Err(Replan.into());
++        }
++        entry::clear(side)?;
++        paths::create_dir_all(side.join(self.place.out_dir.strip_prefix(dir)?))?;
++        let started = SystemTime::now();
++        self.run_script(state, side, work)?;
++        if entry::same_result(dir, side)
++            && let Some(files) = files()
++        {
++            entry::clear(side)?;
++            entry::add_context(dir, &self.surroundings.context, &files)?;
++            return fresh.call(state);
++        }
++        info!("{} is different in this context", self.place.name);
++        self.complete(side, new_nonce(), started);
++        Err(Replan.into())
++    }
++
++    fn run_script(&self, state: &JobState<'_, '_>, dir: &Path, work: Work) -> CargoResult<()> {
++        if let Err(error) = work.call(state) {
++            info!("{} has failed in the store: {error:?}", self.place.name);
++            return self.exclude(Exclusion::Failed);
++        }
++        let out_dir = dir.join(self.place.out_dir.strip_prefix(&self.place.dir)?);
++        if entry::has_escaped(dir, &out_dir) {
++            return self.exclude(Exclusion::Unsuitable);
++        }
++        let Source::Script(output) = &self.source else {
++            unreachable!()
++        };
++        let output = output.lock().unwrap();
++        let vars = &output.as_ref().unwrap().rerun_if_env_changed;
++        if vars.iter().any(|name| self.surroundings.is_sealed(name)) {
++            return self.exclude(Exclusion::Unsuitable);
++        }
++        Ok(())
++    }
++
++    /// The unit isn't for the store after all.
++    fn exclude(&self, exclusion: Exclusion) -> CargoResult<()> {
++        info!("{} excluded: {exclusion:?}", self.place.name);
++        self.attempts
++            .excluded
++            .lock()
++            .unwrap()
++            .insert(self.place.key.clone());
++        self.save_exclusion(exclusion);
++        Err(Replan.into())
++    }
++
++    fn save_exclusion(&self, exclusion: Exclusion) {
++        let context = match exclusion {
++            Exclusion::Unsuitable => "",
++            Exclusion::Failed => &self.surroundings.context,
++        };
++        let parent = self.place.dir.parent().unwrap();
++        drop(paths::write_atomic(
++            exclusion_path(parent, &self.place.key),
++            context,
++        ));
++    }
++
++    /// Whether the result of someone else is good for this project too.
++    fn agrees_with(&self, entry: &Entry) -> bool {
++        let is_script = matches!(self.source, Source::Script(_));
++        entry.deps == self.deps()
++            && entry.reads_the_same(&self.surroundings)
++            && entry.files_are_the_same()
++            && (!is_script
++                || entry::contexts(&self.place.dir)
++                    .contains(&(self.surroundings.context.clone(), entry.files_now())))
++    }
++
++    fn deps(&self) -> Vec<(String, String)> {
++        self.place
++            .deps
++            .iter()
++            .map(|dep| {
++                let nonce = dep.nonce.get().cloned().unwrap_or_default();
++                (dep.name.clone(), nonce)
++            })
++            .collect()
++    }
++
++    /// Makes what has just been built in `dir` available to the others. If that's impossible, it's still good for this build.
++    fn complete(&self, dir: &Path, nonce: String, started: SystemTime) {
++        let complete = || -> CargoResult<()> {
++            let is_script = matches!(self.source, Source::Script(_));
++            let outputs: Vec<_> = self.outputs.iter().map(|path| dir.join(path)).collect();
++            let entry = Entry::new(
++                dir,
++                self.unit.clone(),
++                nonce,
++                self.deps(),
++                self.declared(dir)?,
++                &outputs,
++                &self.surroundings,
++                started,
++            )?;
++            if is_script {
++                entry::add_context(dir, &self.surroundings.context, &entry.files_now())?;
++            }
++            entry.save(dir)
++        };
++        if let Err(error) = complete() {
++            info!("{} can't be shared: {error:?}", self.place.name);
++            self.save_exclusion(Exclusion::Unsuitable);
++        }
++    }
++
++    fn declared(&self, dir: &Path) -> CargoResult<Declared> {
++        let mut declared = match &self.source {
++            Source::Script(output) => {
++                let output = output.lock().unwrap();
++                let output = output.as_ref().context("no output")?;
++                Declared {
++                    env: output.rerun_if_env_changed.clone(),
++                    files: output.rerun_if_changed.clone(),
++                }
++            }
++            Source::DepInfo { path, build_root } => {
++                let info = parse_dep_info(&self.pkg_root, build_root, path)?
++                    .context("no information about the dependencies")?;
++                Declared {
++                    // The others are in the key.
++                    env: info
++                        .env
++                        .into_iter()
++                        .map(|(name, _)| name)
++                        .filter(|name| {
++                            !ManifestMetadata::should_track(name) && name != crate::CARGO_ENV
++                        })
++                        .collect(),
++                    files: info.files.into_keys().collect(),
++                }
++            }
++        };
++        declared.env.sort();
++        declared.env.dedup();
++        for path in &mut declared.files {
++            *path = paths::normalize_path(&self.pkg_root.join(&*path));
++        }
++        declared.files.retain(|path| {
++            !path.starts_with(dir) && !self.immutable.iter().any(|dir| path.starts_with(dir))
++        });
++        declared.files.sort();
++        declared.files.dedup();
++        Ok(declared)
++    }
++}
++
++/// Waits for the others that build the same thing, if there are.
++fn lock(dir: &Path) -> CargoResult<fs::File> {
++    paths::create_dir_all(dir)?;
++    let path = dir.join(entry::LOCK);
++    let file = OpenOptions::new()
++        .create(true)
++        .truncate(false)
++        .write(true)
++        .open(&path)
++        .with_context(|| format!("failed to open {}", path.display()))?;
++    flock::lock_exclusive(&file)
++        .with_context(|| format!("failed to lock {}", path.display()))?;
++    Ok(file)
++}
++
++fn new_nonce() -> String {
++    format!("{:016x}", rand::random::<u64>())
++}
++
++/// The places that a project uses for its build scripts, in a file of its `target` directory.
++struct Habits {
++    path: PathBuf,
++    /// For each key, the name of the place and its nonce.
++    places: HashMap<String, (String, String)>,
++    changed: bool,
++}
++
++impl Habits {
++    fn load(build_root: &Path) -> Habits {
++        let path = build_root.join(".magasin");
++        let text = fs::read_to_string(&path).unwrap_or_default();
++        let places = text
++            .lines()
++            .filter_map(|line| {
++                let mut words = line.split(' ');
++                let mut word = || words.next().map(|word| word.to_string());
++                Some((word()?, (word()?, word()?)))
++            })
++            .collect();
++        Habits {
++            path,
++            places,
++            changed: false,
++        }
++    }
++
++    fn get(&self, key: &str) -> Option<(&str, &str)> {
++        let (name, nonce) = self.places.get(key)?;
++        Some((name, nonce))
++    }
++
++    fn set(&mut self, key: &str, name: &str, nonce: &str) {
++        if self.get(key) != Some((name, nonce)) {
++            let place = (name.to_string(), nonce.to_string());
++            self.places.insert(key.to_string(), place);
++            self.changed = true;
++        }
++    }
++
++    fn save(&self) {
++        if !self.changed {
++            return;
++        }
++        let mut lines: Vec<_> = self
++            .places
++            .iter()
++            .map(|(key, (name, nonce))| format!("{key} {name} {nonce}\n"))
++            .collect();
++        lines.sort();
++        drop(paths::write_atomic(&self.path, lines.concat()));
++    }
++}
+diff --git a/src/tools/cargo/src/compiler/magasin/surroundings.rs b/src/tools/cargo/src/compiler/magasin/surroundings.rs
+new file mode 100644
+index 0000000..f03c6a9
+--- /dev/null
++++ b/src/tools/cargo/src/compiler/magasin/surroundings.rs
+@@ -0,0 +1,329 @@
++//! What a unit can see of the machine and of the project, apart from what Cargo tells it.
++
++use std::ffi::{OsStr, OsString};
++use std::path::{Path, PathBuf};
++use std::sync::Arc;
++
++use cargo_util::{ProcessBuilder, paths};
++use filetime::FileTime;
++
++use super::key::KeyHasher;
++use crate::GlobalContext;
++use crate::util::CargoResult;
++use crate::util::data_structures::HashMap;
++
++/// Variables of the terminal, of the session or of the project. They are different everywhere, so they are hidden from the
++/// build scripts that run for the store: the result can't depend on them.
++///
++/// A build script that turns out to need one runs for the project instead, see [`super::Exclusion`].
++const SEALED: &[&str] = &[
++    "_",
++    "AI_AGENT",
++    "APPDIR",
++    "APPIMAGE",
++    "APPIMAGE_SILENT_INSTALL",
++    "ARGV0",
++    "CARGO_BUILD_BUILD_DIR",
++    "CARGO_BUILD_TARGET_DIR",
++    "CARGO_TARGET_DIR",
++    "CARGO_TARGET_TMPDIR",
++    "CHROME_DESKTOP",
++    "CLAUDECODE",
++    "COLORFGBG",
++    "COLORTERM",
++    "COLUMNS",
++    "COMP_SOCKET",
++    "DBUS_SESSION_BUS_ADDRESS",
++    "DESKTOP_SESSION",
++    "DISPLAY",
++    "EDITOR",
++    "EGL_PLATFORM",
++    "FC_FONTATIONS",
++    "GDMSESSION",
++    "GIT_EDITOR",
++    "GPG_TTY",
++    "GSETTINGS_BACKEND",
++    "GSETTINGS_SCHEMA_DIR",
++    "GTK_DATA_PREFIX",
++    "GTK_THEME",
++    "HISTFILE",
++    "I3SOCK",
++    "INIT_CWD",
++    "INVOCATION_ID",
++    "JOURNAL_STREAM",
++    "LINES",
++    "LS_COLORS",
++    "MANAGERPID",
++    "MANPAGER",
++    "MANPATH",
++    "MEMORY_PRESSURE_WATCH",
++    "MEMORY_PRESSURE_WRITE",
++    "NOTIFY_SOCKET",
++    "OLDPWD",
++    "PAGER",
++    "PS1",
++    "PWD",
++    "QT_QPA_PLATFORM",
++    "QT_QPA_PLATFORMTHEME",
++    "SHLVL",
++    "STY",
++    "SWAYSOCK",
++    "SYSTEMD_EXEC_PID",
++    "TERM",
++    "TERMINFO",
++    "VISUAL",
++    "VTE_VERSION",
++    "WAYLAND_DISPLAY",
++    "WINDOWID",
++    "XAUTHORITY",
++    "XCURSOR_SIZE",
++    "XCURSOR_THEME",
++    "XDG_CURRENT_DESKTOP",
++    "XDG_RUNTIME_DIR",
++    "XDG_SEAT",
++    "XDG_VTNR",
++    "__EGL_VENDOR_LIBRARY_FILENAMES",
++];
++const SEALED_PREFIXES: &[&str] = &[
++    "ALACRITTY_",
++    "CLAUDE_",
++    "CODEX_",
++    "GHOSTTY_",
++    "HYPRLAND_",
++    "KITTY_",
++    "KONSOLE_",
++    "SSH_",
++    "STARSHIP_",
++    "T3CODE_",
++    "TERM_",
++    "TMUX",
++    "VSCODE_",
++    "WEZTERM_",
++    "XDG_SESSION_",
++    "npm_",
++];
++
++/// Variables that Cargo replaces or removes for every build script, or already counts elsewhere, and those which say how to
++/// build and not what.
++const IGNORED: &[&str] = &[
++    "CARGO",
++    "CARGO_BIN_NAME",
++    "CARGO_BUILD_INCREMENTAL",
++    "CARGO_BUILD_JOBS",
++    "CARGO_BUILD_RUSTC",
++    "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
++    "CARGO_BUILD_RUSTC_WRAPPER",
++    "CARGO_BUILD_RUSTFLAGS",
++    "CARGO_CRATE_NAME",
++    "CARGO_ENCODED_RUSTFLAGS",
++    "CARGO_INCREMENTAL",
++    "CARGO_LOG",
++    "CARGO_MAKEFLAGS",
++    "CARGO_MANIFEST_DIR",
++    "CARGO_MANIFEST_PATH",
++    "CARGO_PRIMARY_PACKAGE",
++    "DEBUG",
++    "HOST",
++    "MAKEFLAGS",
++    "MAKELEVEL",
++    "MFLAGS",
++    "NUM_JOBS",
++    "OPT_LEVEL",
++    "OUT_DIR",
++    "PROFILE",
++    "RUSTC",
++    "RUSTC_LOG",
++    "RUSTC_WORKSPACE_WRAPPER",
++    "RUSTC_WRAPPER",
++    "RUSTDOC",
++    "RUSTDOCFLAGS",
++    "RUSTFLAGS",
++    "RUST_BACKTRACE",
++    "RUST_LIB_BACKTRACE",
++    "RUST_LOG",
++    "RUST_MIN_STACK",
++    "TARGET",
++];
++const IGNORED_PREFIXES: &[&str] = &[
++    "CARGO_HTTP_",
++    "CARGO_MAGASIN",
++    "CARGO_NET_",
++    "CARGO_PKG_",
++    "CARGO_TERM_",
++    "SCCACHE_",
++];
++
++/// Where what isn't part of the project is installed. Something has been added, removed or updated there if and only if their
++/// date has changed, and a build script may see it.
++const SYSTEM_DIRS: &[&str] = &[
++    "/usr/include",
++    "/usr/lib",
++    "/usr/lib/pkgconfig",
++    "/usr/lib/x86_64-linux-gnu",
++    "/usr/lib/x86_64-linux-gnu/pkgconfig",
++    "/usr/lib/aarch64-linux-gnu",
++    "/usr/lib/aarch64-linux-gnu/pkgconfig",
++    "/usr/lib64",
++    "/usr/lib64/pkgconfig",
++    "/usr/share/pkgconfig",
++    "/usr/local/include",
++    "/usr/local/lib",
++    "/usr/local/lib/pkgconfig",
++    "/opt",
++];
++
++/// Environment variables of rustc itself, or of the linker, that change its result.
++const RUSTC_VARS: &[&str] = &[
++    "SOURCE_DATE_EPOCH",
++    "LIBRARY_PATH",
++    "COMPILER_PATH",
++    "GCC_EXEC_PREFIX",
++    "LD_RUN_PATH",
++];
++/// Everything that begins with `RUSTC_` or `RUST_` on top of that, except these, which don't.
++const NOT_RUSTC_VARS: &[&str] = &[
++    "RUSTC_WRAPPER",
++    "RUSTC_WORKSPACE_WRAPPER",
++    "RUSTC_LINKER",
++    "RUSTC_LOG",
++    "RUST_BACKTRACE",
++    "RUST_LIB_BACKTRACE",
++    "RUST_LOG",
++    "RUST_MIN_STACK",
++];
++
++fn matches(name: &str, names: &[&str], prefixes: &[&str]) -> bool {
++    names.contains(&name) || prefixes.iter().any(|prefix| name.starts_with(prefix))
++}
++
++/// The state of a file or directory outside of the store and of the sources: when it was last changed, if it exists.
++pub type FileState = Option<(i64, u32)>;
++
++pub fn file_state(path: &Path) -> FileState {
++    let mtime = paths::mtime_recursive(path).ok()?;
++    Some((mtime.unix_seconds(), mtime.nanoseconds()))
++}
++
++/// The state of the machine when Cargo was started.
++pub struct Surroundings {
++    env: HashMap<String, String>,
++    env_config: Arc<HashMap<String, OsString>>,
++    /// Hash of all that the build scripts can see.
++    pub context: String,
++    /// Names of the variables to hide from them.
++    sealed: Vec<String>,
++}
++
++impl Surroundings {
++    /// `project_dirs` are the directories where the project is built.
++    pub fn new(gctx: &GlobalContext, project_dirs: &[PathBuf]) -> CargoResult<Surroundings> {
++        let env: HashMap<String, String> = gctx
++            .env()
++            .map(|(k, v)| (k.to_string(), v.to_string()))
++            .collect();
++        let env_config = Arc::clone(gctx.env_config()?);
++
++        // Without the directories of the session or of the project.
++        let mut lists = Vec::new();
++        for name in ["PATH", paths::dylib_path_envvar()] {
++            if let Some(value) = gctx.get_env_os(name) {
++                lists.push((name, without_transient(value, project_dirs)));
++            }
++        }
++
++        let mut hasher = KeyHasher::new("context");
++        let mut names: Vec<_> = env.keys().collect();
++        names.sort();
++        let mut sealed = Vec::new();
++        for name in names {
++            if env_config.contains_key(name) || lists.iter().any(|(list, _)| list == name) {
++                continue;
++            } else if matches(name, SEALED, SEALED_PREFIXES) {
++                sealed.push(name.clone());
++            } else if !matches(name, IGNORED, IGNORED_PREFIXES) {
++                hasher.str(name).str(&env[name]);
++            }
++        }
++        for (name, value) in &lists {
++            hasher.str(name).os(value);
++        }
++        let mut config: Vec<_> = env_config.iter().collect();
++        config.sort();
++        for (name, value) in config {
++            hasher.str(name).os(value);
++        }
++        for dir in SYSTEM_DIRS {
++            let mtime = paths::mtime(Path::new(dir)).unwrap_or(FileTime::zero());
++            hasher.int(mtime.unix_seconds() as u64);
++            hasher.int(mtime.nanoseconds() as u64);
++        }
++
++        Ok(Surroundings {
++            env,
++            env_config,
++            context: hasher.finish(),
++            sealed,
++        })
++    }
++
++    /// The value that a process started by Cargo gets if it isn't overridden.
++    pub fn var(&self, name: &str) -> Option<String> {
++        match self.env_config.get(name) {
++            Some(value) => value.to_str().map(|v| v.to_owned()),
++            None => self.env.get(name).cloned(),
++        }
++    }
++
++    pub fn is_configured(&self, name: &str) -> bool {
++        self.env_config.contains_key(name)
++    }
++
++    /// Whether this variable has a value that the build scripts can't see.
++    pub fn is_sealed(&self, name: &str) -> bool {
++        self.sealed.iter().any(|sealed| sealed == name)
++    }
++
++    /// Hides what [`Self::context`] doesn't include.
++    pub fn seal(&self, cmd: &mut ProcessBuilder, project_dirs: &[PathBuf]) {
++        for name in &self.sealed {
++            cmd.env_remove(name);
++        }
++        for name in ["PATH", paths::dylib_path_envvar()] {
++            // Cargo may have added directories to the value of the environment.
++            if let Some(value) = cmd.get_env(name) {
++                cmd.env(name, without_transient(&value, project_dirs));
++            }
++        }
++    }
++
++    /// Adds the variables which rustc reads on its own.
++    pub fn hash_rustc_vars(&self, hasher: &mut KeyHasher) {
++        let mut names: Vec<&String> = self
++            .env
++            .keys()
++            .chain(self.env_config.keys())
++            .filter(|name| {
++                RUSTC_VARS.contains(&name.as_str())
++                    || (name.starts_with("RUSTC_") || name.starts_with("RUST_"))
++                        && !NOT_RUSTC_VARS.contains(&name.as_str())
++            })
++            .collect();
++        names.sort();
++        names.dedup();
++        for name in names {
++            hasher.str(name).str(&self.var(name).unwrap_or_default());
++        }
++    }
++}
++
++/// Drops, from a list of directories, those which don't outlive the session, and those of the project.
++fn without_transient(list: &OsStr, project_dirs: &[PathBuf]) -> OsString {
++    let dirs = std::env::split_paths(list).filter(|dir| {
++        !project_dirs.iter().any(|project| dir.starts_with(project))
++            // What an AppImage finds its own libraries with, which leaks into the environment of all that it starts.
++            && !dir.to_str().is_some_and(|dir| dir.starts_with("/tmp/.mount_"))
++            // A directory of an agent for each of its sessions.
++            && !dir.components().any(|c| c.as_os_str() == ".claude")
++    });
++    std::env::join_paths(dirs).unwrap_or_else(|_| list.to_os_string())
++}
+diff --git a/src/tools/cargo/src/compiler/mod.rs b/src/tools/cargo/src/compiler/mod.rs
+index 7090686..fb277ae 100644
+--- a/src/tools/cargo/src/compiler/mod.rs
++++ b/src/tools/cargo/src/compiler/mod.rs
+@@ -43,6 +43,7 @@ pub(crate) mod layout;
+ mod links;
+ mod locking;
+ mod lto;
++pub(crate) mod magasin;
+ mod output_depinfo;
+ mod output_sbom;
+ pub mod rustdoc;
+@@ -195,6 +196,16 @@ fn compile<'gctx>(
+         return Ok(());
+     }
+ 
++    if build_runner.files().place(unit).is_some() {
++        let job = magasin::job(build_runner, unit, exec)?;
++        jobs.enqueue(build_runner, unit, job)?;
++        let deps = Vec::from(build_runner.unit_deps(unit));
++        for dep in deps {
++            compile(build_runner, jobs, &dep.unit, exec, false)?;
++        }
++        return Ok(());
++    }
++
+     let lock = if build_runner.bcx.gctx.cli_unstable().fine_grain_locking {
+         Some(build_runner.lock_manager.lock_shared(build_runner, unit)?)
+     } else {
+@@ -825,7 +836,7 @@ where
+     let mut search_path = vec![];
+     for dir in paths {
+         let dir = get_dynamic_search_path(dir);
+-        if dir.starts_with(&root_output) {
++        if dir.starts_with(&root_output) || magasin::contains(dir) {
+             search_path.push(dir.to_path_buf());
+         } else {
+             debug!(
+@@ -847,6 +858,22 @@ where
+ /// from build scripts.
+ #[tracing::instrument(skip_all)]
+ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<ProcessBuilder> {
++    prepare_rustc_inner(build_runner, unit, true)
++}
++
++/// Like [`prepare_rustc`], without what depends on where the dependencies are.
++fn prepare_rustc_without_deps(
++    build_runner: &BuildRunner<'_, '_>,
++    unit: &Unit,
++) -> CargoResult<ProcessBuilder> {
++    prepare_rustc_inner(build_runner, unit, false)
++}
++
++fn prepare_rustc_inner(
++    build_runner: &BuildRunner<'_, '_>,
++    unit: &Unit,
++    with_deps: bool,
++) -> CargoResult<ProcessBuilder> {
+     let gctx = build_runner.bcx.gctx;
+     let is_primary = build_runner.is_primary_package(unit);
+     let is_workspace = build_runner.bcx.ws.is_member(&unit.pkg);
+@@ -867,7 +894,9 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+     }
+ 
+     base.inherit_jobserver(&build_runner.jobserver);
+-    build_deps_args(&mut base, build_runner, unit)?;
++    if with_deps {
++        build_deps_args(&mut base, build_runner, unit)?;
++    }
+     add_cap_lints(build_runner.bcx, unit, &mut base);
+     if let Some(args) = build_runner.bcx.extra_args_for(unit) {
+         base.args(args);
+diff --git a/src/tools/cargo/src/ops/cargo_compile/mod.rs b/src/tools/cargo/src/ops/cargo_compile/mod.rs
+index bf55ba1..51f05e6 100644
+--- a/src/tools/cargo/src/ops/cargo_compile/mod.rs
++++ b/src/tools/cargo/src/ops/cargo_compile/mod.rs
+@@ -40,6 +40,7 @@ use std::hash::{Hash, Hasher};
+ use std::sync::Arc;
+ 
+ use crate::compiler::UserIntent;
++use crate::compiler::magasin::Replan;
+ use crate::compiler::unit_dependencies::build_unit_dependencies;
+ use crate::compiler::unit_graph::{self, UnitDep, UnitGraph};
+ use crate::compiler::{BuildConfig, BuildContext, BuildRunner, Compilation};
+@@ -202,11 +203,15 @@ fn compile_ws<'a>(
+         return Compilation::new(&bcx);
+     }
+     crate::workspace::gc::auto_gc(bcx.gctx);
+-    let build_runner = BuildRunner::new(&bcx)?;
+     if options.build_config.dry_run {
+-        build_runner.dry_run()
+-    } else {
+-        build_runner.compile(exec)
++        return BuildRunner::new(&bcx)?.dry_run();
++    }
++    let attempts = Arc::default();
++    loop {
++        match BuildRunner::new(&bcx)?.compile(exec, &attempts) {
++            Err(error) if error.is::<Replan>() => continue,
++            result => return result,
++        }
+     }
+ }
+ 

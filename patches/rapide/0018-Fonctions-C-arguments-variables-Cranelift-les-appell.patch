@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 09:40:31 +0100
+Subject: [PATCH] =?UTF-8?q?Fonctions=20C=20=C3=A0=20arguments=20variables?=
+ =?UTF-8?q?=20:=20Cranelift=20les=20appelle=20quand=20elles=20ne=20re?=
+ =?UTF-8?q?=C3=A7oivent=20que=20des=20entiers=20et=20des=20pointeurs?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+open, fcntl et syscall envoyaient tokio, rustls ou jiff à LLVM. Un flottant dans un tel appel est noté à la vérification des types, et rejoué en incrémental.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_ast_lowering/src/lib.rs        |  3 +-
+ .../rustc_codegen_cranelift/src/abi/mod.rs    | 15 ++++++---
+ .../rustc_hir_typeck/src/fn_ctxt/checks.rs    | 22 +++++++++++++
+ compiler/rustc_interface/src/hybrid.rs        | 31 +++++++++++++++----
+ compiler/rustc_middle/src/ty/context.rs       |  6 ++++
+ compiler/rustc_span/src/symbol.rs             |  1 +
+ 6 files changed, 67 insertions(+), 11 deletions(-)
+
+diff --git a/compiler/rustc_ast_lowering/src/lib.rs b/compiler/rustc_ast_lowering/src/lib.rs
+index 5b716e7..4a82720 100644
+--- a/compiler/rustc_ast_lowering/src/lib.rs
++++ b/compiler/rustc_ast_lowering/src/lib.rs
+@@ -1919,7 +1919,8 @@ impl<'hir> LoweringContext<'_, 'hir> {
+         coro: Option<CoroutineMarker>,
+     ) -> &'hir hir::FnDecl<'hir> {
+         let c_variadic = decl.c_variadic();
+-        if c_variadic {
++        // Only what defines such a function: Cranelift can call one, see `rustc_interface::hybrid`.
++        if c_variadic && !matches!(kind, FnDeclKind::ExternFn | FnDeclKind::Pointer) {
+             NEEDS_LLVM.store(true, std::sync::atomic::Ordering::Relaxed);
+         }
+         let mut splatted = decl.splatted();
+diff --git a/compiler/rustc_codegen_cranelift/src/abi/mod.rs b/compiler/rustc_codegen_cranelift/src/abi/mod.rs
+index 7f46b19..10c8612 100644
+--- a/compiler/rustc_codegen_cranelift/src/abi/mod.rs
++++ b/compiler/rustc_codegen_cranelift/src/abi/mod.rs
+@@ -721,10 +721,17 @@ pub(crate) fn codegen_terminator_call<'tcx>(
+         for param in abi_params.iter() {
+             if !param.value_type.is_int() {
+                 // FIXME: Set %al to upperbound on float args once floats are supported.
+-                fx.tcx.dcx().span_fatal(
+-                    source_info.span,
+-                    format!("Non int ty {:?} for variadic call", param.value_type),
+-                );
++                fx.tcx
++                    .dcx()
++                    .struct_span_fatal(
++                        source_info.span,
++                        format!("Non int ty {:?} for variadic call", param.value_type),
++                    )
++                    .with_note(
++                        "this is the backend for unoptimized builds: set `RUSTC_DEV_BACKEND=llvm` in \
++                         the environment to do without it",
++                    )
++                    .emit_fatal();
+             }
+         }
+ 
+diff --git a/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs b/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs
+index b384a7b..0d58ea1 100644
+--- a/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs
++++ b/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs
+@@ -417,6 +417,27 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+             provided_arg_count == minimum_input_count
+         };
+ 
++        /// Takes note of an argument that Cranelift cannot pass to a C-variadic function, declared or not: it only does so
++        /// with integers and thin pointers. The backend is chosen once for the whole crate, much later, and looking for
++        /// such calls again then would mean loading all of the MIR of an incremental build. Being recorded as the use of
++        /// a feature is, this is replayed when the type check of this function is not done again.
++        fn note_c_variadic_argument<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) {
++            let is_simple = match ty.kind() {
++                ty::Int(int) => *int != ty::IntTy::I128,
++                ty::Uint(uint) => *uint != ty::UintTy::U128,
++                ty::Infer(ty::IntVar(_)) | ty::RawPtr(..) | ty::FnPtr(..) => true,
++                _ => false,
++            };
++            if !is_simple {
++                tcx.note_use_of(sym::c_variadic_beyond_integers);
++            }
++        }
++        if c_variadic {
++            for &ty in &formal_input_tys {
++                note_c_variadic_argument(tcx, self.deeply_resolve_ignoring_regions(ty));
++            }
++        }
++
+         // Check the arguments.
+         // We do this in a pretty awful way: first we type-check any arguments
+         // that are not closures, then we type-check the closures. This is so
+@@ -510,6 +531,7 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+                 //
+                 // cfg(bootstrap): change the if let to an unwrap.
+                 let arg_ty = self.structurally_resolve_type(arg.span, arg_ty);
++                note_c_variadic_argument(tcx, arg_ty);
+                 if let Some(trait_def_id) = tcx.lang_items().va_arg_safe()
+                     && self
+                         .type_implements_trait(trait_def_id, [arg_ty], self.param_env)
+diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
+index 3224a93..7929a16 100644
+--- a/compiler/rustc_interface/src/hybrid.rs
++++ b/compiler/rustc_interface/src/hybrid.rs
+@@ -276,6 +276,11 @@ fn needs_llvm(tcx: TyCtxt<'_>) -> bool {
+         return true;
+     }
+ 
++    // A call to a C-variadic function in this crate with something else than integers, seen by the type checker.
++    if tcx.query_system.used_features.lock().contains_key(&sym::c_variadic_beyond_integers) {
++        return true;
++    }
++
+     let partitions = tcx.collect_and_partition_mono_items(());
+ 
+     // Cranelift hands assembly to an external assembler, with fewer kinds of operands.
+@@ -302,11 +307,12 @@ fn needs_llvm(tcx: TyCtxt<'_>) -> bool {
+     // loading it all would cost more than it saves: such a crate is one that is being worked on, and Cranelift reports
+     // an error if it meets something it does not support.
+     !tcx.dep_graph.is_fully_enabled()
+-        && partitions.all_mono_items.items().any(|&def_id| calls_c_variadic(tcx, def_id))
++        && partitions.all_mono_items.items().any(|&def_id| has_unsupported_c_variadic_call(tcx, def_id))
+ }
+ 
+-/// Cranelift only passes integers to C-variadic functions.
+-fn calls_c_variadic(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
++/// Whether a function calls a C-variadic one with something that Cranelift does not know how to pass: it only does so with
++/// integers and thin pointers, which is all that `open`, `fcntl`, `ioctl` or `syscall` are given.
++fn has_unsupported_c_variadic_call(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+     if !matches!(tcx.def_kind(def_id), DefKind::Fn | DefKind::AssocFn | DefKind::Closure)
+         || !tcx.is_mir_available(def_id)
+     {
+@@ -314,14 +320,27 @@ fn calls_c_variadic(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
+     }
+     let body = tcx.optimized_mir(def_id);
+     body.basic_blocks.iter().any(|block| {
+-        let TerminatorKind::Call { func, .. } = &block.terminator().kind else { return false };
+-        match func.ty(&body.local_decls, tcx).kind() {
++        let (func, args) = match &block.terminator().kind {
++            TerminatorKind::Call { func, args, .. } | TerminatorKind::TailCall { func, args, .. } => {
++                (func, args)
++            }
++            _ => return false,
++        };
++        let is_c_variadic = match func.ty(&body.local_decls, tcx).kind() {
+             ty::FnDef(callee, _) => {
+                 tcx.is_foreign_item(*callee) && tcx.fn_sig(*callee).skip_binder().c_variadic()
+             }
+             ty::FnPtr(_, header) => header.c_variadic(),
+             _ => false,
+-        }
++        };
++        is_c_variadic
++            && !args.iter().all(|arg| match arg.node.ty(&body.local_decls, tcx).kind() {
++                ty::Int(int) => int.bit_width() != Some(128),
++                ty::Uint(uint) => uint.bit_width() != Some(128),
++                ty::RawPtr(pointee, _) => pointee.is_sized(tcx, body.typing_env(tcx)),
++                ty::FnPtr(..) => true,
++                _ => false,
++            })
+     })
+ }
+ 
+diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
+index 5cd7322..32556ca 100644
+--- a/compiler/rustc_middle/src/ty/context.rs
++++ b/compiler/rustc_middle/src/ty/context.rs
+@@ -1633,6 +1633,12 @@ impl<'tcx> TyCtxt<'tcx> {
+         }
+     }
+ 
++    /// Records the use of something in `query_system.used_features`, now and each time the current query is found to be
++    /// still up to date.
++    pub fn note_use_of(self, name: Symbol) {
++        rustc_feature::TRACK_FEATURE(name);
++    }
++
+     pub fn report_unused_features(self) {
+         #[derive(Diagnostic)]
+         #[diag("feature `{$feature}` is declared but not used")]
+diff --git a/compiler/rustc_span/src/symbol.rs b/compiler/rustc_span/src/symbol.rs
+index 50d672b..86c8501 100644
+--- a/compiler/rustc_span/src/symbol.rs
++++ b/compiler/rustc_span/src/symbol.rs
+@@ -580,6 +580,7 @@ symbols! {
+         c_str_literals,
+         c_unwind,
+         c_variadic,
++        c_variadic_beyond_integers,
+         c_variadic_experimental_arch,
+         c_variadic_naked_functions,
+         c_void,

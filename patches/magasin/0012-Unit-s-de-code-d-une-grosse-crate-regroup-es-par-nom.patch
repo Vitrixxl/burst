@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 06:29:03 +0100
+Subject: [PATCH] =?UTF-8?q?Unit=C3=A9s=20de=20code=20d'une=20grosse=20crat?=
+ =?UTF-8?q?e=20:=20regroup=C3=A9es=20par=20nom=20et=20par=20ordre=20de=20g?=
+ =?UTF-8?q?randeur,=20pour=20que=20presque=20rien=20ne=20change=20d'une=20?=
+ =?UTF-8?q?session=20=C3=A0=20l'autre?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Au-delà de 256 unités, la fusion se faisait selon les tailles exactes : une ligne de plus dans une fonction suffisait à recompiler une bonne partie de la crate.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../rustc_monomorphize/src/partitioning.rs    | 73 +++++++++++++++++++
+ 1 file changed, 73 insertions(+)
+
+diff --git a/compiler/rustc_monomorphize/src/partitioning.rs b/compiler/rustc_monomorphize/src/partitioning.rs
+index e90fd8a..50d1332 100644
+--- a/compiler/rustc_monomorphize/src/partitioning.rs
++++ b/compiler/rustc_monomorphize/src/partitioning.rs
+@@ -95,13 +95,16 @@
+ use std::cmp;
+ use std::collections::hash_map::Entry;
+ use std::fs::{self, File};
++use std::hash::Hash;
+ use std::io::Write;
+ use std::path::{Path, PathBuf};
+ 
+ use rustc_attr_ir::lang_items::LangItem;
+ use rustc_attr_ir::{InlineAttr, Linkage};
+ use rustc_data_structures::either::Either;
++use rustc_data_structures::fingerprint::Fingerprint;
+ use rustc_data_structures::fx::{FxIndexMap, FxIndexSet};
++use rustc_data_structures::stable_hash::StableHasher;
+ use rustc_data_structures::sync::par_join;
+ use rustc_data_structures::unord::{UnordMap, UnordSet};
+ use rustc_hir::def::DefKind;
+@@ -340,6 +343,12 @@ fn merge_codegen_units<'tcx>(
+     let mut cgu_contents: UnordMap<Symbol, Vec<Symbol>> =
+         codegen_units.iter().map(|cgu| (cgu.name(), vec![cgu.name()])).collect();
+ 
++    if cx.tcx.sess.opts.incremental.is_some()
++        && let CodegenUnits::Default(max_codegen_units) = cx.tcx.sess.codegen_units()
++    {
++        merge_small_codegen_units_by_name(codegen_units, &mut cgu_contents, max_codegen_units);
++    }
++
+     // If N is the maximum number of CGUs, and the CGUs are sorted from largest
+     // to smallest, we repeatedly find which CGU in codegen_units[N..] has the
+     // greatest overlap of inlined items with codegen_units[N-1], merge that
+@@ -523,6 +532,70 @@ fn merge_codegen_units<'tcx>(
+ 
+ /// Compute the combined size of all inlined items that appear in both `cgu1`
+ /// and `cgu2`.
++/// Brings the number of codegen units under the limit in an incremental build, by merging the small ones.
++///
++/// What is merged with what has to change as little as possible from a session to the next, since each unit whose content
++/// changes is compiled again. Going by the exact sizes, as [`merge_codegen_units`] does otherwise, makes one more line in
++/// one function enough to change it for a good part of the crate. So the units whose size is of the highest orders of
++/// magnitude are left alone, and the group that each of the others goes to only depends on its name.
++fn merge_small_codegen_units_by_name<'tcx>(
++    codegen_units: &mut Vec<CodegenUnit<'tcx>>,
++    cgu_contents: &mut UnordMap<Symbol, Vec<Symbol>>,
++    max_codegen_units: usize,
++) {
++    if codegen_units.len() <= max_codegen_units || max_codegen_units < 2 {
++        return;
++    }
++
++    let max_groups = max_codegen_units / 2;
++    let max_alone = max_codegen_units - max_groups;
++    let magnitude =
++        |cgu: &CodegenUnit<'tcx>| cgu.size_estimate().checked_ilog2().unwrap_or(0) as usize;
++
++    let mut counts = [0; usize::BITS as usize];
++    for cgu in codegen_units.iter() {
++        counts[magnitude(cgu)] += 1;
++    }
++    let mut alone = 0;
++    let first_alone = counts
++        .iter()
++        .rposition(|count| {
++            alone += count;
++            alone > max_alone
++        })
++        .map_or(0, |magnitude| magnitude + 1);
++
++    // The units are sorted by name: which one of a group the others are merged into is always the same.
++    let mut kept: Vec<CodegenUnit<'tcx>> = Vec::with_capacity(max_codegen_units);
++    let mut groups: Vec<Option<usize>> = vec![None; max_groups];
++    for mut cgu in codegen_units.drain(..) {
++        if magnitude(&cgu) >= first_alone {
++            kept.push(cgu);
++            continue;
++        }
++        let mut hasher = StableHasher::new();
++        cgu.name().as_str().hash(&mut hasher);
++        let hash: Fingerprint = hasher.finish();
++        let group = hash.to_smaller_hash().as_u64() % max_groups as u64;
++        match &mut groups[group as usize] {
++            Some(into) => {
++                let into = &mut kept[*into];
++                into.items_mut().append(cgu.items_mut());
++                let mut names = cgu_contents.remove(&cgu.name()).unwrap();
++                cgu_contents.get_mut(&into.name()).unwrap().append(&mut names);
++            }
++            group => {
++                *group = Some(kept.len());
++                kept.push(cgu);
++            }
++        }
++    }
++    for &index in groups.iter().flatten() {
++        kept[index].compute_size_estimate();
++    }
++    *codegen_units = kept;
++}
++
+ fn compute_inlined_overlap<'tcx>(cgu1: &CodegenUnit<'tcx>, cgu2: &CodegenUnit<'tcx>) -> usize {
+     // Either order works. We pick the one that involves iterating over fewer
+     // items.

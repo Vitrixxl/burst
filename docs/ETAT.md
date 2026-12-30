@@ -107,16 +107,31 @@ converti en `i128` donnait 0 quand la fonction de libgcc était liée à la plac
 - **Bug trouvé à la relecture** : la table du graphe incrémental ne se vidait jamais, et la recherche aurait fini par ne plus s'arrêter. Corrigé, avec un essai unitaire.
 - Un `rmeta` incrémental diffère de celui à froid, avec l'officiel aussi. Les chemins des sources et de la cible finissent dans les fichiers : ne comparer que des builds faits au même endroit.
 
-## À faire, dans l'ordre
-1. **La RAM à froid** : +18 % en `build`, +44 % en `check` sur `hub`. Chaque rustc prend moins ou autant ; il y en a plus en même temps. Piste : que Cargo tienne compte de la mémoire avant d'en lancer un de plus.
-   Durées de `final.sh` : instrumentation 6 min, entraînement 20, rustc et outils 10 à 21, std 2, BOLT 10. BOLT par instrumentation demande plus de 16 Go :
-   il échantillonne donc un entraînement normal avec `perf` et les compteurs de branches (processeur Intel).
-2. Refaire l'entraînement quand le code ne bouge plus : une dizaine de fonctions modifiées depuis n'ont plus de profil, dont `Span::prepare_to_combine`, très chaude.
-3. Regarder la RAM de `--release` sur `hub` : 1800 → 2121 Mo, pour 179 → 137 s et −23 % d'instructions (un passage ; le gain vient sans doute du LLVM officiel, déjà optimisé).
-4. `natif` (`t6`, après une modification) : 25,4 → 22,4 G et 629 → 587 Mo en `build` ; 3,6 → 3,3 G et 249 → 215 Mo en `check`. Jamais mesuré à froid.
-5. Ce qui reste dans « une ligne » : HIR refait en entier (77 000 éléments), expansion des macros, métadonnées, 4 300 fonctions regénérées pour leurs numéros de ligne.
-6. Informations de débogage réduites pour les dépendances ; `-Zshare-generics=no`.
-7. Seulement ensuite, proposer une installation : clippy, rustfmt, rustdoc et les std musl et i686 du paquet actuel doivent y être.
+## Où part le temps, avec la chaîne optimisée (30 décembre, matin)
+- **Un cycle « je modifie, `cargo build` » sur `hub`** (`cycle.py`, 2,05 s) : 0,59 s avant le premier rustc, 0,51 s pour la crate modifiée, 0,4 à 0,8 s pour quatre exécutables refaits alors que leur
+  code n'a pas changé.
+- **Un dossier neuf avec sccache déjà plein** (`tc/base`, scénario `wt`) : 40 s et 181 s de CPU. sccache ne garde ni les macros, ni les scripts de construction, ni les éditions de liens.
+- À froid, le profil est plat : aucune crate ne dépasse 4 % du CPU, l'expansion des macros en prend 8 %. Pour aller plus loin, il faut supprimer du travail entier, pas l'accélérer.
+
+## Chantiers en cours (branches parties de `tout`)
+| Branche | But |
+|---|---|
+| `relier` | relier un exécutable sans le recompiler quand seules ses dépendances ont changé |
+| `magasin` | un dossier commun, dans Cargo, des crates de crates.io déjà compilées, macros et scripts compris |
+| `semis` | le premier build d'un worktree neuf part de ce qu'un worktree voisin a compilé, crates du projet et cache incrémental compris |
+
+Dans `rapide` depuis `t6` :
+- Cranelift appelle les fonctions C à arguments variables quand elles ne reçoivent que des entiers et des pointeurs : `open` et `fcntl` envoyaient `tokio`, `rustls` ou `jiff` à LLVM.
+- Cargo ne lance pas une crate de plus s'il reste moins de 600 Mo, plus 250 Mo par crate en cours (`memoire.sh` le vérifie avec un faux `/proc/meminfo`).
+
+Écarté, après mesure à froid sur `hub` : débogage réduit des dépendances (−1 % d'instructions, −4 % sans aucun débogage) ; macros optimisées (`build-override.opt-level=2`, CPU × 2,8) ; pousser les
+bibliothèques sur le disque dès qu'elles sont écrites (en ext4, les derniers exécutables attendent parfois 5 s des pages que le noyau est en train d'écrire, mais pas à chaque fois, et jamais en btrfs).
+
+## À faire ensuite
+1. Réunir les trois chantiers, puis refaire l'entraînement et `final.sh` (une dizaine de fonctions modifiées n'ont plus de profil, dont `Span::prepare_to_combine`, très chaude).
+2. Ce qui reste dans « une ligne » sur une grosse crate : HIR refait en entier (77 000 éléments), expansion, métadonnées, 4 300 fonctions regénérées pour leurs numéros de ligne.
+3. Clippy et rustdoc sur de vrais projets, suite de Cargo sur la chaîne optimisée.
+4. Proposer une installation à l'utilisateur.
 
 ## Construire et vérifier
 Dans `~/.cache/rustc-rapide` (préparé par machine, voir `LOCAL.md`) : `suite.sh <journal> <nom> <fils>` construit, fige dans `tc/<nom>` et passe `juste.sh` et `faux.sh`. `essais.sh <nom>` fait le reste des

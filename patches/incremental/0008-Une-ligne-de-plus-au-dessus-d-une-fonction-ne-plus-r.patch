@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 23 insertions(+), 9 deletions(-)
 
 diff --git a/compiler/rustc_ast_lowering/src/lib.rs b/compiler/rustc_ast_lowering/src/lib.rs
-index 5b716e7..8adf91a 100644
+index 4a82720..1e122ab 100644
 --- a/compiler/rustc_ast_lowering/src/lib.rs
 +++ b/compiler/rustc_ast_lowering/src/lib.rs
 @@ -1014,6 +1014,9 @@ impl<'hir> LoweringContext<'_, 'hir> {

@@ -9,3 +9,6 @@ for l in fat thin; do r --crate-type rlib lto/aide.rs 2>&1 | head -5; r -Clto=$l
   [ "$($o/prog 2>/dev/null)" = '42 2.25 Some("é") true' ] && echo "lto $l : ok" || echo "lto $l : FAILED"; rm -f $o/*; done
 m() { RUSTC_LOG=rustc_interface::hybrid=info r --crate-type rlib "$@" lto/aide.rs 2>&1 | grep -ao 'cranelift = [a-z]*' || echo "pas de choix"; }
 echo "moteur : avec bitcode, $(m) ; sans, $(m -Cembed-bitcode=no)"
+# Fonctions C à arguments variables : entiers (cranelift), puis flottants (llvm), à froid et en incrémental
+for x in "" "--cfg flottant"; do for i in "" "-Cincremental=$o/inc"; do for k in 1 2; do rm -f $o/variadique; r $i $x lto/variadique.rs 2>&1 | grep -a '^error' | head -2; s=$($o/variadique 2>&1 | tr '\n' '|'); done
+  case "$s" in *" mot "*" z 1 2 3 "*" true|"*) [ -z "$x" ] || [[ "$s" == *"1.500 4 1e+30"* ]] && echo "variadique ${x:+flottants }${i:+incrémental }: ok" || echo "variadique $x $i : FAILED $s";; *) echo "variadique $x $i : FAILED $s";; esac; done; done; rm -rf $o/inc

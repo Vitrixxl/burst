@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:04:24 +0100
+Subject: [PATCH] Magasin : une exclusion vaut pour plusieurs contextes, et le
+ projet s'en souvient
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/src/compiler/magasin/mod.rs | 46 +++++++++++++++------
+ 1 file changed, 33 insertions(+), 13 deletions(-)
+
+diff --git a/src/tools/cargo/src/compiler/magasin/mod.rs b/src/tools/cargo/src/compiler/magasin/mod.rs
+index cc20829..7c77264 100644
+--- a/src/tools/cargo/src/compiler/magasin/mod.rs
++++ b/src/tools/cargo/src/compiler/magasin/mod.rs
+@@ -56,6 +56,7 @@ mod surroundings;
+ use std::cell::RefCell;
+ use std::fmt;
+ use std::fs::{self, OpenOptions};
++use std::io::Write as _;
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Mutex, OnceLock};
+ use std::time::SystemTime;
+@@ -94,6 +95,8 @@ pub struct Magasin {
+     project_dirs: Vec<PathBuf>,
+     /// The places that this project has used last time, for its build scripts.
+     habits: RefCell<Habits>,
++    /// Keys of the units that would have been here if it weren't for an [`Exclusion`].
++    excluded: Vec<String>,
+     /// So that nobody cleans up.
+     lock: FileLock,
+ }
+@@ -249,6 +252,7 @@ impl Magasin {
+             surroundings: Arc::new(Surroundings::new(build_runner.bcx.gctx, &project_dirs)?),
+             attempts: Arc::clone(attempts),
+             habits: RefCell::new(Habits::load(build_runner.files().host_build_root())),
++            excluded: Vec::new(),
+             project_dirs,
+             root,
+             lock,
+@@ -290,6 +294,9 @@ impl Magasin {
+                 habits.set(&place.key, &place.name, nonce);
+             }
+         }
++        for key in &self.excluded {
++            habits.set(key, Habits::EXCLUDED, Habits::EXCLUDED);
++        }
+         habits.save();
+         drop(self.lock);
+         cleanup::run_sometimes(&self.root);
+@@ -400,15 +407,18 @@ impl Planner<'_, '_, '_> {
+         let parent = magasin
+             .root
+             .join(format!("{}-{}", package.name(), package.version()));
++        let habits = magasin.habits.borrow();
++        let habit = habits.get(&key);
+         if magasin.attempts.excluded.lock().unwrap().contains(&key)
++            || habit == Some((Habits::EXCLUDED, Habits::EXCLUDED))
+             || is_excluded(&parent, &key, surroundings)
+         {
++            drop(habits);
++            self.magasin.excluded.push(key);
+             return Ok(None);
+         }
+ 
+         let runs_script = unit.mode.is_run_custom_build();
+-        let habits = magasin.habits.borrow();
+-        let habit = runs_script.then(|| habits.get(&key)).flatten();
+         let mut free = None;
+         let mut ready = None;
+         let mut unverified = None;
+@@ -507,11 +517,15 @@ fn exclusion_path(parent: &Path, key: &str) -> PathBuf {
+     parent.join(format!("{key}.excluded"))
+ }
+ 
++/// The file contains the contexts in which the unit is excluded, or this if it's all of them.
++const ALWAYS: &str = "always";
++
+ fn is_excluded(parent: &Path, key: &str, surroundings: &Surroundings) -> bool {
+-    match fs::read_to_string(exclusion_path(parent, key)) {
+-        Ok(context) => context.is_empty() || context == surroundings.context,
+-        Err(_) => false,
+-    }
++    fs::read_to_string(exclusion_path(parent, key)).is_ok_and(|contexts| {
++        contexts
++            .lines()
++            .any(|context| context == ALWAYS || context == surroundings.context)
++    })
+ }
+ 
+ /// Everything it takes to build a unit in the store from another thread.
+@@ -727,14 +741,16 @@ impl Builder {
+ 
+     fn save_exclusion(&self, exclusion: Exclusion) {
+         let context = match exclusion {
+-            Exclusion::Unsuitable => "",
++            Exclusion::Unsuitable => ALWAYS,
+             Exclusion::Failed => &self.surroundings.context,
+         };
+-        let parent = self.place.dir.parent().unwrap();
+-        drop(paths::write_atomic(
+-            exclusion_path(parent, &self.place.key),
+-            context,
+-        ));
++        let path = exclusion_path(self.place.dir.parent().unwrap(), &self.place.key);
++        let add = || -> CargoResult<()> {
++            let mut file = OpenOptions::new().create(true).append(true).open(path)?;
++            file.write_all(format!("{context}\n").as_bytes())?;
++            Ok(())
++        };
++        drop(add());
+     }
+ 
+     /// Whether the result of someone else is good for this project too.
+@@ -845,7 +861,8 @@ fn new_nonce() -> String {
+     format!("{:016x}", rand::random::<u64>())
+ }
+ 
+-/// The places that a project uses for its build scripts, in a file of its `target` directory.
++/// The places that a project uses for its build scripts, in a file of its `target` directory: as without a store, what they
++/// don't declare only matters the first time.
+ struct Habits {
+     path: PathBuf,
+     /// For each key, the name of the place and its nonce.
+@@ -854,6 +871,9 @@ struct Habits {
+ }
+ 
+ impl Habits {
++    /// Instead of the name of the place and of its nonce, if the unit is in the project.
++    const EXCLUDED: &str = "-";
++
+     fn load(build_root: &Path) -> Habits {
+         let path = build_root.join(".magasin");
+         let text = fs::read_to_string(&path).unwrap_or_default();
