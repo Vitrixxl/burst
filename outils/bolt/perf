@@ -1,0 +1,4 @@
+#!/bin/sh
+# perf pour perf2bolt, dans l'image rustc-bolt : avec ses propres bibliothèques
+P=${0%/rustc-rapide/bolt/perf}/rustc-rapide-inc/dl/perf/usr
+LD_LIBRARY_PATH=$P/lib:$P/hote exec $P/bin/perf "$@"

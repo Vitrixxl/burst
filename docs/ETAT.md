@@ -78,10 +78,12 @@ converti en `i128` donnait 0 quand la fonction de libgcc était liée à la plac
 - Un `rmeta` incrémental diffère de celui à froid, avec l'officiel aussi. Les chemins des sources et de la cible finissent dans les fichiers : ne comparer que des builds faits au même endroit.
 
 ## À faire, dans l'ordre
-1. **PGO, ThinLTO, BOLT** : `final.sh tout-v3 tout`. Marchent : instrumentation (6 min), entraînement (20 min), rustc, cargo, clippy, rustdoc et rustfmt optimisés (21 min). BOLT refusait `librustc_driver.so`
-   faute de noms de fichiers dans ses symboles : `strip` de bootstrap les garde maintenant. Jamais terminés : BOLT, la std des trois cibles, l'assemblage. Aucune mesure.
+1. **Mesurer `tout-v3`**, la première chaîne complète avec PGO, ThinLTO et BOLT (`final.sh`, sur `workstation`) : rustc, cargo, clippy, rustfmt, rustdoc, std gnu, musl et i686. Elle passe `juste.sh`
+   (Cranelift et LLVM) et `faux.sh`. Durées : instrumentation 6 min, entraînement 20, rustc et outils 10 à 21, std 2, BOLT 10. **BOLT par instrumentation demande plus de 16 Go** : il échantillonne donc
+   un entraînement normal avec `perf` et les compteurs de branches (processeur Intel). Lui passer ensuite les suites officielles.
 2. Refaire l'entraînement quand le code ne bouge plus : une dizaine de fonctions modifiées depuis n'ont plus de profil, dont `Span::prepare_to_combine`, très chaude.
-3. Mesurer `natif` et `--release`.
+3. Regarder la RAM de `--release` sur `hub` : 1800 → 2121 Mo, pour 179 → 137 s et −23 % d'instructions (un passage ; le gain vient sans doute du LLVM officiel, déjà optimisé).
+4. `natif` (`t6`, après une modification) : 25,4 → 22,4 G et 629 → 587 Mo en `build` ; 3,6 → 3,3 G et 249 → 215 Mo en `check`. Jamais mesuré à froid.
 5. Ce qui reste dans « une ligne » : HIR refait en entier (77 000 éléments), expansion des macros, métadonnées, 4 300 fonctions regénérées pour leurs numéros de ligne.
 6. Informations de débogage réduites pour les dépendances ; `-Zshare-generics=no`.
 7. Seulement ensuite, proposer une installation : clippy, rustfmt, rustdoc et les std musl et i686 du paquet actuel doivent y être.

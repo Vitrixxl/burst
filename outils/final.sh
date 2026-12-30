@@ -1,6 +1,6 @@
 #!/bin/bash
 # final.sh <nom> [branche] [étapes] : construit la version la plus rapide de notre rustc/cargo, sous tc/<nom>, sur `workstation`.
-#   Étapes (toutes par défaut, dans cet ordre) : instr entraine opt cargo bolt std assemble juste
+#   Étapes (toutes par défaut, dans cet ordre) : instr entraine opt cargo std bolt assemble juste
 #   Lancé ailleurs que sur `workstation`, il y pousse la branche puis s'y relance.
 #   Une étape déjà faite pour les mêmes entrées est sautée (tampons dans final/tampons ; REFAIRE="opt bolt" pour les refaire).
 #   PROFIL=auto (défaut : garde le profil tant que compiler/ a peu changé depuis), neuf (réentraîne) ou garde.
@@ -8,7 +8,7 @@
 set -uo pipefail
 R=$HOME/.cache/rustc-rapide; S=$R/src/rustc-1.100.1-src; F=$R/final; T=x86_64-unknown-linux-gnu
 CIBLES=$T,i686-unknown-linux-gnu,x86_64-unknown-linux-musl; CPU=x86-64-v3; LLVM=libLLVM.so.23.1-rust-1.100.1-stable
-nom=${1:?nom}; branche=${2:-rapide}; shift; [ $# -gt 0 ] && shift; etapes=${*:-instr entraine opt cargo bolt std assemble juste}
+nom=${1:?nom}; branche=${2:-rapide}; shift; [ $# -gt 0 ] && shift; etapes=${*:-instr entraine opt cargo std bolt assemble juste}
 
 if [ "$(uname -n)" != workstation ]; then
   g=$R/src/patch; [ -e $g/.git ] || g=$S
@@ -93,7 +93,7 @@ pose() { # pose <build-dir> <chaîne> : le compilateur du stage 1, déplaçable
   cp -a $b/stage1/lib/rustlib/. $d/lib/rustlib/; rm -rf $d/lib/rustlib/{src,rustc-src}
   local o; for o in cargo rustdoc cargo-clippy clippy-driver rustfmt cargo-fmt; do [ -f $b/stage1-tools-bin/$o ] && cp $b/stage1-tools-bin/$o $d/bin/; done
   [ $1 = build-opt ] && cp $S/build-cargo/$T/stage1-tools-bin/cargo $d/bin/; $d/bin/rustc -V; }
-bolt() { rdock run --rm -v $R:$R -w $R rustc-bolt "$@"; }
+bolt() { rdock run --rm -v $R:$R -v $HOME/.cache/rustc-rapide-inc/dl:$HOME/.cache/rustc-rapide-inc/dl -w $R rustc-bolt "$@"; }
 
 # jemalloc avec deux arènes au lieu de quatre par fil : 30 % de temps système et 25 % de défauts de page en moins, à RAM égale (micro.py).
 # mimalloc 2 et 3 : 3,5 % d'instructions en moins mais 8 à 14 % de RAM en plus, écartés.
@@ -127,33 +127,38 @@ etape cargo "$ARBRE $H" f_cargo & pc=$!
 etape opt "$ARBRE $H" f_opt
 wait $pc || exit 1
 
-# --- 3. BOLT : on instrumente librustc_driver et la dylib Cranelift, on entraîne, on réordonne le code
+# --- 3. la std des trois cibles, compilée par LLVM et pour tout x86-64 : elle finit dans les programmes
+f_std() { conf opt 1; x std opt "$LTO $USE -Clink-args=-Wl,-q" build --stage 1 library --target $CIBLES; }
+etape std "$ARBRE $H" f_std
+
+# --- 4. BOLT : librustc_driver et la dylib Cranelift : on échantillonne un entraînement, on réordonne le code
 CLIF=lib/rustlib/$T/codegen-backends/librustc_codegen_cranelift-1.100.1.so
 f_bolt() {
   pose build-opt opt || return 1
+  ls $R/tc/opt/lib/rustlib/$T/lib/libstd-*.rlib > /dev/null || { echo "pas de std dans tc/opt"; return 1; }
   rdock image inspect rustc-bolt > /dev/null 2>&1 || rdock build -t rustc-bolt $R/bolt > $R/logs/final-bolt-image.log 2>&1 || return 1
-  local d; d=$(cd $R/tc/opt && ls lib/librustc_driver-*.so); local L=$R/logs/final-bolt; : > $L.log
-  rm -rf $R/tc/bolt-instr $F/fdata; cp -a $R/tc/opt $R/tc/bolt-instr; mkdir -p $F/fdata
-  local so n; for so in $d $CLIF; do n=$(basename $so .so | sed 's/-.*//')
-    bolt llvm-bolt -instrument $R/tc/opt/$so --instrumentation-file=$F/fdata/$n --instrumentation-file-append-pid -o $R/tc/bolt-instr/$so >> $L.log 2>&1 || { tail -5 $L.log; return 1; }; done
-  local t=$SECONDS; CARGO_BUILD_JOBS=$J nice -n 5 python3 $F/entraine.py bolt-instr bolt > $R/logs/final-bolt-entraine.log 2>&1 || { tail -5 $R/logs/final-bolt-entraine.log; return 1; }
-  echo "  entraînement BOLT $((SECONDS-t)) s, $(du -sh $F/fdata | cut -f1)"
+  local d; d=$(cd $R/tc/opt && ls lib/librustc_driver-*.so); local L=$R/logs/final-bolt P=$HOME/.cache/rustc-rapide-inc/dl/perf/usr so n; : > $L.log
+  # Un entraînement normal, échantillonné : la version instrumentée de rustc_driver demande plus de 16 Go à BOLT, et ralentit tout
+  LD_LIBRARY_PATH=$P/lib CARGO_BUILD_JOBS=$J nice -n 5 $P/bin/perf record -q -e cycles:u -j any,u -F ${FREQ:-499} -o $F/perf.data -- python3 $F/entraine.py opt bolt > $R/logs/final-bolt-entraine.log 2>&1 \
+    || { tail -5 $R/logs/final-bolt-entraine.log; return 1; }
+  echo "  échantillons : $(du -h $F/perf.data | cut -f1)"
   rm -rf $R/tc/bolt; cp -a $R/tc/opt $R/tc/bolt
-  for so in $d $CLIF; do n=$(basename $so .so | sed 's/-.*//'); ls $F/fdata/$n.* > /dev/null || return 1
-    bolt sh -c "merge-fdata $F/fdata/$n.* > $F/profils/$n.fdata" >> $L.log 2>&1 || { tail -5 $L.log; return 1; }
-    bolt llvm-bolt $R/tc/opt/$so -data $F/profils/$n.fdata -o $R/tc/bolt/$so -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-strategy=cdsplit -split-all-cold \
+  for so in $d $CLIF; do n=$(basename $so .so | sed 's/-.*//')
+    garde bolt sh -c "PATH=$R/bolt:/usr/lib/llvm-23/bin:\$PATH perf2bolt -p $F/perf.data -o $F/profils/$n.fdata $R/tc/opt/$so" >> $L.log 2>&1 || { tail -5 $L.log; return 1; }
+    [ $(wc -l < $F/profils/$n.fdata) -gt 1000 ] || { echo "profil BOLT de $n presque vide"; return 1; }
+    garde bolt llvm-bolt $R/tc/opt/$so -data $F/profils/$n.fdata -o $R/tc/bolt/$so -reorder-blocks=ext-tsp -reorder-functions=cdsort -split-functions -split-strategy=cdsplit -split-all-cold \
       -jump-tables=move -icf=all -dyno-stats >> $L.log 2>&1 || { tail -5 $L.log; return 1; }; done
-  rm -rf $F/fdata $R/tc/bolt-instr; $R/tc/bolt/bin/rustc -V; }
+  rm -f $F/perf.data; $R/tc/bolt/bin/rustc -V; }
+# garde <commande> : la lance, et l'arrête si la machine n'a plus ni mémoire ni échange
+garde() { "$@" & local p=$!; while kill -0 $p 2>/dev/null; do awk '/MemAvailable/{a=$2} /SwapFree/{b=$2} END {exit !(a<700000 && b<700000)}' /proc/meminfo && { echo "mémoire à bout : arrêt de BOLT"; pkill -f 'llvm-bolt|perf2bolt'; break; }; sleep 1; done; wait $p; }
 etape bolt "$ARBRE $H $(sha256sum $F/entraine.py | cut -c1-8)" f_bolt
-
-# --- 4. la std des trois cibles, compilée par LLVM et pour tout x86-64 : elle finit dans les programmes
-f_std() { conf opt 1; x std opt "$LTO $USE -Clink-args=-Wl,-q" build --stage 1 library --target $CIBLES; }
-etape std "$ARBRE $H" f_std
 
 # --- 5. la chaîne finale
 f_assemble() { local d=$R/tc/$nom b=$S/build-opt/$T/stage1/lib/rustlib c
   rm -rf $d; cp -a $R/tc/bolt $d; for c in ${CIBLES//,/ }; do mkdir -p $d/lib/rustlib/$c; rm -rf $d/lib/rustlib/$c/lib; cp -a $b/$c/lib $d/lib/rustlib/$c/ || return 1; done
-  local o; for o in rustdoc cargo-clippy clippy-driver rustfmt cargo-fmt; do cp $S/build-opt/$T/stage1-tools-bin/$o $d/bin/ || return 1; done; cp $S/build-cargo/$T/stage1-tools-bin/cargo $d/bin/ || return 1
+  # bootstrap ne nomme « rustdoc » que la copie de stage1/bin, que la construction de la std efface
+  cp $S/build-opt/$T/stage1-tools-bin/rustdoc-tool-binary $d/bin/rustdoc || return 1
+  local o; for o in cargo-clippy clippy-driver rustfmt cargo-fmt; do [ -x $d/bin/$o ] || cp $S/build-opt/$T/stage1-tools-bin/$o $d/bin/ || return 1; done; cp $S/build-cargo/$T/stage1-tools-bin/cargo $d/bin/ || return 1
   mkdir -p $d/lib/rustlib/etc; cp $S/src/etc/{rust_types,gdb_load_rust_pretty_printers,gdb_lookup,gdb_providers,lldb_lookup,lldb_providers}.py $S/src/etc/lldb_commands $d/lib/rustlib/etc/ 2>/dev/null
   strip --strip-unneeded $d/bin/* || return 1
   readelf -d $d/bin/* $d/lib/librustc_driver-*.so $d/$CLIF | grep -aE 'R(UN)?PATH' | grep -v '\$ORIGIN' && { echo "un rpath n'est pas relatif"; return 1; }
