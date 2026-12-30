@@ -7,7 +7,7 @@ a = argparse.ArgumentParser(); a.add_argument("tc"); a.add_argument("mode", narg
 a.add_argument("-j"); a.add_argument("-f", default=""); a.add_argument("-c", default="1.100.1"); a.add_argument("-t"); a.add_argument("modifs", nargs="*", default=[])
 o = a.parse_args(); mods = o.modifs or ["const", "ligne", "appel", "rien"]
 D = f"{R}/bench/fleet-{o.t or o.tc}"; F = D + "/src/routes/projects.rs"  # à chaque chaîne sa copie : elles peuvent tourner ensemble
-if not os.path.isdir(D): shutil.copytree(R + "/target/src-meta/fleet", D)
+if not os.path.isdir(D): shutil.copytree(R + ("/target/src-meta/fleet" if os.path.isdir(R + "/target/src-meta/fleet") else "/bench/fleet"), D)
 T = f"{R}/target/{o.t or 'm-' + o.tc}"; J = f"/tmp/minc-{os.getpid()}.jsonl"
 env = {**os.environ, "RUSTC_WRAPPER": R + "/enrobe.py", "CARGO_NET_OFFLINE": "true", "CARGO_TARGET_DIR": T, "RUSTC": f"{R}/tc/{o.tc}/bin/rustc",
        "RUSTFLAGS": ("-Clinker-features=-lld " + o.f).strip(), "RUSTC_BOOTSTRAP": "1", "MESURE": J}

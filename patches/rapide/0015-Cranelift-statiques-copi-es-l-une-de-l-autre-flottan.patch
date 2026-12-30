@@ -1,0 +1,376 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 06:51:01 +0100
+Subject: [PATCH] =?UTF-8?q?Cranelift=20:=20statiques=20copi=C3=A9es=20l'un?=
+ =?UTF-8?q?e=20de=20l'autre,=20flottants=20vers=20i128=20hors=20limites,?=
+ =?UTF-8?q?=20et=20m=C3=AAmes=20erreurs=20que=20LLVM?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Trouvés par tests/ui. static B: &T = A pointait vers un autre exemplaire que A ; un flottant trop grand converti en i128 donnait 0 quand la fonction de libgcc était liée. Les crates qui utilisent des intrinsèques instables passent par LLVM. Une erreur ordinaire n'affiche plus de note ni de MIR.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_codegen_cranelift/src/base.rs  |  9 ++++--
+ compiler/rustc_codegen_cranelift/src/cast.rs  | 31 +++++++++++++++++--
+ .../rustc_codegen_cranelift/src/common.rs     |  7 +++++
+ .../rustc_codegen_cranelift/src/constant.rs   | 23 +++++++++++---
+ .../rustc_codegen_cranelift/src/driver/aot.rs |  8 ++++-
+ .../rustc_codegen_cranelift/src/driver/jit.rs |  8 ++++-
+ compiler/rustc_codegen_cranelift/src/lib.rs   |  3 +-
+ .../rustc_codegen_cranelift/src/main_shim.rs  | 25 ++++++++++++---
+ compiler/rustc_interface/src/hybrid.rs        | 31 ++++++++++++++++---
+ compiler/rustc_span/src/symbol.rs             |  2 ++
+ 10 files changed, 126 insertions(+), 21 deletions(-)
+
+diff --git a/compiler/rustc_codegen_cranelift/src/base.rs b/compiler/rustc_codegen_cranelift/src/base.rs
+index 638463b..fe2291e 100644
+--- a/compiler/rustc_codegen_cranelift/src/base.rs
++++ b/compiler/rustc_codegen_cranelift/src/base.rs
+@@ -196,10 +196,15 @@ pub(crate) fn compile_fn(
+         match module.define_function(codegened_func.func_id, context) {
+             Ok(()) => {}
+             Err(ModuleError::Compilation(CodegenError::ImplLimitExceeded)) => {
+-                dcx.fatal(format!(
++                dcx.struct_fatal(format!(
+                     "backend implementation limit exceeded while compiling {name}",
+                     name = codegened_func.symbol_name
+-                ));
++                ))
++                .with_note(
++                    "this is the backend for unoptimized builds: set `RUSTC_DEV_BACKEND=llvm` in \
++                     the environment to do without it",
++                )
++                .emit();
+             }
+             Err(ModuleError::Compilation(CodegenError::Verifier(err))) => {
+                 dcx.err(format!("{err:?}"));
+diff --git a/compiler/rustc_codegen_cranelift/src/cast.rs b/compiler/rustc_codegen_cranelift/src/cast.rs
+index abf4326..20f9bb7 100644
+--- a/compiler/rustc_codegen_cranelift/src/cast.rs
++++ b/compiler/rustc_codegen_cranelift/src/cast.rs
+@@ -109,12 +109,16 @@ pub(crate) fn clif_int_or_float_cast(
+                 },
+             );
+ 
+-            fx.lib_call(
++            let val = fx.lib_call(
+                 &name,
+                 vec![AbiParam::new(from_ty)],
+                 vec![AbiParam::new(types::I128)],
+                 &[from],
+-            )[0]
++            )[0];
++
++            // The function of `compiler_builtins` saturates, but nothing says that it is the one that gets linked: that of
++            // libgcc, which has the same name, gives anything for a number that does not fit.
++            saturate_to_i128(fx, from, val, to_signed)
+         } else if to_ty == types::I8 || to_ty == types::I16 {
+             // FIXME implement fcvt_to_*int_sat.i8/i16
+             let val = if to_signed {
+@@ -166,3 +170,26 @@ pub(crate) fn clif_int_or_float_cast(
+         unreachable!("cast value from {:?} to {:?}", from_ty, to_ty);
+     }
+ }
++
++/// Given that `val` is the conversion of `from` to an `i128` or a `u128` if it fits, returns the closest value if it does not.
++fn saturate_to_i128(
++    fx: &mut FunctionCx<'_, '_, '_>,
++    from: Value,
++    val: Value,
++    to_signed: bool,
++) -> Value {
++    // The first number that is too low, or nearly, and the first one that is too high. 2^128 is the infinity of `f32`.
++    let (low, high) =
++        if to_signed { (-(2f64.powi(127)), 2f64.powi(127)) } else { (0.0, 2f64.powi(128)) };
++    let (low, high) = match fx.bcx.func.dfg.value_type(from) {
++        types::F32 => (fx.bcx.ins().f32const(low as f32), fx.bcx.ins().f32const(high as f32)),
++        types::F64 => (fx.bcx.ins().f64const(low), fx.bcx.ins().f64const(high)),
++        // Only `compiler_builtins` has the functions for the other types, which are unstable.
++        _ => return val,
++    };
++    let (min, max) = type_min_max_value(&mut fx.bcx, types::I128, to_signed);
++    let is_too_low = fx.bcx.ins().fcmp(FloatCC::LessThan, from, low);
++    let is_too_high = fx.bcx.ins().fcmp(FloatCC::GreaterThanOrEqual, from, high);
++    let val = fx.bcx.ins().select(is_too_low, min, val);
++    fx.bcx.ins().select(is_too_high, max, val)
++}
+diff --git a/compiler/rustc_codegen_cranelift/src/common.rs b/compiler/rustc_codegen_cranelift/src/common.rs
+index 30bd2f2..067938b 100644
+--- a/compiler/rustc_codegen_cranelift/src/common.rs
++++ b/compiler/rustc_codegen_cranelift/src/common.rs
+@@ -303,6 +303,13 @@ pub(crate) struct FunctionCx<'m, 'clif, 'tcx: 'm> {
+ impl<'tcx> LayoutOfHelpers<'tcx> for FunctionCx<'_, '_, 'tcx> {
+     #[inline]
+     fn handle_layout_err(&self, err: LayoutError<'tcx>, span: Span, ty: Ty<'tcx>) -> ! {
++        // Say which variable it is about, as the other backends do.
++        let span = if span.is_dummy() {
++            let mut decls = self.mir.local_decls.iter();
++            decls.find(|decl| self.monomorphize(decl.ty) == ty).map_or(span, |d| d.source_info.span)
++        } else {
++            span
++        };
+         FullyMonomorphizedLayoutCx(self.tcx).handle_layout_err(err, span, ty)
+     }
+ }
+diff --git a/compiler/rustc_codegen_cranelift/src/constant.rs b/compiler/rustc_codegen_cranelift/src/constant.rs
+index e2b0035..7eca9dd 100644
+--- a/compiler/rustc_codegen_cranelift/src/constant.rs
++++ b/compiler/rustc_codegen_cranelift/src/constant.rs
+@@ -16,6 +16,8 @@ use crate::prelude::*;
+ pub(crate) struct ConstantCx {
+     todo: Vec<TodoItem>,
+     anon_allocs: FxHashMap<AllocId, DataId>,
++    /// Those of `anon_allocs` that have been defined.
++    defined_allocs: FxHashSet<AllocId>,
+ }
+ 
+ #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+@@ -26,7 +28,11 @@ enum TodoItem {
+ 
+ impl ConstantCx {
+     pub(crate) fn new() -> Self {
+-        ConstantCx { todo: vec![], anon_allocs: FxHashMap::default() }
++        ConstantCx {
++            todo: vec![],
++            anon_allocs: FxHashMap::default(),
++            defined_allocs: FxHashSet::default(),
++        }
+     }
+ 
+     pub(crate) fn finalize(mut self, tcx: TyCtxt<'_>, module: &mut dyn Module) {
+@@ -34,10 +40,16 @@ impl ConstantCx {
+     }
+ }
+ 
+-pub(crate) fn codegen_static(tcx: TyCtxt<'_>, module: &mut dyn Module, def_id: DefId) -> DataId {
+-    let mut constants_cx = ConstantCx::new();
++/// `constants_cx` has to be the same for all of the statics of a module: when one is a copy of another, both have to point to
++/// the same allocation.
++pub(crate) fn codegen_static(
++    tcx: TyCtxt<'_>,
++    module: &mut dyn Module,
++    constants_cx: &mut ConstantCx,
++    def_id: DefId,
++) -> DataId {
+     constants_cx.todo.push(TodoItem::Static(def_id));
+-    constants_cx.finalize(tcx, module);
++    define_all_allocs(tcx, module, constants_cx);
+ 
+     data_id_for_static(
+         tcx, module, def_id, false,
+@@ -390,6 +402,9 @@ fn define_all_allocs(tcx: TyCtxt<'_>, module: &mut dyn Module, cx: &mut Constant
+                 let data_id = *cx.anon_allocs.entry(alloc_id).or_insert_with(|| {
+                     module.declare_anonymous_data(alloc.inner().mutability.is_mut(), false).unwrap()
+                 });
++                if !cx.defined_allocs.insert(alloc_id) {
++                    continue;
++                }
+                 (data_id, alloc, None)
+             }
+             TodoItem::Static(def_id) => {
+diff --git a/compiler/rustc_codegen_cranelift/src/driver/aot.rs b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
+index 73d4adf..43bd45b 100644
+--- a/compiler/rustc_codegen_cranelift/src/driver/aot.rs
++++ b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
+@@ -152,6 +152,7 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
+     let mut module = make_module(tcx, cgu_name.as_str());
+     let mut type_dbg = TypeDebugContext::default();
+     super::predefine_mono_items(tcx, &mut module.module, &mono_items);
++    let mut constants_cx = crate::constant::ConstantCx::new();
+     for (mono_item, item_data) in mono_items {
+         match mono_item {
+             MonoItem::Fn(instance) => {
+@@ -184,7 +185,12 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
+                 module.codegened_functions.push(codegened_function);
+             }
+             MonoItem::Static(def_id) => {
+-                let data_id = crate::constant::codegen_static(tcx, &mut module.module, def_id);
++                let data_id = crate::constant::codegen_static(
++                    tcx,
++                    &mut module.module,
++                    &mut constants_cx,
++                    def_id,
++                );
+                 if let Some(debug_context) = module.debug_context.as_mut() {
+                     debug_context.define_static(tcx, &mut type_dbg, def_id, data_id);
+                 }
+diff --git a/compiler/rustc_codegen_cranelift/src/driver/jit.rs b/compiler/rustc_codegen_cranelift/src/driver/jit.rs
+index 8bf1cd9..071ebad 100644
+--- a/compiler/rustc_codegen_cranelift/src/driver/jit.rs
++++ b/compiler/rustc_codegen_cranelift/src/driver/jit.rs
+@@ -58,6 +58,7 @@ pub(crate) fn run_jit(tcx: TyCtxt<'_>, target_cpu: String, jit_args: Vec<String>
+ 
+     tcx.sess.time("codegen mono items", || {
+         super::predefine_mono_items(tcx, &mut jit_module, &mono_items);
++        let mut constants_cx = crate::constant::ConstantCx::new();
+         for (mono_item, _) in mono_items {
+             match mono_item {
+                 MonoItem::Fn(inst) => {
+@@ -72,7 +73,12 @@ pub(crate) fn run_jit(tcx: TyCtxt<'_>, target_cpu: String, jit_args: Vec<String>
+                     );
+                 }
+                 MonoItem::Static(def_id) => {
+-                    crate::constant::codegen_static(tcx, &mut jit_module, def_id);
++                    crate::constant::codegen_static(
++                        tcx,
++                        &mut jit_module,
++                        &mut constants_cx,
++                        def_id,
++                    );
+                 }
+                 MonoItem::GlobalAsm(item_id) => {
+                     let item = tcx.hir_item(item_id);
+diff --git a/compiler/rustc_codegen_cranelift/src/lib.rs b/compiler/rustc_codegen_cranelift/src/lib.rs
+index 6629cc8..db37f09 100644
+--- a/compiler/rustc_codegen_cranelift/src/lib.rs
++++ b/compiler/rustc_codegen_cranelift/src/lib.rs
+@@ -111,7 +111,8 @@ mod prelude {
+ struct PrintOnPanic<F: Fn() -> String>(F);
+ impl<F: Fn() -> String> Drop for PrintOnPanic<F> {
+     fn drop(&mut self) {
+-        if ::std::thread::panicking() {
++        // An ordinary error, in the code that is being compiled, unwinds as well: it has nothing to do on the standard output.
++        if cfg!(debug_assertions) && ::std::thread::panicking() {
+             println!("{}", (self.0)());
+         }
+     }
+diff --git a/compiler/rustc_codegen_cranelift/src/main_shim.rs b/compiler/rustc_codegen_cranelift/src/main_shim.rs
+index b69db58..58905b2 100644
+--- a/compiler/rustc_codegen_cranelift/src/main_shim.rs
++++ b/compiler/rustc_codegen_cranelift/src/main_shim.rs
+@@ -1,4 +1,5 @@
+ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
++use cranelift_module::ModuleError;
+ use rustc_hir::attrs::lang_items::LangItem;
+ use rustc_middle::ty::{AssocTag, GenericArg, Unnormalized};
+ use rustc_session::config::EntryFnType;
+@@ -69,10 +70,7 @@ pub(crate) fn maybe_create_entry_wrapper(
+         let entry_name = tcx.sess.target.options.entry_name.as_ref();
+         let cmain_func_id = match m.declare_function(entry_name, Linkage::Export, &cmain_sig) {
+             Ok(func_id) => func_id,
+-            Err(err) => {
+-                tcx.dcx()
+-                    .fatal(format!("entry symbol `{entry_name}` declared multiple times: {err}"));
+-            }
++            Err(_) => multiple_main_functions(tcx, rust_main_def_id),
+         };
+ 
+         let instance = Instance::mono(tcx, rust_main_def_id);
+@@ -160,7 +158,24 @@ pub(crate) fn maybe_create_entry_wrapper(
+         }
+ 
+         if let Err(err) = m.define_function(cmain_func_id, &mut ctx) {
+-            tcx.dcx().fatal(format!("entry symbol `{entry_name}` defined multiple times: {err}"));
++            if matches!(err, ModuleError::DuplicateDefinition(_)) {
++                multiple_main_functions(tcx, rust_main_def_id);
++            }
++            tcx.dcx().fatal(format!("cannot define the entry symbol: {err}"));
+         }
+     }
+ }
++
++/// The same error as `rustc_codegen_ssa::diagnostics::MultipleMainFunctions`.
++fn multiple_main_functions(tcx: TyCtxt<'_>, rust_main_def_id: DefId) -> ! {
++    tcx.dcx()
++        .struct_span_fatal(
++            tcx.def_span(rust_main_def_id),
++            "entry symbol `main` declared multiple times",
++        )
++        .with_help(
++            "did you use `#[no_mangle]` on `fn main`? Use `#![no_main]` to suppress the usual \
++             Rust-generated entry point",
++        )
++        .emit()
++}
+diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
+index 4e15c97..3224a93 100644
+--- a/compiler/rustc_interface/src/hybrid.rs
++++ b/compiler/rustc_interface/src/hybrid.rs
+@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
+ use rustc_codegen_ssa::back::write::need_bitcode_in_object;
+ use rustc_codegen_ssa::traits::CodegenBackend;
+ use rustc_codegen_ssa::{CompiledModules, CrateInfo, TargetConfig};
++use rustc_data_structures::FatalErrorMarker;
+ use rustc_hir::def::DefKind;
+ use rustc_metadata::EncodedMetadata;
+ use rustc_middle::dep_graph::WorkProductMap;
+@@ -24,7 +25,7 @@ use rustc_session::config::{
+ };
+ use rustc_session::{CodegenBackendInit, EarlySession, IncrCompSession, Session};
+ use rustc_span::def_id::{DefId, LOCAL_CRATE};
+-use rustc_span::sym;
++use rustc_span::{Symbol, sym};
+ use rustc_structures::CrateType;
+ use tracing::info;
+ 
+@@ -199,6 +200,17 @@ const SIMD_INTRINSICS: &[&str] = &[
+     "simd_xor",
+ ];
+ 
++/// The features that send a crate to LLVM.
++const UNSTABLE_FEATURES: &[Symbol] = &[
++    sym::core_intrinsics,
++    sym::extern_item_impls,
++    sym::intrinsics,
++    sym::link_llvm_intrinsics,
++    sym::portable_simd,
++    sym::repr_simd,
++    sym::simd_ffi,
++];
++
+ pub(crate) struct HybridBackend {
+     llvm: Box<dyn CodegenBackend>,
+     cranelift: Box<dyn CodegenBackend>,
+@@ -258,6 +270,12 @@ fn needs_llvm(tcx: TyCtxt<'_>) -> bool {
+         return true;
+     }
+ 
++    // These give a direct access to what backends have of their own. Cranelift lacks a part of it, and does not check that
++    // the rest is used properly. A stable compiler does not accept them.
++    if UNSTABLE_FEATURES.iter().any(|&feature| tcx.features().enabled(feature)) {
++        return true;
++    }
++
+     let partitions = tcx.collect_and_partition_mono_items(());
+ 
+     // Cranelift hands assembly to an external assembler, with fewer kinds of operands.
+@@ -392,10 +410,13 @@ impl CodegenBackend for HybridBackend {
+         let codegen = if cranelift {
+             catch_unwind(AssertUnwindSafe(|| self.cranelift.codegen_crate(tcx))).unwrap_or_else(
+                 |e| {
+-                    tcx.dcx().note(
+-                        "the backend for development builds may not support this code: \
+-                     set `RUSTC_DEV_BACKEND=llvm` in the environment to do without it",
+-                    );
++                    // Not after an ordinary error, which has been reported.
++                    if !e.is::<FatalErrorMarker>() {
++                        tcx.dcx().note(
++                            "the backend for development builds may not support this code: \
++                             set `RUSTC_DEV_BACKEND=llvm` in the environment to do without it",
++                        );
++                    }
+                     resume_unwind(e)
+                 },
+             )
+diff --git a/compiler/rustc_span/src/symbol.rs b/compiler/rustc_span/src/symbol.rs
+index e62ad42..50d672b 100644
+--- a/compiler/rustc_span/src/symbol.rs
++++ b/compiler/rustc_span/src/symbol.rs
+@@ -749,6 +749,7 @@ symbols! {
+         copysignf64,
+         copysignf128,
+         core,
++        core_intrinsics,
+         core_panic,
+         core_panic_2015_macro,
+         core_panic_macro,
+@@ -1609,6 +1610,7 @@ symbols! {
+         pointee_trait,
+         pointer,
+         poll,
++        portable_simd,
+         post_cleanup: "post-cleanup",
+         post_dash_lto: "post-lto",
+         postfix_match,

@@ -13,7 +13,7 @@ nom=${1:?nom}; branche=${2:-rapide}; shift; [ $# -gt 0 ] && shift; etapes=${*:-i
 if [ "$(uname -n)" != workstation ]; then
   g=$R/src/patch; [ -e $g/.git ] || g=$S
   git -C $g push -qf workstation:.cache/rustc-rapide/src/rustc-1.100.1-src "$branche:refs/remotes/ows/$branche" || exit 1
-  rsync -a $R/{final,juste,faux}.sh $R/bench.py $R/essai workstation:.cache/rustc-rapide/; rsync -a $F/*.py $F/*.patch workstation:.cache/rustc-rapide/final/ 2>/dev/null
+  rsync -a $R/{final,juste,faux}.sh $R/bench.py $R/projets.json $R/compte.c $R/essai workstation:.cache/rustc-rapide/; rsync -a $F/*.py $F/*.patch workstation:.cache/rustc-rapide/final/ 2>/dev/null
   exec ssh workstation "env PROFIL='${PROFIL:-auto}' REFAIRE='${REFAIRE:-}' J='${J:-}' bash .cache/rustc-rapide/final.sh '$nom' '$branche' $etapes"
 fi
 

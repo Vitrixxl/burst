@@ -3,6 +3,7 @@
 Backend hybride et LLVM, à froid et après une modification ; un peu de release."""
 import os, shutil, subprocess, sys, time
 R = os.path.expanduser("~/.cache/rustc-rapide"); sys.path.insert(0, R)
+__file__ = R + "/bench.py"  # bench.py cherche projets.json à côté de lui
 src = open(R + "/bench.py").read().rsplit("main()", 1)[0]; exec(src)
 tc, mode = sys.argv[1:3]; TC = f"{R}/tc/{tc}/bin"
 TGT = f"{R}/target/entraine-{tc}"; shutil.rmtree(TGT, ignore_errors=True)

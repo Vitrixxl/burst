@@ -32,6 +32,8 @@ r = dict(mur=round(dt, 2), anon=anon // 1024, rss=tot // 1024)
 for l in open(s):
     f = l.split(",")
     if len(f) > 2 and f[0].replace(".", "").isdigit():
-        n = f[2].split(":")[0]; v = float(f[0]); r[n] = round(v / 1e9, 2) if n in ("instructions", "cycles") else round(v / 1e3, 2) if n == "task-clock" else int(v)
+        n = f[2].strip("/u").split("/")[-1].split(":")[0]; v = float(f[0])
+        if f[2].startswith("cpu_"): v *= float(f[4]) / 100  # cœurs de deux sortes : à additionner, sans l'extrapolation que perf fait pour chacune
+        r[n] = round(r.get(n, 0) + v / 1e9, 2) if n in ("instructions", "cycles") else round(v / 1e3, 2) if n == "task-clock" else int(v)
 os.unlink(s)
 open(os.environ["MESURE"], "a").write(json.dumps(r) + "\n"); sys.exit(c if c >= 0 else 1)

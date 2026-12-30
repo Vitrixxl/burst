@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 06:31:46 +0100
+Subject: [PATCH] =?UTF-8?q?Frontal=20:=20un=20seul=20fil=20par=20d=C3=A9fa?=
+ =?UTF-8?q?ut,=20comme=20le=201.100.1=20officiel?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+À huit fils, la même commande n'écrit pas toujours les mêmes octets (l'officiel non plus), et une grosse crate prend deux fois plus de mémoire. RUSTC_JOBS_FRONTEND en redonne plusieurs.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_session/src/config.rs | 50 ++++------------------------
+ 1 file changed, 6 insertions(+), 44 deletions(-)
+
+diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
+index 6a381b1..846c1e0 100644
+--- a/compiler/rustc_session/src/config.rs
++++ b/compiler/rustc_session/src/config.rs
+@@ -1754,7 +1754,7 @@ fn parse_jobs_all(
+                 check_upper_limit(frontend, opt_name);
+                 frontend
+             }
+-            None => default_frontend_jobs(matches).filter(|&n| {
++            None => default_frontend_jobs().filter(|&n| {
+                 jobs.is_none_or(|jobs| n <= jobs.or(NonZero::new(1)).unwrap())
+             }),
+         },
+@@ -1790,50 +1790,12 @@ fn parse_jobs_all(
+     Jobs { frontend, backend, linker }
+ }
+ 
+-/// How many threads the frontend uses when nobody asks for a number: several for a large crate, where they save seconds,
+-/// and one for a small crate, where keeping the threads in step costs more than they bring.
++/// The number of threads of the frontend when the command line does not say: one, unless `RUSTC_JOBS_FRONTEND` asks for more.
+ ///
+-/// `RUSTC_JOBS_FRONTEND` replaces that choice.
+-fn default_frontend_jobs(matches: &getopts::Matches) -> Option<NonZero<usize>> {
+-    /// Bytes of Rust from which a crate counts as large.
+-    const LARGE: u64 = 400_000;
+-    /// Past this, the threads mostly wait for each other.
+-    const MAX: usize = 8;
+-
+-    let several = |n: usize| NonZero::new(n).filter(|n| n.get() > 1);
+-    if let Ok(n) = std::env::var("RUSTC_JOBS_FRONTEND")
+-        && let Ok(n) = n.parse::<u8>()
+-    {
+-        return several(n.into());
+-    }
+-
+-    fn sources(dir: &Path, seen: &mut u64) {
+-        let Ok(entries) = std::fs::read_dir(dir) else { return };
+-        for entry in entries.flatten() {
+-            if *seen >= LARGE {
+-                return;
+-            }
+-            let Ok(kind) = entry.file_type() else { continue };
+-            if kind.is_dir() {
+-                sources(&entry.path(), seen);
+-            } else if entry.path().extension().is_some_and(|ext| ext == "rs") {
+-                *seen += entry.metadata().map_or(0, |m| m.len());
+-            }
+-        }
+-    }
+-
+-    let [input] = &matches.free[..] else { return None };
+-    let input = Path::new(input);
+-    // Not a crate that Cargo laid out: it may sit in any directory.
+-    if !matches!(input.file_name()?.to_str()?, "lib.rs" | "main.rs") {
+-        return None;
+-    }
+-    let mut seen = 0;
+-    sources(input.parent()?, &mut seen);
+-    if seen < LARGE {
+-        return None;
+-    }
+-    several(thread::available_parallelism().map_or(1, |n| n.get()).min(MAX))
++/// With several, the same command does not always write the same bytes, and a large crate takes twice as much memory.
++fn default_frontend_jobs() -> Option<NonZero<usize>> {
++    let n = std::env::var("RUSTC_JOBS_FRONTEND").ok()?.parse::<u8>().ok()?;
++    NonZero::new(n.into()).filter(|n: &NonZero<usize>| n.get() > 1)
+ }
+ 
+ // Parse a string passed to one of the `--jobs` options or `-Zthreads`.
