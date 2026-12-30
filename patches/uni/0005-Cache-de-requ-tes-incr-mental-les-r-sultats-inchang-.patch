@@ -1,0 +1,804 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:25:57 +0100
+Subject: [PATCH] =?UTF-8?q?Cache=20de=20requ=C3=AAtes=20incr=C3=A9mental?=
+ =?UTF-8?q?=20:=20les=20r=C3=A9sultats=20inchang=C3=A9s=20restent=20o?=
+ =?UTF-8?q?=C3=B9=20ils=20sont?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Chaque session relisait, décodait puis réécrivait tous les résultats de la précédente. Elle garde maintenant le fichier
+de la précédente comme base et n'écrit que ce qui n'y est pas. Tout est réécrit d'un bloc quand trop de la base est périmé.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../src/persist/file_format.rs                |   5 +-
+ compiler/rustc_incremental/src/persist/fs.rs  |  13 +
+ .../rustc_incremental/src/persist/load.rs     |   8 +-
+ .../rustc_incremental/src/persist/save.rs     |  34 +-
+ compiler/rustc_middle/src/dep_graph/graph.rs  |  37 +-
+ .../rustc_middle/src/dep_graph/serialized.rs  |   1 +
+ .../rustc_middle/src/query/on_disk_cache.rs   | 361 ++++++++++++++----
+ 7 files changed, 376 insertions(+), 83 deletions(-)
+
+diff --git a/compiler/rustc_incremental/src/persist/file_format.rs b/compiler/rustc_incremental/src/persist/file_format.rs
+index 853a5c9..876b8e8 100644
+--- a/compiler/rustc_incremental/src/persist/file_format.rs
++++ b/compiler/rustc_incremental/src/persist/file_format.rs
+@@ -26,7 +26,10 @@ use crate::diagnostics;
+ const FILE_MAGIC: &[u8] = b"RSIC";
+ 
+ /// Change this if the header format changes.
+-const HEADER_FORMAT_VERSION: u16 = 0;
++///
++/// The high byte tells these files from those of the official compiler with the same version string, whose content is laid
++/// out differently. Change the low byte along with the layout.
++const HEADER_FORMAT_VERSION: u16 = 0x5201;
+ 
+ pub(crate) fn write_file_header(stream: &mut FileEncoder<'_>, sess: &Session) {
+     stream.emit_raw_bytes(FILE_MAGIC);
+diff --git a/compiler/rustc_incremental/src/persist/fs.rs b/compiler/rustc_incremental/src/persist/fs.rs
+index 3f89658..82f8d6a 100644
+--- a/compiler/rustc_incremental/src/persist/fs.rs
++++ b/compiler/rustc_incremental/src/persist/fs.rs
+@@ -123,6 +123,7 @@ const DEP_GRAPH_FILENAME: &str = "dep-graph.bin";
+ const STAGING_DEP_GRAPH_FILENAME: &str = "dep-graph.part.bin";
+ const WORK_PRODUCTS_FILENAME: &str = "work-products.bin";
+ const QUERY_CACHE_FILENAME: &str = "query-cache.bin";
++const QUERY_CACHE_BASE_FILENAME: &str = "query-cache-base.bin";
+ 
+ // We encode integers using the following base, so they are shorter than decimal
+ // or hexadecimal numbers (we want short file and directory names). Since these
+@@ -166,6 +167,18 @@ pub(crate) fn query_cache_path(incr_comp_session: &IncrCompSession) -> PathBuf {
+     in_incr_comp_dir_sess(incr_comp_session, QUERY_CACHE_FILENAME)
+ }
+ 
++/// Returns the path to the base of a previous session's query cache.
++///
++/// See `OnDiskCache` for what the base is.
++pub(crate) fn old_query_cache_base_path(incr_comp_session: &IncrCompSession) -> Option<PathBuf> {
++    in_old_incr_comp_dir_sess(incr_comp_session, QUERY_CACHE_BASE_FILENAME)
++}
++
++/// Returns the path to the base of a session's query cache.
++pub(crate) fn query_cache_base_path(incr_comp_session: &IncrCompSession) -> PathBuf {
++    in_incr_comp_dir_sess(incr_comp_session, QUERY_CACHE_BASE_FILENAME)
++}
++
+ /// Locks a given session directory.
+ fn lock_file_path(session_dir: &Path) -> PathBuf {
+     let crate_dir = session_dir.parent().unwrap();
+diff --git a/compiler/rustc_incremental/src/persist/load.rs b/compiler/rustc_incremental/src/persist/load.rs
+index 76e0bf9..28ab586 100644
+--- a/compiler/rustc_incremental/src/persist/load.rs
++++ b/compiler/rustc_incremental/src/persist/load.rs
+@@ -134,7 +134,13 @@ pub fn load_query_result_cache(
+     };
+     match file_format::open_incremental_file(sess, &path) {
+         Ok(OpenFile { mmap, start_pos }) => {
+-            let cache = OnDiskCache::new(sess, mmap, start_pos).unwrap_or_else(|()| {
++            let open_base = || {
++                let path = old_query_cache_base_path(incr_comp_session)?;
++                let OpenFile { mmap, start_pos } =
++                    file_format::open_incremental_file(sess, &path).ok()?;
++                Some((mmap, start_pos))
++            };
++            let cache = OnDiskCache::new(sess, mmap, start_pos, open_base).unwrap_or_else(|()| {
+                 sess.dcx().emit_warn(diagnostics::CorruptFile { path: &path });
+                 OnDiskCache::new_empty()
+             });
+diff --git a/compiler/rustc_incremental/src/persist/save.rs b/compiler/rustc_incremental/src/persist/save.rs
+index 46f47d6..51fd234 100644
+--- a/compiler/rustc_incremental/src/persist/save.rs
++++ b/compiler/rustc_incremental/src/persist/save.rs
+@@ -2,7 +2,7 @@ use std::fs;
+ 
+ use rustc_data_structures::sync::par_join;
+ use rustc_middle::dep_graph::{DepGraph, WorkProductMap};
+-use rustc_middle::query::on_disk_cache;
++use rustc_middle::query::on_disk_cache::{OnDiskCache, PreviousFile};
+ use rustc_middle::ty::TyCtxt;
+ use rustc_serialize::Encodable as RustcEncodable;
+ use rustc_serialize::opaque::FileEncoder;
+@@ -62,25 +62,39 @@ pub(crate) fn save_dep_graph(tcx: TyCtxt<'_>) {
+                     // even if there was no previous session.
+                     let on_disk_cache = tcx.query_system.on_disk_cache.as_ref().unwrap();
+ 
+-                    // For every green dep node that has a disk-cached value from the
++                    // Leave the values that are still good where they are, if most are.
++                    let plan = on_disk_cache.plan_reuse(tcx);
++
++                    // For the other green dep nodes that have a disk-cached value from the
+                     // previous session, make sure the value is loaded into the memory
+                     // cache, so that it will be serialized as part of this session.
+                     //
+                     // This reads data from the previous session, so it needs to happen
+                     // before dropping the mmap.
+-                    //
+-                    // FIXME(Zalathar): This step is intended to be cheap, but still does
+-                    // quite a lot of work, especially in builds with few or no changes.
+-                    // Can we be smarter about how we identify values that need promotion?
+-                    // Can we promote values without decoding them into the memory cache?
+-                    tcx.dep_graph.exec_cache_promotions(tcx);
++                    tcx.dep_graph.exec_cache_promotions(tcx, plan.to_promote());
+ 
+-                    // Drop the memory map so that we can remove the file and write to it.
++                    // Drop the memory maps so that we can remove the file and write to it.
+                     on_disk_cache.close_serialized_data_mmap();
+ 
++                    if let Some(file) = plan.base_file() {
++                        let from = match file {
++                            PreviousFile::Newest => old_query_cache_path(incr_comp_session),
++                            PreviousFile::Base => old_query_cache_base_path(incr_comp_session),
++                        }
++                        .unwrap();
++                        let to = query_cache_base_path(incr_comp_session);
++                        if let Err(err) = rustc_fs_util::link_or_copy(&from, &to) {
++                            sess.dcx().emit_fatal(diagnostics::CreateNew {
++                                name: "query cache base",
++                                path: to,
++                                err,
++                            });
++                        }
++                    }
++
+                     file_format::save_in(sess, query_cache_path, "query cache", |encoder| {
+                         tcx.sess.time("incr_comp_serialize_result_cache", || {
+-                            on_disk_cache::OnDiskCache::serialize(tcx, encoder)
++                            OnDiskCache::serialize(tcx, encoder, plan)
+                         })
+                     });
+                 });
+diff --git a/compiler/rustc_middle/src/dep_graph/graph.rs b/compiler/rustc_middle/src/dep_graph/graph.rs
+index dcb5775..49515a7 100644
+--- a/compiler/rustc_middle/src/dep_graph/graph.rs
++++ b/compiler/rustc_middle/src/dep_graph/graph.rs
+@@ -143,6 +143,10 @@ pub struct DepGraphData {
+ 
+     colors: DepNodeColorMap,
+ 
++    /// The nodes of the previous session that were executed again in this one and are green all the
++    /// same. The others that are green were not executed: whatever was saved for them is still good.
++    executed_green: Vec<AtomicU64>,
++
+     /// When we load, there may be `.o` files, cached MIR, or other such
+     /// things available to us. If we find that they are not dirty, we
+     /// load the path to the file storing those work-products here into
+@@ -184,6 +188,8 @@ impl DepGraph {
+             CurrentDepGraph::new(session, prev_index_space_len, encoder, Arc::clone(&prev_graph));
+ 
+         let colors = DepNodeColorMap::new(prev_index_space_len);
++        let executed_green =
++            (0..prev_index_space_len.div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
+ 
+         // Instantiate a node with zero dependencies only once for anonymous queries.
+         let _green_node_index = current.alloc_new_node(
+@@ -215,6 +221,7 @@ impl DepGraph {
+                 current,
+                 previous: prev_graph,
+                 colors,
++                executed_green,
+                 debug_loaded_from_disk: Default::default(),
+                 green_edge_buf: WorkerLocal::default(),
+                 read_recorder_pool: Lock::new(Vec::new()),
+@@ -816,6 +823,11 @@ impl DepGraphData {
+ 
+             let value_fingerprint = value_fingerprint.unwrap_or(Fingerprint::ZERO);
+ 
++            if is_green {
++                let index = prev_index.as_usize();
++                self.executed_green[index / 64].fetch_or(1 << (index % 64), Ordering::Relaxed);
++            }
++
+             let dep_node_index = self.current.encoder.send_and_color(
+                 prev_index,
+                 &self.colors,
+@@ -1059,19 +1071,36 @@ impl DepGraph {
+         }
+     }
+ 
+-    /// This method loads all on-disk cacheable query results into memory, so
+-    /// they can be written out to the new cache file again. Most query results
++    /// If this node of the previous session has been marked green without being executed again,
++    /// returns its index in the current session.
++    pub(crate) fn index_if_not_executed(
++        &self,
++        prev_index: SerializedDepNodeIndex,
++    ) -> Option<DepNodeIndex> {
++        let data = self.data.as_ref()?;
++        let index = prev_index.as_usize();
++        let executed =
++            data.executed_green[index / 64].load(Ordering::Relaxed) & (1 << (index % 64)) != 0;
++        if executed { None } else { data.colors.current(prev_index) }
++    }
++
++    /// This method loads the on-disk cached query results of the given nodes into memory, so
++    /// they can be written out to the new cache file again. Many query results
+     /// will already be in memory but in the case where we marked something as
+     /// green but then did not need the value, that value will never have been
+     /// loaded from disk.
+     ///
+     /// This method will only load queries that will end up in the disk cache.
+     /// Other queries will not be executed.
+-    pub fn exec_cache_promotions<'tcx>(&self, tcx: TyCtxt<'tcx>) {
++    pub fn exec_cache_promotions<'tcx>(
++        &self,
++        tcx: TyCtxt<'tcx>,
++        prev_indices: &[SerializedDepNodeIndex],
++    ) {
+         let _prof_timer = tcx.prof.generic_activity("incr_comp_query_cache_promotion");
+ 
+         let data = self.data.as_ref().unwrap();
+-        for prev_index in data.colors.values.indices() {
++        for &prev_index in prev_indices {
+             match data.colors.get(prev_index) {
+                 DepNodeColor::Green(dep_node_index) => {
+                     let dep_node = data.previous.index_to_node(prev_index);
+diff --git a/compiler/rustc_middle/src/dep_graph/serialized.rs b/compiler/rustc_middle/src/dep_graph/serialized.rs
+index 1c476fc..78a22bd 100644
+--- a/compiler/rustc_middle/src/dep_graph/serialized.rs
++++ b/compiler/rustc_middle/src/dep_graph/serialized.rs
+@@ -67,6 +67,7 @@ use super::{DepKind, DepNode, DepNodeIndex};
+ // and use those bits to encode which index type it contains.
+ rustc_index::newtype_index! {
+     #[encodable]
++    #[orderable]
+     #[max = 0x7FFF_FFFF]
+     pub struct SerializedDepNodeIndex {}
+ }
+diff --git a/compiler/rustc_middle/src/query/on_disk_cache.rs b/compiler/rustc_middle/src/query/on_disk_cache.rs
+index 20c1c5c..0225216 100644
+--- a/compiler/rustc_middle/src/query/on_disk_cache.rs
++++ b/compiler/rustc_middle/src/query/on_disk_cache.rs
+@@ -12,6 +12,7 @@ use rustc_data_structures::unord::{UnordMap, UnordSet};
+ use rustc_hir::def_id::{CrateNum, DefId, DefIndex, LOCAL_CRATE, LocalDefId, StableCrateId};
+ use rustc_hir::definitions::DefPathHash;
+ use rustc_index::IndexVec;
++use rustc_index::bit_set::DenseBitSet;
+ use rustc_macros::{Decodable, Encodable};
+ use rustc_serialize::opaque::{FileEncodeResult, FileEncoder, IntEncodedWithFixedSize, MemDecoder};
+ use rustc_serialize::{Decodable, Decoder, Encodable, Encoder};
+@@ -32,6 +33,9 @@ use crate::ty::codec::{RefDecodable, TyDecoder, TyEncoder, forward_all_decoder_m
+ use crate::ty::{self, Ty, TyCtxt};
+ 
+ const TAG_FILE_FOOTER: u128 = 0xC0FFEE_C0FFEE_C0FFEE_C0FFEE_C0FFEE;
++const TAG_VALUE_INDEX: u128 = 0x1DE_C0FFEE_C0FFEE_C0FFEE_C0FFEE;
++const TAG_QUERY_VALUE: u8 = 0xA5;
++const TAG_SIDE_EFFECT: u8 = 0x5A;
+ 
+ // A normal span encoded with both location information and a `SyntaxContext`
+ const TAG_FULL_SPAN: u8 = 0;
+@@ -51,7 +55,37 @@ const SYMBOL_PREDEFINED: u8 = 2;
+ /// previous compilation session. This data will eventually include the results
+ /// of a few selected queries (like `typeck` and `mir_optimized`) and
+ /// any side effects that have been emitted during a query.
++///
++/// The data is in one or two files. A session that starts from nothing writes all of its results to
++/// one file. The next sessions leave that file as it is, their *base*, since nearly all of its
++/// results are still good: they only write what is not in it, and where to find what is. So neither
++/// loading the unchanged results nor writing them again is needed to keep them.
++///
++/// Once too much of the base is out of date, or too much is outside of it, a session goes back to
++/// writing everything to one file. See [`OnDiskCache::plan_reuse`].
+ pub struct OnDiskCache {
++    /// The file written by the previous session, followed by its base if it has one.
++    /// Empty if there is no usable data.
++    files: Vec<CacheFile>,
++
++    /// For query dep nodes that have a disk-cached return value, maps the node
++    /// index to the position of its serialized value.
++    query_values_index: FxHashMap<SerializedDepNodeIndex, ValuePos>,
++
++    /// For `DepKind::SideEffect` dep nodes, maps the node index to the position
++    /// of its serialized [`QuerySideEffect`].
++    side_effects_index: FxHashMap<SerializedDepNodeIndex, ValuePos>,
++
++    /// The number of query values that were written to the file that the next session may
++    /// use as its base, whether they are still good or not.
++    base_value_count: usize,
++}
++
++/// One file of the cache, and what it takes to decode a value from it.
++///
++/// Everything encoded in a file only refers to things in the same file, by their position or their
++/// index in one of these tables.
++struct CacheFile {
+     // The complete cache data in serialized form.
+     serialized_data: RwLock<Option<Mmap>>,
+ 
+@@ -60,14 +94,6 @@ pub struct OnDiskCache {
+     // Caches that are populated lazily during decoding.
+     file_index_to_file: Lock<FxHashMap<SourceFileIndex, Arc<SourceFile>>>,
+ 
+-    /// For query dep nodes that have a disk-cached return value, maps the node
+-    /// index to the position of its serialized value in `serialized_data`.
+-    query_values_index: FxHashMap<SerializedDepNodeIndex, AbsoluteBytePos>,
+-
+-    /// For `DepKind::SideEffect` dep nodes, maps the node index to the position
+-    /// of its serialized [`QuerySideEffect`] in `serialized_data`.
+-    side_effects_index: FxHashMap<SerializedDepNodeIndex, AbsoluteBytePos>,
+-
+     alloc_decoding_state: AllocDecodingState,
+ 
+     // A map from syntax context ids to the position of their associated
+@@ -88,30 +114,108 @@ pub struct OnDiskCache {
+     expn_data: UnhashMap<ExpnHash, AbsoluteBytePos>,
+     // Additional information used when decoding hygiene data.
+     hygiene_context: HygieneDecodeContext,
+-    // Maps `ExpnHash`es to their raw value from the *previous*
+-    // compilation session. This is used as an initial 'guess' when
+-    // we try to map an `ExpnHash` to its value in the current
+-    // compilation session.
++    // Maps `ExpnHash`es to their raw value from the session that wrote the file.
++    // This is used as an initial 'guess' when we try to map an `ExpnHash` to
++    // its value in the current compilation session.
+     foreign_expn_data: UnhashMap<ExpnHash, u32>,
+ }
+ 
+-// This type is used only for serialization and deserialization.
++/// The tables of a file. This type is used only for serialization and deserialization.
+ #[derive(Encodable, Decodable)]
+ struct Footer {
+     file_index_to_stable_id: FxHashMap<SourceFileIndex, EncodedSourceFileId>,
+-    query_values_index: Vec<(SerializedDepNodeIndex, AbsoluteBytePos)>,
+-    side_effects_index: Vec<(SerializedDepNodeIndex, AbsoluteBytePos)>,
+     // The location of all allocations.
+     // Most uses only need values up to u32::MAX, but benchmarking indicates that we can use a u64
+     // without measurable overhead. This permits larger const allocations without ICEing.
+     interpret_alloc_index: Vec<u64>,
+-    // See `OnDiskCache.syntax_contexts`
++    // See `CacheFile.syntax_contexts`
+     syntax_contexts: FxHashMap<u32, AbsoluteBytePos>,
+-    // See `OnDiskCache.expn_data`
++    // See `CacheFile.expn_data`
+     expn_data: UnhashMap<ExpnHash, AbsoluteBytePos>,
+     foreign_expn_data: UnhashMap<ExpnHash, u32>,
+ }
+ 
++/// Where the values of one session are. Unlike [`Footer`], this is of no use once the file has
++/// become the base of another session, whose dep nodes have other indices.
++///
++/// This type is used only for serialization and deserialization.
++#[derive(Encodable, Decodable)]
++struct ValueIndex {
++    query_values: Vec<(SerializedDepNodeIndex, AbsoluteBytePos)>,
++    side_effects: Vec<(SerializedDepNodeIndex, AbsoluteBytePos)>,
++    base: Option<BaseIndex>,
++}
++
++/// The values that a session has in its base.
++#[derive(Encodable, Decodable)]
++struct BaseIndex {
++    /// The size of the base file, to recognize it.
++    file_len: u64,
++    /// See [`OnDiskCache::base_value_count`].
++    value_count: usize,
++    query_values: Vec<(SerializedDepNodeIndex, AbsoluteBytePos)>,
++}
++
++/// What the current session takes over from the files of the previous one.
++pub struct ReusePlan {
++    /// Which of [`OnDiskCache::files`] is the base of the current session, and what is in it.
++    base: Option<(usize, BaseIndex)>,
++    /// The nodes of the current session with a value in the base.
++    in_base: DenseBitSet<DepNodeIndex>,
++    /// The nodes of the previous session whose value has to be written again if it is still good.
++    to_promote: Vec<SerializedDepNodeIndex>,
++}
++
++/// A file of the previous session.
++#[derive(Copy, Clone, PartialEq, Eq, Debug)]
++pub enum PreviousFile {
++    /// The one that it wrote.
++    Newest,
++    /// Its base.
++    Base,
++}
++
++impl ReusePlan {
++    /// The file that becomes the base of the current session, if any.
++    pub fn base_file(&self) -> Option<PreviousFile> {
++        self.base.as_ref().map(|&(file, _)| match file {
++            NEWEST_FILE => PreviousFile::Newest,
++            _ => PreviousFile::Base,
++        })
++    }
++
++    pub fn to_promote(&self) -> &[SerializedDepNodeIndex] {
++        &self.to_promote
++    }
++}
++
++/// Index of the file written by the previous session in [`OnDiskCache::files`].
++const NEWEST_FILE: usize = 0;
++/// Index of its base.
++const BASE_FILE: usize = 1;
++
++/// The position of a value: which of [`OnDiskCache::files`] it is in, and where.
++#[derive(Copy, Clone, Debug)]
++struct ValuePos(u64);
++
++impl ValuePos {
++    #[inline]
++    fn new(file: usize, pos: AbsoluteBytePos) -> Self {
++        debug_assert!(file <= BASE_FILE);
++        ValuePos(pos.0 << 1 | file as u64)
++    }
++
++    #[inline]
++    fn file(self) -> usize {
++        (self.0 & 1) as usize
++    }
++
++    #[inline]
++    fn pos(self) -> AbsoluteBytePos {
++        AbsoluteBytePos(self.0 >> 1)
++    }
++}
++
+ #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Encodable, Decodable)]
+ struct SourceFileIndex(u32);
+ 
+@@ -146,22 +250,19 @@ impl EncodedSourceFileId {
+     }
+ }
+ 
+-impl OnDiskCache {
+-    /// Creates a new `OnDiskCache` instance from the serialized data in `data`.
+-    ///
+-    /// The serialized cache has some basic integrity checks, if those checks indicate that the
+-    /// on-disk data is corrupt, an error is returned.
+-    pub fn new(sess: &Session, data: Mmap, start_pos: usize) -> Result<Self, ()> {
+-        assert!(sess.opts.incremental.is_some());
++/// Reads the integer that is the `n`th one from the end of a file, counting from 1.
++fn read_fixed_size_int_from_end(decoder: &mut MemDecoder<'_>, n: usize) -> usize {
++    decoder.with_position(decoder.len() - n * IntEncodedWithFixedSize::ENCODED_SIZE, |decoder| {
++        IntEncodedWithFixedSize::decode(decoder).0 as usize
++    })
++}
+ 
++impl CacheFile {
++    fn new(data: Mmap, start_pos: usize) -> Result<Self, ()> {
+         let mut decoder = MemDecoder::new(&data, start_pos)?;
+ 
+-        // Decode the *position* of the footer, which can be found in the
+-        // last 8 bytes of the file.
+-        let footer_pos = decoder
+-            .with_position(decoder.len() - IntEncodedWithFixedSize::ENCODED_SIZE, |decoder| {
+-                IntEncodedWithFixedSize::decode(decoder).0 as usize
+-            });
++        // The *position* of the footer can be found in the last 8 bytes of the file.
++        let footer_pos = read_fixed_size_int_from_end(&mut decoder, 1);
+         // Decode the file footer, which contains all the lookup tables, etc.
+         let footer: Footer =
+             decoder.with_position(footer_pos, |decoder| decode_tagged(decoder, TAG_FILE_FOOTER));
+@@ -170,8 +271,6 @@ impl OnDiskCache {
+             serialized_data: RwLock::new(Some(data)),
+             file_index_to_stable_id: footer.file_index_to_stable_id,
+             file_index_to_file: Default::default(),
+-            query_values_index: footer.query_values_index.into_iter().collect(),
+-            side_effects_index: footer.side_effects_index.into_iter().collect(),
+             alloc_decoding_state: AllocDecodingState::new(footer.interpret_alloc_index),
+             syntax_contexts: footer.syntax_contexts,
+             expn_data: footer.expn_data,
+@@ -180,30 +279,138 @@ impl OnDiskCache {
+         })
+     }
+ 
++    fn len(&self) -> usize {
++        self.serialized_data.read().as_deref().map_or(0, |data| data.len())
++    }
++}
++
++impl OnDiskCache {
++    /// Creates a new `OnDiskCache` instance from the serialized data in `data`, and in the file
++    /// opened by `open_base` if the session that wrote `data` had a base.
++    ///
++    /// The serialized cache has some basic integrity checks, if those checks indicate that the
++    /// on-disk data is corrupt, an error is returned.
++    pub fn new(
++        sess: &Session,
++        data: Mmap,
++        start_pos: usize,
++        open_base: impl FnOnce() -> Option<(Mmap, usize)>,
++    ) -> Result<Self, ()> {
++        assert!(sess.opts.incremental.is_some());
++
++        let mut decoder = MemDecoder::new(&data, start_pos)?;
++        let index_pos = read_fixed_size_int_from_end(&mut decoder, 2);
++        let index: ValueIndex =
++            decoder.with_position(index_pos, |decoder| decode_tagged(decoder, TAG_VALUE_INDEX));
++
++        let mut base_value_count = index.query_values.len();
++        let mut query_values_index = FxHashMap::with_capacity_and_hasher(
++            index.query_values.len() + index.base.as_ref().map_or(0, |b| b.query_values.len()),
++            Default::default(),
++        );
++        let in_file = |file| {
++            move |(node, pos): (SerializedDepNodeIndex, AbsoluteBytePos)| {
++                (node, ValuePos::new(file, pos))
++            }
++        };
++        query_values_index.extend(index.query_values.into_iter().map(in_file(NEWEST_FILE)));
++        let mut files = vec![CacheFile::new(data, start_pos)?];
++
++        if let Some(base) = index.base {
++            let (data, start_pos) = open_base().ok_or(())?;
++            if data.len() as u64 != base.file_len {
++                return Err(());
++            }
++            files.push(CacheFile::new(data, start_pos)?);
++            base_value_count = base.value_count;
++            query_values_index.extend(base.query_values.into_iter().map(in_file(BASE_FILE)));
++        }
++
++        Ok(Self {
++            files,
++            query_values_index,
++            side_effects_index: index.side_effects.into_iter().map(in_file(NEWEST_FILE)).collect(),
++            base_value_count,
++        })
++    }
++
+     pub fn new_empty() -> Self {
+         Self {
+-            serialized_data: RwLock::new(None),
+-            file_index_to_stable_id: Default::default(),
+-            file_index_to_file: Default::default(),
++            files: Vec::new(),
+             query_values_index: Default::default(),
+             side_effects_index: Default::default(),
+-            alloc_decoding_state: AllocDecodingState::new(Vec::new()),
+-            syntax_contexts: FxHashMap::default(),
+-            expn_data: UnhashMap::default(),
+-            foreign_expn_data: UnhashMap::default(),
+-            hygiene_context: Default::default(),
++            base_value_count: 0,
+         }
+     }
+ 
+-    /// Release the serialized backing `Mmap`.
++    /// Release the serialized backing `Mmap`s.
+     pub fn close_serialized_data_mmap(&self) {
+         // Obtain a write lock, and replace the mmap with None to drop it.
+-        *self.serialized_data.write() = None;
++        for file in &self.files {
++            *file.serialized_data.write() = None;
++        }
++    }
++
++    /// Decides what the current session keeps of the files of the previous one, now that all of its
++    /// queries have run.
++    pub fn plan_reuse(&self, tcx: TyCtxt<'_>) -> ReusePlan {
++        // The base of the previous session, or all that it wrote if it had none.
++        let file = self.files.len().saturating_sub(1);
++
++        let mut in_file = Vec::new();
++        let mut elsewhere = Vec::new();
++        // The order does not matter, both lists are sorted below.
++        #[allow(rustc::potential_query_instability)]
++        for (&prev_index, &pos) in self.query_values_index.iter() {
++            if pos.file() != file {
++                elsewhere.push(prev_index);
++            } else if let Some(index) = tcx.dep_graph.index_if_not_executed(prev_index) {
++                in_file.push((prev_index, index, pos.pos()));
++            }
++        }
++        in_file.sort_unstable_by_key(|&(prev_index, ..)| prev_index);
++
++        // Going back to a single file costs as much as loading and writing all of the values, but
++        // is only needed once that many of them have changed.
++        let worthwhile = !self.files.is_empty()
++            && in_file.len() >= self.base_value_count / 2
++            && (file == NEWEST_FILE || self.files[NEWEST_FILE].len() <= self.files[file].len() / 2);
++        if !worthwhile {
++            let mut to_promote = elsewhere;
++            to_promote.extend(in_file.iter().map(|&(prev_index, ..)| prev_index));
++            to_promote.sort_unstable();
++            return ReusePlan { base: None, in_base: DenseBitSet::new_empty(0), to_promote };
++        }
++
++        elsewhere.sort_unstable();
++        let domain_size =
++            in_file.iter().map(|&(_, index, _)| index.as_usize() + 1).max().unwrap_or(0);
++        let mut in_base = DenseBitSet::new_empty(domain_size);
++        let query_values = in_file
++            .into_iter()
++            .map(|(_, index, pos)| {
++                in_base.insert(index);
++                (SerializedDepNodeIndex::from_curr_for_serialization(index), pos)
++            })
++            .collect();
++        let base = BaseIndex {
++            file_len: self.files[file].len() as u64,
++            value_count: self.base_value_count,
++            query_values,
++        };
++        ReusePlan { base: Some((file, base)), in_base, to_promote: elsewhere }
+     }
+ 
+     /// Serialize the current-session data that will be loaded by [`OnDiskCache`]
+     /// in a subsequent incremental compilation session.
+-    pub fn serialize(tcx: TyCtxt<'_>, encoder: FileEncoder<'static>) -> FileEncodeResult {
++    ///
++    /// The values that `plan` leaves in the base must not need to be written, and the others must be
++    /// in memory.
++    pub fn serialize(
++        tcx: TyCtxt<'_>,
++        encoder: FileEncoder<'static>,
++        plan: ReusePlan,
++    ) -> FileEncodeResult {
+         // Serializing the `DepGraph` should not modify it.
+         tcx.dep_graph.with_ignore(|| {
+             // Allocate `SourceFileIndex`es.
+@@ -235,6 +442,7 @@ impl OnDiskCache {
+                 file_to_file_index,
+                 hygiene_context: Default::default(),
+                 symbol_index_table: Default::default(),
++                in_base: plan.in_base,
+                 query_values_index: Default::default(),
+                 side_effects_index: Default::default(),
+             };
+@@ -297,16 +505,20 @@ impl OnDiskCache {
+                 },
+             );
+ 
++            // Encode where the values are.
++            let index_pos = encoder.position() as u64;
++            let query_values = mem::take(&mut encoder.query_values_index);
++            let side_effects = mem::take(&mut encoder.side_effects_index);
++            let base = plan.base.map(|(_, base)| base);
++            encoder
++                .encode_tagged(TAG_VALUE_INDEX, &ValueIndex { query_values, side_effects, base });
++
+             // Encode the file footer.
+             let footer_pos = encoder.position() as u64;
+-            let query_values_index = mem::take(&mut encoder.query_values_index);
+-            let side_effects_index = mem::take(&mut encoder.side_effects_index);
+             encoder.encode_tagged(
+                 TAG_FILE_FOOTER,
+                 &Footer {
+                     file_index_to_stable_id,
+-                    query_values_index,
+-                    side_effects_index,
+                     interpret_alloc_index,
+                     syntax_contexts,
+                     expn_data,
+@@ -314,8 +526,9 @@ impl OnDiskCache {
+                 },
+             );
+ 
+-            // Encode the position of the footer as the last 8 bytes of the
+-            // file so we know where to look for it.
++            // Encode the positions of the two as the last 16 bytes of the
++            // file so we know where to look for them.
++            IntEncodedWithFixedSize(index_pos).encode(&mut encoder.encoder);
+             IntEncodedWithFixedSize(footer_pos).encode(&mut encoder.encoder);
+ 
+             // DO NOT WRITE ANYTHING TO THE ENCODER AFTER THIS POINT! The address
+@@ -332,7 +545,7 @@ impl OnDiskCache {
+         dep_node_index: SerializedDepNodeIndex,
+     ) -> Option<QuerySideEffect> {
+         let side_effect: Option<QuerySideEffect> =
+-            self.load_indexed(tcx, dep_node_index, &self.side_effects_index);
++            self.load_indexed(tcx, dep_node_index, &self.side_effects_index, TAG_SIDE_EFFECT);
+         side_effect
+     }
+ 
+@@ -345,44 +558,50 @@ impl OnDiskCache {
+     where
+         T: for<'a> Decodable<CacheDecoder<'a, 'tcx>>,
+     {
+-        self.load_indexed(tcx, dep_node_index, &self.query_values_index)
++        self.load_indexed(tcx, dep_node_index, &self.query_values_index, TAG_QUERY_VALUE)
+     }
+ 
+     fn load_indexed<'tcx, T>(
+         &self,
+         tcx: TyCtxt<'tcx>,
+         dep_node_index: SerializedDepNodeIndex,
+-        index: &FxHashMap<SerializedDepNodeIndex, AbsoluteBytePos>,
++        index: &FxHashMap<SerializedDepNodeIndex, ValuePos>,
++        tag: u8,
+     ) -> Option<T>
+     where
+         T: for<'a> Decodable<CacheDecoder<'a, 'tcx>>,
+     {
+         let pos = index.get(&dep_node_index).cloned()?;
+-        let value = self.with_decoder(tcx, pos, |decoder| decode_tagged(decoder, dep_node_index));
++        let value = self.with_decoder(tcx, pos, |decoder| decode_tagged(decoder, tag));
+         Some(value)
+     }
+ 
+     fn with_decoder<'a, 'tcx, T, F: for<'s> FnOnce(&mut CacheDecoder<'s, 'tcx>) -> T>(
+         &self,
+         tcx: TyCtxt<'tcx>,
+-        pos: AbsoluteBytePos,
++        pos: ValuePos,
+         f: F,
+     ) -> T
+     where
+         T: Decodable<CacheDecoder<'a, 'tcx>>,
+     {
+-        let serialized_data = self.serialized_data.read();
++        let file = &self.files[pos.file()];
++        let serialized_data = file.serialized_data.read();
+         let mut decoder = CacheDecoder {
+             tcx,
+-            opaque: MemDecoder::new(serialized_data.as_deref().unwrap_or(&[]), pos.to_usize())
+-                .unwrap(),
+-            file_index_to_file: &self.file_index_to_file,
+-            file_index_to_stable_id: &self.file_index_to_stable_id,
+-            alloc_decoding_session: self.alloc_decoding_state.new_decoding_session(),
+-            syntax_contexts: &self.syntax_contexts,
+-            expn_data: &self.expn_data,
+-            foreign_expn_data: &self.foreign_expn_data,
+-            hygiene_context: &self.hygiene_context,
++            opaque: MemDecoder::new(
++                serialized_data.as_deref().unwrap_or(&[]),
++                pos.pos().to_usize(),
++            )
++            .unwrap(),
++            file: pos.file(),
++            file_index_to_file: &file.file_index_to_file,
++            file_index_to_stable_id: &file.file_index_to_stable_id,
++            alloc_decoding_session: file.alloc_decoding_state.new_decoding_session(),
++            syntax_contexts: &file.syntax_contexts,
++            expn_data: &file.expn_data,
++            foreign_expn_data: &file.foreign_expn_data,
++            hygiene_context: &file.hygiene_context,
+         };
+         f(&mut decoder)
+     }
+@@ -396,6 +615,8 @@ impl OnDiskCache {
+ pub struct CacheDecoder<'a, 'tcx> {
+     tcx: TyCtxt<'tcx>,
+     opaque: MemDecoder<'a>,
++    /// Which of [`OnDiskCache::files`] this reads.
++    file: usize,
+     file_index_to_file: &'a Lock<FxHashMap<SourceFileIndex, Arc<SourceFile>>>,
+     file_index_to_stable_id: &'a FxHashMap<SourceFileIndex, EncodedSourceFileId>,
+     alloc_decoding_session: AllocDecodingSession<'a>,
+@@ -489,7 +710,8 @@ impl<'a, 'tcx> TyDecoder<'tcx> for CacheDecoder<'a, 'tcx> {
+     {
+         let tcx = self.tcx;
+ 
+-        let cache_key = ty::CReaderCacheKey { cnum: None, pos: shorthand };
++        // The same position in the other file is another type.
++        let cache_key = ty::CReaderCacheKey { cnum: None, pos: shorthand * 2 + self.file };
+ 
+         if let Some(&ty) = tcx.caches.ty_rcache.borrow().get(&cache_key) {
+             return ty;
+@@ -745,6 +967,8 @@ pub struct CacheEncoder<'tcx> {
+     // Used for both `Symbol`s and `ByteSymbol`s.
+     symbol_index_table: FxHashMap<u32, usize>,
+ 
++    /// See [`ReusePlan::in_base`].
++    in_base: DenseBitSet<DepNodeIndex>,
+     query_values_index: Vec<(SerializedDepNodeIndex, AbsoluteBytePos)>,
+     side_effects_index: Vec<(SerializedDepNodeIndex, AbsoluteBytePos)>,
+ }
+@@ -778,17 +1002,20 @@ impl<'tcx> CacheEncoder<'tcx> {
+     }
+ 
+     pub fn encode_query_value<V: Encodable<Self>>(&mut self, index: DepNodeIndex, value: &V) {
++        if index.as_usize() < self.in_base.domain_size() && self.in_base.contains(index) {
++            return;
++        }
+         let index = SerializedDepNodeIndex::from_curr_for_serialization(index);
+ 
+         self.query_values_index.push((index, AbsoluteBytePos::new(self.position())));
+-        self.encode_tagged(index, value);
++        self.encode_tagged(TAG_QUERY_VALUE, value);
+     }
+ 
+     fn encode_side_effect(&mut self, index: DepNodeIndex, side_effect: &QuerySideEffect) {
+         let index = SerializedDepNodeIndex::from_curr_for_serialization(index);
+ 
+         self.side_effects_index.push((index, AbsoluteBytePos::new(self.position())));
+-        self.encode_tagged(index, side_effect);
++        self.encode_tagged(TAG_SIDE_EFFECT, side_effect);
+     }
+ 
+     // copy&paste impl from rustc_metadata

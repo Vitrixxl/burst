@@ -109,7 +109,7 @@ a.add_argument("--release", action="store_true"); a.add_argument("--hasard", typ
 a.add_argument("--garde", action="store_true"); a.add_argument("--sans", action="store_true", help="sans sauter de crate : le nombre d'avant")
 o = a.parse_args(); T = f"{R}/tc/{o.chaine}/bin"
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST"))}
-ENV.update(CARGO_BUILD_RUSTC_WRAPPER="", RUSTC=f"{T}/rustc", CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never", RUSTFLAGS="-Clinker-features=-lld", CARGO_BUILD_JOBS="4")
+ENV.update(CARGO_MAGASIN=os.environ.get("CARGO_MAGASIN", "0"), CARGO_BUILD_RUSTC_WRAPPER="", RUSTC=f"{T}/rustc", CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never", RUSTFLAGS="-Clinker-features=-lld", CARGO_BUILD_JOBS="4")
 PROFIL = ["--release"] if o.release else []
 SORTIE = "release" if o.release else "debug"
 

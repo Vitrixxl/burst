@@ -1,4 +1,4 @@
-# Où en est le travail (30 décembre 2026, 10 h 30)
+# Où en est le travail (30 décembre 2026, 13 h 40)
 
 **La cible (÷ 4) n'est pas atteinte : on est entre ÷ 1,6 et ÷ 3 selon le cas, et la RAM monte encore à froid.** Rien n'est installé chez l'utilisateur. La première chaîne complète et optimisée existe
 (`tout-v3`).
@@ -108,6 +108,36 @@ converti en `i128` donnait 0 quand la fonction de libgcc était liée à la plac
 - **Un appel de plus** recompilait presque toute la crate : au-delà de 256 unités, la fusion se faisait selon les tailles exactes. Elle se fait maintenant par nom et par ordre de grandeur.
 - **Bug trouvé à la relecture** : la table du graphe incrémental ne se vidait jamais, et la recherche aurait fini par ne plus s'arrêter. Corrigé, avec un essai unitaire.
 - Un `rmeta` incrémental diffère de celui à froid, avec l'officiel aussi. Les chemins des sources et de la cible finissent dans les fichiers : ne comparer que des builds faits au même endroit.
+
+## Trouvé le 30 décembre, en journée (`t13`, puis `uni`)
+- **Traits, défaut du rustc officiel** : pour un type fait de beaucoup d'autres (axum, tower), une preuve « vraie aux durées de vie près » était jetée et redéroulée à la main, 1 ms au lieu d'une lecture du cache. Sur la grosse
+  crate, la collecte passe de 16,6 à 8 s, et les 229 unités générées sont identiques.
+- **Mémoire du processeur** : retrouver un type déjà construit coûtait un quart du typage, en ratés de cache. Un petit cache passe devant la table. À froid, `t11` → `t13` : 272 → 218 G de cycles.
+- **Lectures d'une requête, défaut du rustc officiel** : chaque enregistreur portait un octet par nœud du graphe, 8 Mo ici. Remplacé par une petite table.
+- **Attributs** : tout élément portant un attribut avec arguments était refait dès qu'une ligne bougeait au-dessus, comme les `derive` d'une structure avec `#[serde(...)]`. Une ligne de plus : 41,4 → 37,6 G.
+- `t13` passe tous les essais courts et `valide.sh` (0 unité différente sur 229).
+
+### Le frontal spéculatif
+Avec plusieurs fils, le rustc officiel ne donne pas toujours les mêmes octets, ni les messages dans le même ordre. Ici le fil principal fait **tout, dans le même ordre qu'avec un seul fil**, et des fils d'appoint exécutent
+d'avance les requêtes dont il aura besoin. Dès que l'un d'eux va laisser une trace (message, définition, valeur prise à une autre requête), il abandonne, et le fil principal refait ce travail à son tour.
+`RUSTC_JOBS_FRONTEND=4` l'active. Tout est dans `rustc_data_structures/src/sync/speculation.rs`.
+
+| Grosse crate à froid, sur `archlinux` au calme | Temps | CPU | RAM |
+|---|---|---|---|
+| rustc officiel, **optimisé** par profil | 48,2 s | 69 s | 3 297 Mo |
+| le nôtre, pas encore optimisé, 1 fil | 49,6 s | 62 s | 2 958 Mo |
+| le nôtre, pas encore optimisé, 4 fils | **24,5 s** | 84 s | 3 447 Mo |
+
+Vérifié sur `u3` : `essais/fils/fils.py` compile 20 000 programmes de `tests/ui` avec 1 puis 4 fils et exige la même sortie exacte. 18 254 identiques, 7 différents, corrigés depuis sauf un : le numéro des
+`allocN` dans le texte de rares erreurs `E0080`. Et `valide.sh` avec 4 fils : la grosse crate après 6 modifications redonne le build à froid, octet pour octet.
+8 fils n'apportent rien de plus que 4.
+
+### Les chantiers réunis (branche `uni`)
+`uni` = `tout` + `relier` + `magasin` + frontal spéculatif. `semis` finit ses essais.
+- **`relier`** : après une modification sur `hub`, 1,73 → 1,41 s et 2,4 → 1,1 s de CPU contre `t6`. A trouvé et corrigé un **programme faux** qui était dans `t6` : une macro réexportée dont seule une dépendance changeait.
+- **`magasin`** : dossier neuf, contre le rustc officiel optimisé avec sccache plein : `hub` 20,1 → 11,1 s, `natif` 58,2 → 18,1 s.
+- **Une relecture indépendante** a trouvé quatre cas où le magasin pouvait donner un programme faux sans rien dire, et une perte dans le graphe incrémental avec plusieurs fils. Le second est corrigé, les premiers sont en cours.
+- **Attention aux références** : `tc/base` est le rustc de l'utilisateur, compilé sans optimisation, sauf sur `archlinux`, où c'est le rustc officiel optimisé.
 
 ## Où part le temps, avec la chaîne optimisée (30 décembre, matin)
 - **Un cycle « je modifie, `cargo build` » sur `hub`** (`cycle.py`, 2,05 s) : 0,59 s avant le premier rustc, 0,51 s pour la crate modifiée, 0,4 à 0,8 s pour quatre exécutables refaits alors que leur

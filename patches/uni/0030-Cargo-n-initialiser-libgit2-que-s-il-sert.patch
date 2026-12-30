@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:50:13 +0100
+Subject: [PATCH] Cargo : n'initialiser libgit2 que s'il sert
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Il charge tous les certificats du système.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/src/bin/cargo/cli.rs          |  2 +-
+ src/tools/cargo/src/ops/cargo_fix/mod.rs      |  1 +
+ src/tools/cargo/src/sources/git/mod.rs        |  2 ++
+ src/tools/cargo/src/sources/git/oxide.rs      |  1 +
+ src/tools/cargo/src/sources/git/setup.rs      | 22 +++++++++++++++++++
+ src/tools/cargo/src/sources/git/utils.rs      |  7 ++++++
+ .../cargo/src/sources/registry/git_remote.rs  |  1 +
+ src/tools/cargo/src/util/vcs.rs               |  2 ++
+ 8 files changed, 37 insertions(+), 1 deletion(-)
+ create mode 100644 src/tools/cargo/src/sources/git/setup.rs
+
+diff --git a/src/tools/cargo/src/bin/cargo/cli.rs b/src/tools/cargo/src/bin/cargo/cli.rs
+index 3205bed..64fe052 100644
+--- a/src/tools/cargo/src/bin/cargo/cli.rs
++++ b/src/tools/cargo/src/bin/cargo/cli.rs
+@@ -94,7 +94,7 @@ pub fn main(gctx: &mut GlobalContext) -> CliResult {
+             global_args,
+             Some(&exec),
+         )?;
+-        super::init_git();
++        cargo::sources::git::on_first_use(super::init_git);
+ 
+         exec.exec(gctx, subcommand_args)?;
+     }
+diff --git a/src/tools/cargo/src/ops/cargo_fix/mod.rs b/src/tools/cargo/src/ops/cargo_fix/mod.rs
+index 90aeb7a..922b575 100644
+--- a/src/tools/cargo/src/ops/cargo_fix/mod.rs
++++ b/src/tools/cargo/src/ops/cargo_fix/mod.rs
+@@ -238,6 +238,7 @@ fn check_version_control(gctx: &GlobalContext, opts: &FixOptions) -> CargoResult
+ 
+     let mut dirty_files = Vec::new();
+     let mut staged_files = Vec::new();
++    crate::sources::git::before_use();
+     if let Ok(repo) = git2::Repository::discover(gctx.cwd()) {
+         let mut repo_opts = git2::StatusOptions::new();
+         repo_opts.include_ignored(false);
+diff --git a/src/tools/cargo/src/sources/git/mod.rs b/src/tools/cargo/src/sources/git/mod.rs
+index 8c4d960..f522265 100644
+--- a/src/tools/cargo/src/sources/git/mod.rs
++++ b/src/tools/cargo/src/sources/git/mod.rs
+@@ -7,10 +7,12 @@
+ //!
+ //! [CVE-2022-46176]: https://blog.rust-lang.org/2023/01/10/cve-2022-46176.html
+ 
++pub use self::setup::{before_use, on_first_use};
+ pub use self::source::GitSource;
+ pub use self::utils::{GitCheckout, GitDatabase, GitRemote, fetch, resolve_ref};
+ mod known_hosts;
+ mod oxide;
++mod setup;
+ mod source;
+ mod utils;
+ 
+diff --git a/src/tools/cargo/src/sources/git/oxide.rs b/src/tools/cargo/src/sources/git/oxide.rs
+index 2bc4abf..6337052 100644
+--- a/src/tools/cargo/src/sources/git/oxide.rs
++++ b/src/tools/cargo/src/sources/git/oxide.rs
+@@ -365,6 +365,7 @@ pub fn cargo_config_to_gitoxide_overrides(gctx: &GlobalContext) -> CargoResult<V
+ /// seems corrupted, and we want to start over.
+ pub fn reinitialize(git_dir: &Path) -> CargoResult<()> {
+     fn init(path: &Path, bare: bool) -> CargoResult<()> {
++        super::before_use();
+         let mut opts = git2::RepositoryInitOptions::new();
+         // Skip anything related to templates, they just call all sorts of issues as
+         // we really don't want to use them yet they insist on being used. See #6240
+diff --git a/src/tools/cargo/src/sources/git/setup.rs b/src/tools/cargo/src/sources/git/setup.rs
+new file mode 100644
+index 0000000..fde7f3c
+--- /dev/null
++++ b/src/tools/cargo/src/sources/git/setup.rs
+@@ -0,0 +1,22 @@
++//! Setting up libgit2 only when it is about to be used.
++//!
++//! Its initialization loads all the certificates that the system trusts, which takes a few milliseconds. Most commands have
++//! nothing to do with git.
++
++use std::sync::{Once, OnceLock};
++
++static SETUP: OnceLock<fn()> = OnceLock::new();
++static DONE: Once = Once::new();
++
++/// Sets what has to be done before libgit2 is used for the first time. This is for the `cargo` binary: as a library, Cargo
++/// leaves the global options of libgit2 alone.
++pub fn on_first_use(setup: fn()) {
++    let _ = SETUP.set(setup);
++}
++
++/// To be called before opening or creating a repository with libgit2.
++pub fn before_use() {
++    if let Some(setup) = SETUP.get() {
++        DONE.call_once(setup);
++    }
++}
+diff --git a/src/tools/cargo/src/sources/git/utils.rs b/src/tools/cargo/src/sources/git/utils.rs
+index 1594ac4..92d3f26 100644
+--- a/src/tools/cargo/src/sources/git/utils.rs
++++ b/src/tools/cargo/src/sources/git/utils.rs
+@@ -2,6 +2,7 @@
+ //! authentication/cloning.
+ 
+ use crate::context::ProgressWhen;
++use crate::sources::git::before_use;
+ use crate::sources::git::fetch::RemoteKind;
+ use crate::sources::git::oxide;
+ use crate::sources::git::oxide::cargo_config_to_gitoxide_overrides;
+@@ -153,6 +154,7 @@ impl GitRemote {
+ 
+     /// Creates a [`GitDatabase`] of this remote at `db_path`.
+     pub fn db_at(&self, db_path: &Path) -> CargoResult<GitDatabase> {
++        before_use();
+         let repo = git2::Repository::open(db_path)?;
+         Ok(GitDatabase {
+             remote: self.clone(),
+@@ -176,6 +178,7 @@ impl GitDatabase {
+         // A non-fresh checkout can happen if the checkout operation was
+         // interrupted. In that case, the checkout gets deleted and a new
+         // clone is created.
++        before_use();
+         let checkout = match git2::Repository::open(dest)
+             .ok()
+             .map(|repo| GitCheckout::new(self, rev, repo))
+@@ -326,6 +329,7 @@ impl<'a> GitCheckout<'a> {
+             let mut checkout = git2::build::CheckoutBuilder::new();
+             checkout.dry_run(); // we'll do this below during a `reset`
+ 
++            before_use();
+             let r = git2::build::RepoBuilder::new()
+                 // use hard links and/or copy the database, we're doing a
+                 // filesystem clone so this'll speed things up quite a bit.
+@@ -1484,6 +1488,7 @@ fn fetch_with_gitoxide(
+         },
+     );
+     if repo_reinitialized.load(Ordering::Relaxed) {
++        before_use();
+         *git2_repo = git2::Repository::open(git2_repo.path())?;
+     }
+     res
+@@ -1636,6 +1641,7 @@ fn maybe_gc_repo(repo: &mut git2::Repository, gctx: &GlobalContext) -> CargoResu
+                 String::from_utf8_lossy(&out.stderr)
+             );
+             if out.status.success() {
++                before_use();
+                 let new = git2::Repository::open(repo.path())?;
+                 *repo = new;
+                 return Ok(());
+@@ -1710,6 +1716,7 @@ fn reinitialize(repo: &mut git2::Repository) -> CargoResult<()> {
+ 
+ /// Initializes a Git repository at `path`.
+ fn init(path: &Path, bare: bool) -> CargoResult<git2::Repository> {
++    before_use();
+     let mut opts = git2::RepositoryInitOptions::new();
+     // Skip anything related to templates, they just call all sorts of issues as
+     // we really don't want to use them yet they insist on being used. See #6240
+diff --git a/src/tools/cargo/src/sources/registry/git_remote.rs b/src/tools/cargo/src/sources/registry/git_remote.rs
+index b030ee5..d38e295 100644
+--- a/src/tools/cargo/src/sources/registry/git_remote.rs
++++ b/src/tools/cargo/src/sources/registry/git_remote.rs
+@@ -113,6 +113,7 @@ impl<'gctx> GitRegistry<'gctx> {
+                 .gctx
+                 .assert_package_cache_locked(CacheLockMode::DownloadExclusive, &self.index_path);
+ 
++            crate::sources::git::before_use();
+             self.repo.replace(Some(match git2::Repository::open(&path) {
+                 Ok(repo) => repo,
+                 Err(_) => {
+diff --git a/src/tools/cargo/src/util/vcs.rs b/src/tools/cargo/src/util/vcs.rs
+index 2d747e1..c105892 100644
+--- a/src/tools/cargo/src/util/vcs.rs
++++ b/src/tools/cargo/src/util/vcs.rs
+@@ -32,10 +32,12 @@ pub struct FossilRepo;
+ 
+ impl GitRepo {
+     pub fn init(path: &Path, _: &Path) -> CargoResult<GitRepo> {
++        crate::sources::git::before_use();
+         git2::Repository::init(path)?;
+         Ok(GitRepo)
+     }
+     pub fn discover(path: &Path, _: &Path) -> Result<git2::Repository, git2::Error> {
++        crate::sources::git::before_use();
+         git2::Repository::discover(path)
+     }
+ }

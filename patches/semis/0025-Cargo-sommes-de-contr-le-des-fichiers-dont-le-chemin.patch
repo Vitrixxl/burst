@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:56:34 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20sommes=20de=20contr=C3=B4le=20des?=
+ =?UTF-8?q?=20fichiers=20dont=20le=20chemin=20contient=20un=20espace?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/src/compiler/fingerprint/dep_info.rs | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/tools/cargo/src/compiler/fingerprint/dep_info.rs b/src/tools/cargo/src/compiler/fingerprint/dep_info.rs
+index 3051f8f..300a65c 100644
+--- a/src/tools/cargo/src/compiler/fingerprint/dep_info.rs
++++ b/src/tools/cargo/src/compiler/fingerprint/dep_info.rs
+@@ -428,7 +428,8 @@ pub fn parse_rustc_dep_info(rustc_dep_info: &Path) -> CargoResult<RustcDepInfo>
+             else {
+                 continue;
+             };
+-            let Some(path) = parts.next().map(PathBuf::from) else {
++            // Escaped as in the list of dependencies.
++            let Some(path) = parts.next().map(|path| path.replace("\\ ", " ").into()) else {
+                 continue;
+             };
+ 

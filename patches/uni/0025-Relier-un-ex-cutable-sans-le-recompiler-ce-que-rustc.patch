@@ -1,0 +1,356 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:50:13 +0100
+Subject: [PATCH] =?UTF-8?q?Relier=20un=20ex=C3=A9cutable=20sans=20le=20rec?=
+ =?UTF-8?q?ompiler=20:=20ce=20que=20rustc=20garde,=20et=20comment=20il=20s?=
+ =?UTF-8?q?'en=20ressert?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+RUSTC_KEEP_FOR_LINK=<dossier> garde les objets (liens durs) et ce que l'éditeur de liens doit savoir ; RUSTC_LINK_AGAIN=<dossier> relie à partir de là. Au moindre doute, rien n'est gardé, ou rustc refuse et Cargo recompile.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_codegen_ssa/src/lib.rs    |   1 +
+ compiler/rustc_codegen_ssa/src/relink.rs | 260 +++++++++++++++++++++++
+ compiler/rustc_driver_impl/src/lib.rs    |   4 +
+ compiler/rustc_interface/src/queries.rs  |  10 +-
+ compiler/rustc_interface/src/util.rs     |   2 +
+ 5 files changed, 276 insertions(+), 1 deletion(-)
+ create mode 100644 compiler/rustc_codegen_ssa/src/relink.rs
+
+diff --git a/compiler/rustc_codegen_ssa/src/lib.rs b/compiler/rustc_codegen_ssa/src/lib.rs
+index 4237898..48369e0 100644
+--- a/compiler/rustc_codegen_ssa/src/lib.rs
++++ b/compiler/rustc_codegen_ssa/src/lib.rs
+@@ -51,6 +51,7 @@ pub mod diagnostics;
+ pub mod meth;
+ pub mod mir;
+ pub mod mono_item;
++pub mod relink;
+ pub mod size_of_val;
+ pub mod target_features;
+ pub mod traits;
+diff --git a/compiler/rustc_codegen_ssa/src/relink.rs b/compiler/rustc_codegen_ssa/src/relink.rs
+new file mode 100644
+index 0000000..db9e3ee
+--- /dev/null
++++ b/compiler/rustc_codegen_ssa/src/relink.rs
+@@ -0,0 +1,260 @@
++//! Linking a program again without compiling it again.
++//!
++//! When a library changes in a way that the programs that depend on it can't observe (see `rustc_metadata::rmeta::interface`),
++//! compiling them again would give the same object files, and run the linker with the same arguments: only the contents of the
++//! libraries that these arguments name are different. The build system is the one to know when that is the case. So:
++//!
++//! - with `RUSTC_KEEP_FOR_LINK=<directory>`, an ordinary compilation leaves there what it takes to link again: the object files
++//!   of the crate, as hard links, and a file named [`STATE_FILE`] with the rest, much like `-Zno-link` does;
++//! - with `RUSTC_LINK_AGAIN=<directory>` and the same command line otherwise, that's all there is to do. The sources aren't
++//!   read, so none of the diagnostics about them come out: it is up to the build system to repeat them. If something isn't the
++//!   way it was left, rustc exits with [`REFUSED`] before doing anything, and has to be run without that variable.
++//!
++//! These aren't options because they have no influence on the output. When there is any doubt about whether linking again would
++//! give the same thing as compiling, nothing is kept: see [`is_supported`].
++
++use std::ffi::OsString;
++use std::path::{Path, PathBuf};
++use std::time::UNIX_EPOCH;
++use std::{env, fs, io};
++
++use rustc_errors::timings::TimingSection;
++use rustc_metadata::EncodedMetadata;
++use rustc_middle::middle::dependency_format::Linkage;
++use rustc_serialize::opaque::{FileEncoder, MemDecoder};
++use rustc_serialize::{Decodable, Decoder, Encodable, Encoder};
++use rustc_session::Session;
++use rustc_session::config::{Lto, OutFileName, OutputFilenames, OutputType};
++use rustc_structures::CrateType;
++use rustc_target::spec::{BinaryFormat, SplitDebuginfo};
++use tracing::info;
++
++use crate::traits::CodegenBackend;
++use crate::{CompiledModule, CompiledModules, CrateInfo};
++
++const KEEP: &str = "RUSTC_KEEP_FOR_LINK";
++const LINK_AGAIN: &str = "RUSTC_LINK_AGAIN";
++
++/// The exit code when it isn't possible to link again: `EX_TEMPFAIL`.
++const REFUSED: i32 = 75;
++
++/// Written last, and only complete if it ends the way `FileEncoder::finish` makes it end.
++const STATE_FILE: &str = "state";
++/// To be changed along with the format.
++const STATE_HEADER: &[u8; 16] = b"rustc link v1\0\0\0";
++
++fn directory(variable: &str) -> Option<PathBuf> {
++    env::var_os(variable).filter(|path| !path.is_empty()).map(PathBuf::from)
++}
++
++/// Everything that has to be the same for the two command lines to mean the same thing: the arguments, what the relative paths
++/// among them are relative to, and where the standard library is.
++fn invocation(sess: &Session) -> Option<Vec<u8>> {
++    let mut bytes = Vec::new();
++    let mut push = |part: OsString| {
++        bytes.extend_from_slice(part.as_encoded_bytes());
++        bytes.push(0);
++    };
++    push(env::current_dir().ok()?.into());
++    push(sess.opts.sysroot.path().as_os_str().to_owned());
++    for arg in env::args_os() {
++        let encoded = arg.as_encoded_bytes();
++        // The contents of a file of arguments would have to be taken into account.
++        if encoded.starts_with(b"@") {
++            return None;
++        }
++        // The width of the terminal only matters to the diagnostics.
++        if !encoded.starts_with(b"--diagnostic-width") {
++            push(arg);
++        }
++    }
++    Some(bytes)
++}
++
++/// Whether linking again does the same thing as compiling again, given the same object files.
++fn is_supported(sess: &Session, crate_info: &CrateInfo, metadata: &EncodedMetadata) -> bool {
++    let opts = &sess.opts;
++    let unstable = &opts.unstable_opts;
++    let outputs = &opts.output_types;
++    // The others contain the metadata of the crate, or are for others to link to.
++    let crate_types = &crate_info.crate_types;
++    !crate_types.is_empty()
++        && crate_types.iter().all(|ty| matches!(ty, CrateType::Executable | CrateType::Cdylib))
++        && metadata.full().is_empty()
++        && outputs.keys().all(|ty| matches!(ty, OutputType::Exe | OutputType::DepInfo))
++        && outputs.contains_key(&OutputType::Exe)
++        && !outputs.values().any(|path| matches!(path, Some(OutFileName::Stdout)))
++        && !matches!(sess.io.output_file, Some(OutFileName::Stdout))
++        // The object files would contain a part of the other crates.
++        && matches!(sess.lto(), Lto::No | Lto::ThinLocal)
++        && !opts.cg.linker_plugin_lto.enabled()
++        // Or the program would contain the paths of the object files.
++        && sess.split_debuginfo() == SplitDebuginfo::Off
++        && sess.target.binary_format == BinaryFormat::Elf
++        && !opts.cg.save_temps
++        && !unstable.no_link
++        && !unstable.link_only
++        && !unstable.no_codegen
++        && unstable.offload.is_empty()
++        // They come with positions in the sources, for an error message.
++        && crate_info.eii_linkage.is_empty()
++}
++
++/// The object files of a crate, or `None` if there is something else.
++fn objects(modules: &CompiledModules) -> Option<Vec<&Path>> {
++    let mut objects = Vec::new();
++    for module in modules.modules.iter().chain(&modules.allocator_module) {
++        let CompiledModule {
++            name: _,
++            kind: _,
++            object: Some(object),
++            global_asm_object,
++            dwarf_object: None,
++            bytecode: None,
++            assembly: None,
++            llvm_ir: None,
++        } = module
++        else {
++            return None;
++        };
++        objects.push(&**object);
++        objects.extend(global_asm_object.as_deref());
++    }
++    Some(objects)
++}
++
++/// The libraries that come with the compiler, which can be replaced without the build system noticing: the version is the same.
++fn sysroot_stamps(sess: &Session, crate_info: &CrateInfo) -> io::Result<Vec<(PathBuf, u64, u64)>> {
++    let sysroot = sess.opts.sysroot.path();
++    let sources = crate_info.used_crates.iter().map(|cnum| &crate_info.used_crate_source[cnum]);
++    sources
++        .flat_map(|source| source.rlib.iter().chain(&source.dylib))
++        .filter(|path| path.starts_with(sysroot))
++        .map(|path| {
++            let metadata = fs::metadata(path)?;
++            let modified = metadata.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
++            Ok((path.clone(), metadata.len(), modified.as_nanos() as u64))
++        })
++        .collect()
++}
++
++/// Keeps what it takes to link this crate again, if the build system wants it. To be called right before linking, which deletes
++/// the object files.
++pub fn keep(
++    sess: &Session,
++    modules: &CompiledModules,
++    crate_info: &CrateInfo,
++    metadata: &EncodedMetadata,
++    outputs: &OutputFilenames,
++) {
++    let Some(dir) = directory(KEEP) else { return };
++    let _timer = sess.timer("keep_for_link");
++    // There shouldn't be anything there. In any case, it doesn't go with this crate.
++    let _ = fs::remove_dir_all(&dir);
++    if !is_supported(sess, crate_info, metadata) {
++        return;
++    }
++    let (Some(invocation), Some(objects)) = (invocation(sess), objects(modules)) else { return };
++    let result: io::Result<()> = try {
++        fs::create_dir_all(&dir)?;
++        for object in objects {
++            // Not a copy: if that's what it takes, compiling again is not that much slower.
++            fs::hard_link(object, dir.join(object.file_name().unwrap()))?;
++        }
++        let mut encoder = FileEncoder::new(dir.join(STATE_FILE))?;
++        encoder.emit_raw_bytes(STATE_HEADER);
++        encoder.emit_str(sess.cfg_version);
++        invocation.encode(&mut encoder);
++        sysroot_stamps(sess, crate_info)?.encode(&mut encoder);
++        modules.encode(&mut encoder);
++        crate_info.encode(&mut encoder);
++        metadata.encode(&mut encoder);
++        outputs.encode(&mut encoder);
++        encoder.finish().map_err(|(_, error)| error)?;
++    };
++    // The next time, the crate will be compiled. Not worth an error.
++    if let Err(error) = result {
++        info!("nothing kept in {dir:?}: {error}");
++        let _ = fs::remove_dir_all(&dir);
++    }
++}
++
++/// Whether the build system wants the crate to be linked again, and nothing else.
++pub fn is_wanted() -> bool {
++    directory(LINK_AGAIN).is_some()
++}
++
++/// Links the crate again if that's what the build system wants. Returns whether it is.
++pub fn link_again(sess: &Session, codegen_backend: &dyn CodegenBackend) -> bool {
++    let Some(dir) = directory(LINK_AGAIN) else { return false };
++    let (modules, crate_info, metadata, outputs) = match restore(sess, &dir) {
++        Ok(kept) => kept,
++        Err(reason) => {
++            info!("not linking again from {dir:?}: {reason}");
++            std::process::exit(REFUSED);
++        }
++    };
++    let _timer = sess.timer("link");
++    let _timing = sess.timings.section_guard(sess.dcx(), TimingSection::Linking);
++    codegen_backend.link(sess, modules, crate_info, metadata, &outputs);
++    true
++}
++
++type Kept = (CompiledModules, CrateInfo, EncodedMetadata, OutputFilenames);
++
++/// Puts the object files back where the compilation had left them.
++fn restore(sess: &Session, dir: &Path) -> Result<Kept, String> {
++    let data = fs::read(dir.join(STATE_FILE)).map_err(|error| error.to_string())?;
++    let data = data.strip_prefix(STATE_HEADER).ok_or("another format")?;
++    let mut decoder = MemDecoder::new(data, 0).map_err(|()| "it is incomplete")?;
++    if decoder.read_str() != sess.cfg_version {
++        return Err("another version of rustc".to_string());
++    }
++    if Some(Vec::<u8>::decode(&mut decoder)) != invocation(sess) {
++        return Err("the command line has changed".to_string());
++    }
++    let stamps = Vec::<(PathBuf, u64, u64)>::decode(&mut decoder);
++    let modules = CompiledModules::decode(&mut decoder);
++    let crate_info = CrateInfo::decode(&mut decoder);
++    let metadata = EncodedMetadata::decode(&mut decoder);
++    let outputs = OutputFilenames::decode(&mut decoder);
++
++    if sysroot_stamps(sess, &crate_info).ok() != Some(stamps) {
++        return Err("the standard library has changed".to_string());
++    }
++    for formats in crate_info.dependency_formats.values() {
++        for cnum in &crate_info.used_crates {
++            let source = &crate_info.used_crate_source[cnum];
++            let path = match formats.get(*cnum) {
++                Some(Linkage::Static) => &source.rlib,
++                Some(Linkage::Dynamic) => &source.dylib,
++                Some(Linkage::NotLinked | Linkage::IncludedFromDylib) => continue,
++                None => return Err(format!("unknown format for {source:?}")),
++            };
++            if !path.as_ref().is_some_and(|path| path.exists()) {
++                return Err(format!("there is no {path:?}"));
++            }
++        }
++    }
++
++    let objects = objects(&modules).ok_or("unexpected files")?;
++    for object in &objects {
++        let kept = dir.join(object.file_name().unwrap());
++        let result = fs::hard_link(&kept, object).or_else(|error| {
++            // The previous attempt was interrupted.
++            if error.kind() == io::ErrorKind::AlreadyExists {
++                fs::remove_file(object)?;
++                fs::hard_link(&kept, object)
++            } else {
++                Err(error)
++            }
++        });
++        if let Err(error) = result {
++            for object in &objects {
++                let _ = fs::remove_file(object);
++            }
++            return Err(format!("{kept:?}: {error}"));
++        }
++    }
++    Ok((modules, crate_info, metadata, outputs))
++}
+diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
+index c6a2664..b67a4ca 100644
+--- a/compiler/rustc_driver_impl/src/lib.rs
++++ b/compiler/rustc_driver_impl/src/lib.rs
+@@ -265,6 +265,10 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+             return;
+         }
+ 
++        if rustc_codegen_ssa::relink::link_again(sess, codegen_backend) {
++            return;
++        }
++
+         // Parse the crate root source code (doesn't parse submodules yet)
+         // Everything else is parsed during macro expansion.
+         let mut krate = passes::parse(sess);
+diff --git a/compiler/rustc_interface/src/queries.rs b/compiler/rustc_interface/src/queries.rs
+index 016fb95..faf566e 100644
+--- a/compiler/rustc_interface/src/queries.rs
++++ b/compiler/rustc_interface/src/queries.rs
+@@ -2,7 +2,7 @@ use std::any::Any;
+ use std::sync::Arc;
+ 
+ use rustc_codegen_ssa::traits::CodegenBackend;
+-use rustc_codegen_ssa::{CompiledModules, CrateInfo};
++use rustc_codegen_ssa::{CompiledModules, CrateInfo, relink};
+ use rustc_data_structures::AtomicRef;
+ use rustc_data_structures::svh::Svh;
+ use rustc_errors::timings::TimingSection;
+@@ -173,6 +173,14 @@ impl Linker {
+             return;
+         }
+ 
++        relink::keep(
++            sess,
++            &compiled_modules,
++            &self.crate_info,
++            &self.metadata,
++            &self.output_filenames,
++        );
++
+         let _timer = sess.prof.verbose_generic_activity("link_crate");
+         let _timing = sess.timings.section_guard(sess.dcx(), TimingSection::Linking);
+ 
+diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
+index c2b1db3..6367f26 100644
+--- a/compiler/rustc_interface/src/util.rs
++++ b/compiler/rustc_interface/src/util.rs
+@@ -405,6 +405,8 @@ pub(crate) fn get_hybrid_backend(sess: &EarlySession) -> Option<Box<dyn CodegenB
+     if sess.opts.unstable_opts.codegen_backend.is_none()
+         && sess.target.default_codegen_backend.is_none()
+         && crate::hybrid::HybridBackend::is_eligible(sess)
++        // There is no code to generate then, and both of them link in the same way.
++        && !rustc_codegen_ssa::relink::is_wanted()
+         && env::var_os("RUSTC_DEV_BACKEND").is_none_or(|b| b != "llvm")
+     {
+         let dir = filesearch::make_target_lib_path(sess.opts.sysroot.path(), host_tuple())

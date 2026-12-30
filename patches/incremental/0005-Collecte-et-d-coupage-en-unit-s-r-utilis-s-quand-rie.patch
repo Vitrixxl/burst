@@ -255,7 +255,7 @@ index a54ca4f..fb17a6f 100644
      /// Collect items that are used, i.e., actually needed for codegen.
      ///
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index ddaf12f..419480a 100644
+index f37c9d5..65775f6 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
 @@ -76,7 +76,7 @@ use rustc_middle::middle::resolve::TypeRelativeDelegationRes;
@@ -291,7 +291,7 @@ index ddaf12f..419480a 100644
      }
  
      query is_codegened_item(def_id: DefId) -> bool {
-@@ -2796,14 +2800,16 @@ rustc_queries! {
+@@ -2813,14 +2817,16 @@ rustc_queries! {
          desc { "monomorphization-time checking" }
      }
  

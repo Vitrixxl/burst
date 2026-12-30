@@ -1,0 +1,220 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:33:06 +0100
+Subject: [PATCH] =?UTF-8?q?R=C3=A9solutions=20des=20noms=20:=20par=20pages?=
+ =?UTF-8?q?=20d'indices=20au=20lieu=20d'une=20table=20de=20hachage?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Le passage au HIR y cherche une valeur par nom, dans l'ordre des indices ou presque : chacune était un raté de cache, 5 %
+d'une recompilation incrémentale d'une grosse crate.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_data_structures/src/lib.rs     |  1 +
+ .../rustc_data_structures/src/paged_map.rs    | 73 +++++++++++++++++++
+ .../src/paged_map/tests.rs                    | 23 ++++++
+ compiler/rustc_middle/src/middle/resolve.rs   |  9 ++-
+ compiler/rustc_resolve/src/lib.rs             |  4 +-
+ 5 files changed, 105 insertions(+), 5 deletions(-)
+ create mode 100644 compiler/rustc_data_structures/src/paged_map.rs
+ create mode 100644 compiler/rustc_data_structures/src/paged_map/tests.rs
+
+diff --git a/compiler/rustc_data_structures/src/lib.rs b/compiler/rustc_data_structures/src/lib.rs
+index 041763f..35fec6a 100644
+--- a/compiler/rustc_data_structures/src/lib.rs
++++ b/compiler/rustc_data_structures/src/lib.rs
+@@ -68,6 +68,7 @@ pub mod memmap;
+ pub mod obligation_forest;
+ pub mod owned_slice;
+ pub mod packed;
++pub mod paged_map;
+ pub mod profiling;
+ pub mod range_set;
+ pub mod sharded;
+diff --git a/compiler/rustc_data_structures/src/paged_map.rs b/compiler/rustc_data_structures/src/paged_map.rs
+new file mode 100644
+index 0000000..3a6b39c
+--- /dev/null
++++ b/compiler/rustc_data_structures/src/paged_map.rs
+@@ -0,0 +1,73 @@
++use std::iter;
++use std::marker::PhantomData;
++use std::ops::Index;
++
++use rustc_index::Idx;
++
++use crate::fx::FxHashMap;
++
++const PAGE_LEN: usize = 64;
++
++/// Keys from this one on are not worth a page: there is a handful of them at most, such as the ID that stands for no ID.
++const PAGED_KEYS: usize = 1 << 31;
++
++/// A map for keys that are indices, when a good part of the consecutive ones are present.
++///
++/// The values are where their index says, in pages that only exist if they are used. Looking up neighbors, one after the
++/// other, stays in the same few cache lines, where a hash table goes to a random place in memory each time.
++#[derive(Debug)]
++pub struct PagedMap<I, V> {
++    pages: Vec<Option<Box<[Option<V>]>>>,
++    others: FxHashMap<usize, V>,
++    keys: PhantomData<fn(&I)>,
++}
++
++impl<I, V> Default for PagedMap<I, V> {
++    fn default() -> Self {
++        PagedMap { pages: Vec::new(), others: FxHashMap::default(), keys: PhantomData }
++    }
++}
++
++impl<I: Idx, V> PagedMap<I, V> {
++    #[inline]
++    pub fn get(&self, key: &I) -> Option<&V> {
++        let key = key.index();
++        match self.pages.get(key / PAGE_LEN) {
++            Some(page) => page.as_ref()?[key % PAGE_LEN].as_ref(),
++            None if key >= PAGED_KEYS => self.others.get(&key),
++            None => None,
++        }
++    }
++
++    #[inline]
++    pub fn contains_key(&self, key: &I) -> bool {
++        self.get(key).is_some()
++    }
++
++    /// Returns the value that the key had.
++    pub fn insert(&mut self, key: I, value: V) -> Option<V> {
++        let key = key.index();
++        if key >= PAGED_KEYS {
++            return self.others.insert(key, value);
++        }
++        let page = key / PAGE_LEN;
++        if page >= self.pages.len() {
++            self.pages.resize_with(page + 1, || None);
++        }
++        let page = self.pages[page]
++            .get_or_insert_with(|| iter::repeat_with(|| None).take(PAGE_LEN).collect());
++        page[key % PAGE_LEN].replace(value)
++    }
++}
++
++impl<I: Idx, V> Index<&I> for PagedMap<I, V> {
++    type Output = V;
++
++    #[inline]
++    fn index(&self, key: &I) -> &V {
++        self.get(key).expect("no entry found for key")
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/compiler/rustc_data_structures/src/paged_map/tests.rs b/compiler/rustc_data_structures/src/paged_map/tests.rs
+new file mode 100644
+index 0000000..8da36ad
+--- /dev/null
++++ b/compiler/rustc_data_structures/src/paged_map/tests.rs
+@@ -0,0 +1,23 @@
++use super::*;
++
++#[test]
++fn like_a_hash_map() {
++    let mut map = PagedMap::<u32, u32>::default();
++    let mut expected = FxHashMap::default();
++    // Clusters of keys with holes between them, out of order, some of them twice, and the largest ones.
++    let mut key = 7u32;
++    for i in 0..5000 {
++        key = key.wrapping_mul(1_103_515_245).wrapping_add(12_345);
++        let near = match i % 10 {
++            0 => u32::MAX - key % 3,
++            _ => (key >> 16) % 3 * 10_000 + (key >> 8) % 300,
++        };
++        assert_eq!(map.get(&near), expected.get(&near));
++        assert_eq!(map.insert(near, i), expected.insert(near, i));
++        assert_eq!(map[&near], i);
++    }
++    for key in (0..40_000).chain(u32::MAX - 10..=u32::MAX) {
++        assert_eq!(map.get(&key), expected.get(&key));
++        assert_eq!(map.contains_key(&key), expected.contains_key(&key));
++    }
++}
+diff --git a/compiler/rustc_middle/src/middle/resolve.rs b/compiler/rustc_middle/src/middle/resolve.rs
+index c34758e..8da1456 100644
+--- a/compiler/rustc_middle/src/middle/resolve.rs
++++ b/compiler/rustc_middle/src/middle/resolve.rs
+@@ -5,6 +5,7 @@ use rustc_ast::node_id::NodeMap;
+ use rustc_ast::{self as ast, NodeId};
+ use rustc_attr_ir::StrippedCfgItem;
+ use rustc_data_structures::fx::{FxIndexMap, FxIndexSet};
++use rustc_data_structures::paged_map::PagedMap;
+ use rustc_data_structures::steal::Steal;
+ use rustc_data_structures::unord::{UnordMap, UnordSet};
+ use rustc_errors::{ErrorGuaranteed, LintBuffer};
+@@ -38,7 +39,7 @@ use crate::ty::Visibility;
+ #[derive(Copy, Clone, Debug)]
+ pub struct PartialRes {
+     base_res: Res<NodeId>,
+-    unresolved_segments: usize,
++    unresolved_segments: u32,
+ }
+ 
+ impl PartialRes {
+@@ -52,7 +53,7 @@ impl PartialRes {
+         if base_res == Res::Err {
+             unresolved_segments = 0
+         }
+-        PartialRes { base_res, unresolved_segments }
++        PartialRes { base_res, unresolved_segments: unresolved_segments.try_into().unwrap() }
+     }
+ 
+     #[inline]
+@@ -62,7 +63,7 @@ impl PartialRes {
+ 
+     #[inline]
+     pub fn unresolved_segments(&self) -> usize {
+-        self.unresolved_segments
++        self.unresolved_segments as usize
+     }
+ 
+     #[inline]
+@@ -254,7 +255,7 @@ impl<'tcx> PerOwnerResolverData<'tcx> {
+ #[derive(Debug)]
+ pub struct ResolverAstLowering<'tcx> {
+     /// Resolutions for nodes that have a single resolution.
+-    pub partial_res_map: NodeMap<PartialRes>,
++    pub partial_res_map: PagedMap<NodeId, PartialRes>,
+ 
+     pub next_node_id: NodeId,
+ 
+diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
+index 0a96bec..4ea8cca 100644
+--- a/compiler/rustc_resolve/src/lib.rs
++++ b/compiler/rustc_resolve/src/lib.rs
+@@ -46,6 +46,7 @@ use rustc_ast::{
+ use rustc_attr_ir::{StrippedCfgItem, find_attr};
+ use rustc_data_structures::fx::{FxHashMap, FxHashSet, FxIndexMap, FxIndexSet, default};
+ use rustc_data_structures::intern::Interned;
++use rustc_data_structures::paged_map::PagedMap;
+ use rustc_data_structures::steal::Steal;
+ use rustc_data_structures::sync::{FreezeReadGuard, FreezeWriteGuard, Lock, RwLock, WorkerLocal};
+ use rustc_data_structures::unord::{UnordItems, UnordMap, UnordSet};
+@@ -1381,7 +1382,7 @@ pub struct Resolver<'ra, 'tcx> {
+     pat_span_map: NodeMap<Span> = Default::default(),
+ 
+     /// Resolutions for nodes that have a single resolution.
+-    partial_res_map: NodeMap<PartialRes> = Default::default(),
++    partial_res_map: PagedMap<NodeId, PartialRes>,
+     /// An import will be inserted into this map if it has been used.
+     import_use_map: FxHashMap<Import<'ra>, Used> = default::fx_hash_map(),
+ 
+@@ -1843,6 +1844,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+             // The outermost module has def ID 0; this is not reflected in the
+             // AST.
+             graph_root,
++            partial_res_map: Default::default(),
+             // Only set/cleared in Resolver::resolve_imports for now
+             speculative_flag: SpeculativeFlag::default(),
+             extern_prelude,

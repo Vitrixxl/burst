@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 06:27:49 +0100
+Subject: [PATCH] =?UTF-8?q?Une=20ligne=20de=20plus=20au-dessus=20d'une=20f?=
+ =?UTF-8?q?onction=20:=20ne=20plus=20refaire=20ses=20v=C3=A9rifications?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Comparer deux positions du même parent ne dépend pas de l'endroit où il est, et l'appel d'une construction réécrite (?, while, .await) devient relatif à sa fonction.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_ast_lowering/src/lib.rs |  3 +++
+ compiler/rustc_span/src/lib.rs         | 29 ++++++++++++++++++--------
+ 2 files changed, 23 insertions(+), 9 deletions(-)
+
+diff --git a/compiler/rustc_ast_lowering/src/lib.rs b/compiler/rustc_ast_lowering/src/lib.rs
+index 4a82720..1e122ab 100644
+--- a/compiler/rustc_ast_lowering/src/lib.rs
++++ b/compiler/rustc_ast_lowering/src/lib.rs
+@@ -1014,6 +1014,9 @@ impl<'hir> LoweringContext<'_, 'hir> {
+         span: Span,
+         allow_internal_unstable: Option<Arc<[Symbol]>>,
+     ) -> Span {
++        // The span becomes the call site of an expansion, which is part of the hash of everything that comes from it. It
++        // has to be relative to the current item, or else that hash changes each time a line is added before the item.
++        let span = if span.parent().is_none() { self.lower_span(span) } else { span };
+         self.tcx.with_stable_hashing_context(|hcx| {
+             span.mark_with_reason(allow_internal_unstable, reason, span.edition(), hcx)
+         })
+diff --git a/compiler/rustc_span/src/lib.rs b/compiler/rustc_span/src/lib.rs
+index 9238435..165fa82 100644
+--- a/compiler/rustc_span/src/lib.rs
++++ b/compiler/rustc_span/src/lib.rs
+@@ -840,24 +840,36 @@ impl Span {
+         if self.is_dummy() { other } else { self }
+     }
+ 
++    /// The data of two spans that are only going to be compared with each other, or combined into one with the same parent.
++    ///
++    /// The result of such a thing does not depend on where the parent is if they have the same: their stable hashes are
++    /// those of their positions relative to it. Not taking the position of the parent for a dependency avoids doing
++    /// everything again for the functions that follow the one that is being edited.
++    fn data_to_compare(self, other: Span) -> (SpanData, SpanData) {
++        let (a, b) = (self.data_untracked(), other.data_untracked());
++        // A dummy span is always at the same place, whatever its parent.
++        if a.parent == b.parent && !a.is_dummy() && !b.is_dummy() {
++            (a, b)
++        } else {
++            (self.data(), other.data())
++        }
++    }
++
+     /// Returns `true` if `self` fully encloses `other`.
+     pub fn contains(self, other: Span) -> bool {
+-        let span = self.data();
+-        let other = other.data();
++        let (span, other) = self.data_to_compare(other);
+         span.contains(other)
+     }
+ 
+     /// Returns `true` if `self` touches `other`.
+     pub fn overlaps(self, other: Span) -> bool {
+-        let span = self.data();
+-        let other = other.data();
++        let (span, other) = self.data_to_compare(other);
+         span.lo < other.hi && other.lo < span.hi
+     }
+ 
+     /// Returns `true` if `self` touches or adjoins `other`.
+     pub fn overlaps_or_adjacent(self, other: Span) -> bool {
+-        let span = self.data();
+-        let other = other.data();
++        let (span, other) = self.data_to_compare(other);
+         span.lo <= other.hi && other.lo <= span.hi
+     }
+ 
+@@ -866,8 +878,7 @@ impl Span {
+     /// Use this instead of `==` when either span could be generated code,
+     /// and you only care that they point to the same bytes of source text.
+     pub fn source_equal(self, other: Span) -> bool {
+-        let span = self.data();
+-        let other = other.data();
++        let (span, other) = self.data_to_compare(other);
+         span.lo == other.lo && span.hi == other.hi
+     }
+ 
+@@ -1147,7 +1158,7 @@ impl Span {
+         a_orig: Span,
+         b_orig: Span,
+     ) -> Result<(SpanData, SpanData, Option<LocalDefId>), Span> {
+-        let (a, b) = (a_orig.data(), b_orig.data());
++        let (a, b) = a_orig.data_to_compare(b_orig);
+         if a.ctxt == b.ctxt {
+             return Ok((a, b, if a.parent == b.parent { a.parent } else { None }));
+         }

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 12:59:54 +0100
+Subject: [PATCH] =?UTF-8?q?Magasin=20et=20reliure=20r=C3=A9unis=20:=20une?=
+ =?UTF-8?q?=20unit=C3=A9=20du=20magasin=20n'est=20pas=20suivie=20par=20la?=
+ =?UTF-8?q?=20coupure?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/src/compiler/magasin/mod.rs | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/tools/cargo/src/compiler/magasin/mod.rs b/src/tools/cargo/src/compiler/magasin/mod.rs
+index 675fefb..21e423e 100644
+--- a/src/tools/cargo/src/compiler/magasin/mod.rs
++++ b/src/tools/cargo/src/compiler/magasin/mod.rs
+@@ -778,7 +778,7 @@ pub fn job(
+             Some(Arc::clone(&output)),
+         )?
+     } else {
+-        super::rustc(build_runner, unit, exec)?.then(super::link_targets(build_runner, unit, false)?)
++        super::rustc(build_runner, unit, exec, None)?.then(super::link_targets(build_runner, unit, false)?)
+     };
+ 
+     let outputs = if runs_script {

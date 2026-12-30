@@ -15,10 +15,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 3 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
-index 86b94cf..401c65e 100644
+index 38077b8..6fab35e 100644
 --- a/compiler/rustc_middle/src/ty/context.rs
 +++ b/compiler/rustc_middle/src/ty/context.rs
-@@ -2947,7 +2947,9 @@ impl<'tcx> TyCtxt<'tcx> {
+@@ -2948,7 +2948,9 @@ impl<'tcx> TyCtxt<'tcx> {
  
      pub fn is_trivial_const(self, def_id: impl IntoQueryKey<DefId>) -> bool {
          let def_id = def_id.into_query_key();

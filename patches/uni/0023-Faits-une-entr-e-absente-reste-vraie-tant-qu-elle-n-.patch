@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:50:13 +0100
+Subject: [PATCH] =?UTF-8?q?Faits=20:=20une=20entr=C3=A9e=20absente=20reste?=
+ =?UTF-8?q?=20vraie=20tant=20qu'elle=20n'appara=C3=AEt=20pas=20;=20un=20fa?=
+ =?UTF-8?q?it=20inconnu=20n'est=20plus=20oubli=C3=A9=20au=20build=20suivan?=
+ =?UTF-8?q?t?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Demander une entrée qui n'est pas dans une table donnait un fait inconnu, donc une crate recompilée à chaque fois. La position d'une définition cachée que les métadonnées mentionnent est maintenant un fait comme les autres. Et un fait inconnu disparaissait de la liste à la session suivante, si la crate en amont n'avait pas changé : la crate pouvait ensuite être sautée à tort.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_crate_store/src/cstore.rs      |  9 +--
+ .../rustc_metadata/src/rmeta/interface.rs     | 59 +++++++++++++------
+ compiler/rustc_middle/src/ty/instance.rs      |  2 +-
+ .../src/compiler/fingerprint/interface.rs     | 15 +++--
+ 4 files changed, 57 insertions(+), 28 deletions(-)
+
+diff --git a/compiler/rustc_crate_store/src/cstore.rs b/compiler/rustc_crate_store/src/cstore.rs
+index 7251395..96d2116 100644
+--- a/compiler/rustc_crate_store/src/cstore.rs
++++ b/compiler/rustc_crate_store/src/cstore.rs
+@@ -238,7 +238,7 @@ pub struct Untracked {
+ pub struct InterfaceUses {
+     /// Where to write them.
+     pub path: PathBuf,
+-    noted: Lock<FxHashSet<(CrateNum, u64)>>,
++    noted: Lock<FxHashSet<(CrateNum, u64, bool)>>,
+ }
+ 
+ impl InterfaceUses {
+@@ -248,13 +248,14 @@ impl InterfaceUses {
+         Some(InterfaceUses { path: path.into(), noted: Lock::default() })
+     }
+ 
++    /// With `may_be_absent`, it means something that there is no such fact, and what: the entry isn't in the table.
+     #[inline]
+-    pub fn note(&self, cnum: CrateNum, key: u64) {
+-        self.noted.lock().insert((cnum, key));
++    pub fn note(&self, cnum: CrateNum, key: u64, may_be_absent: bool) {
++        self.noted.lock().insert((cnum, key, may_be_absent));
+     }
+ 
+     /// What was noted so far, in no particular order.
+-    pub fn take(&self) -> Vec<(CrateNum, u64)> {
++    pub fn take(&self) -> Vec<(CrateNum, u64, bool)> {
+         #[allow(rustc::potential_query_instability)] // They get sorted.
+         std::mem::take(&mut *self.noted.lock()).into_iter().collect()
+     }
+diff --git a/compiler/rustc_metadata/src/rmeta/interface.rs b/compiler/rustc_metadata/src/rmeta/interface.rs
+index 6b6e68d..4478331 100644
+--- a/compiler/rustc_metadata/src/rmeta/interface.rs
++++ b/compiler/rustc_metadata/src/rmeta/interface.rs
+@@ -56,6 +56,7 @@ use rustc_data_structures::svh::Svh;
+ use rustc_hir::def::DefKind;
+ use rustc_hir::def_id::{CrateNum, DefId, DefIndex, LOCAL_CRATE, LocalDefId};
+ use rustc_hir::definitions::DefPathData;
++use rustc_index::bit_set::DenseBitSet;
+ use rustc_index::{Idx, IndexVec};
+ use rustc_middle::ty::codec::SharedValue;
+ use rustc_middle::ty::{self, Ty, TyCtxt};
+@@ -415,6 +416,9 @@ pub(super) struct Interface<'tcx> {
+     expns: FxHashMap<ExpnIndex, Hashed>,
+ 
+     facts: Vec<(u64, Hashed)>,
++    /// The positions of the hidden definitions. They are facts only for the ones that are mentioned.
++    hidden_positions: Vec<(u64, DefIndex, Hashed)>,
++    mentioned: DenseBitSet<DefIndex>,
+ }
+ 
+ impl<'tcx> Interface<'tcx> {
+@@ -442,8 +446,10 @@ impl<'tcx> Interface<'tcx> {
+         if !Self::is_wanted(tcx) {
+             return None;
+         }
++        let numbering = Numbering::new(tcx);
+         Some(Box::new(Interface {
+-            numbering: Numbering::new(tcx),
++            mentioned: DenseBitSet::new_empty(numbering.to_disk.len()),
++            numbering,
+             current: Part::default(),
+             outer: Vec::new(),
+             spare: Vec::new(),
+@@ -455,6 +461,7 @@ impl<'tcx> Interface<'tcx> {
+             ctxts: FxHashMap::default(),
+             expns: FxHashMap::default(),
+             facts: Vec::new(),
++            hidden_positions: Vec::new(),
+         }))
+     }
+ 
+@@ -478,6 +485,7 @@ impl<'tcx> Interface<'tcx> {
+         self.write(&on_disk.as_u32().to_le_bytes());
+         if self.muted == 0 && self.numbering.is_hidden(index) {
+             self.current.nodes.insert(Node::Def(index));
++            self.mentioned.insert(index);
+         }
+         on_disk
+     }
+@@ -556,10 +564,11 @@ impl<'tcx> Interface<'tcx> {
+             TableKind::Fact => self.facts.push((key(), hashed)),
+             TableKind::Position => {
+                 self.write_entry(table, index, |part| part.absorb(&hashed));
+-                // Nobody has a reason to ask about the others, and there are many. If one does, the fact is missing, which is
+-                // never taken for unchanged.
+-                if !self.numbering.is_hidden(index) {
+-                    self.facts.push((key(), Hashed { content: 0, ..hashed }));
++                let position = Hashed { content: 0, ..hashed };
++                if self.numbering.is_hidden(index) {
++                    self.hidden_positions.push((key(), index, position));
++                } else {
++                    self.facts.push((key(), position));
+                 }
+             }
+         }
+@@ -588,6 +597,7 @@ impl<'tcx> Interface<'tcx> {
+     /// An entry of `table` for `index` is a definition, written as its number.
+     pub(super) fn write_def_entry(&mut self, table: TableId, index: DefIndex, value: DefId) {
+         if value.is_local() && self.numbering.is_hidden(value.index) {
++            self.mentioned.insert(value.index);
+             self.write_entry(table, index, |part| {
+                 part.nodes.insert(Node::Def(value.index));
+             });
+@@ -713,6 +723,15 @@ impl<'tcx> Interface<'tcx> {
+             })
+             .collect();
+ 
++        // The others can't be reached from another crate, and there are many. If one was, the fact would be missing, which is never
++        // taken for unchanged.
++        let hidden_positions = mem::take(&mut self.hidden_positions).into_iter();
++        self.facts.extend(
++            hidden_positions
++                .filter(|(_, index, _)| self.mentioned.contains(*index))
++                .map(|(key, _, position)| (key, position)),
++        );
++
+         let hash = self.resolve(&hidden, &interface, false);
+         let mut facts: Vec<(u64, u64)> = self
+             .facts
+@@ -783,16 +802,18 @@ pub(super) fn note_table_read(tcx: TyCtxt<'_>, table: TableId, def_id: DefId) {
+         let cdata = cstore.get_crate_data(def_id.krate);
+         if cdata.has_facts() {
+             let hash = cdata.def_path_hash(def_id.index).local_hash().as_u64();
+-            uses.note(def_id.krate, table.key(hash));
++            uses.note(def_id.krate, table.key(hash), table.kind == TableKind::Fact);
+         }
+     }
+ }
+ 
+-const USES_HEADER: &[u8; 16] = b"rustc uses v1\0\0\0";
++const USES_HEADER: &[u8; 16] = b"rustc uses v2\0\0\0";
+ const USES_FILE: &str = "interface-uses";
+ 
+-/// The value of a fact that the other crate doesn't have. Nothing can be told from it later.
++/// The value of a fact that the other crate should have, and doesn't. Nothing can be told from it later.
+ const UNKNOWN: u64 = u64::MAX;
++/// The value of a fact about an entry that isn't in the table: there is none for as long as that's the case.
++const ABSENT: u64 = u64::MAX - 1;
+ 
+ /// The crates that this one has seen, with the facts it knows about each of them.
+ struct Uses {
+@@ -845,7 +866,7 @@ impl Uses {
+ ///   metadata, so all of those that are still relevant did run;
+ /// - or it hasn't, and neither have the facts that were noted back then. They are kept.
+ ///
+-/// So it's enough to keep the ones from the previous session that are still true, whatever the case. The file is kept in the
++/// So it's enough to keep the ones from the previous session that are still true, or unknown, whatever the case. The file is kept in the
+ /// directory of the session, so as to be sure that they go together.
+ pub fn write_interface_uses(tcx: TyCtxt<'_>) {
+     let Some(uses) = &tcx.untracked().interface_uses else { return };
+@@ -857,9 +878,9 @@ pub fn write_interface_uses(tcx: TyCtxt<'_>) {
+         .and_then(|dir| std::fs::read(dir.join(USES_FILE)).ok())
+         .and_then(|bytes| Uses::from_bytes(&bytes));
+ 
+-    let mut noted: FxHashMap<CrateNum, Vec<u64>> = FxHashMap::default();
+-    for (cnum, key) in uses.take() {
+-        noted.entry(cnum).or_default().push(key);
++    let mut noted: FxHashMap<CrateNum, Vec<(u64, bool)>> = FxHashMap::default();
++    for (cnum, key, may_be_absent) in uses.take() {
++        noted.entry(cnum).or_default().push((key, may_be_absent));
+     }
+ 
+     let cstore = CStore::from_tcx(tcx);
+@@ -870,12 +891,16 @@ pub fn write_interface_uses(tcx: TyCtxt<'_>) {
+         let mut facts = FxIndexMap::default();
+         if cdata.has_facts() {
+             if let Some((_, known)) = previous.as_ref().and_then(|uses| uses.crates.get(&id)) {
+-                facts.extend(
+-                    known.iter().filter(|(k, v)| cdata.fact(**k) == Some(**v)).map(|(&k, &v)| (k, v)),
+-                );
++                let is_kept = |key, value| match value {
++                    UNKNOWN => true,
++                    ABSENT => cdata.fact(key).is_none(),
++                    _ => cdata.fact(key) == Some(value),
++                };
++                facts.extend(known.iter().map(|(&k, &v)| (k, v)).filter(|&(k, v)| is_kept(k, v)));
+             }
+-            for &key in noted.get(&cnum).into_iter().flatten() {
+-                facts.insert(key, cdata.fact(key).unwrap_or(UNKNOWN));
++            for &(key, may_be_absent) in noted.get(&cnum).into_iter().flatten() {
++                let missing = if may_be_absent { ABSENT } else { UNKNOWN };
++                facts.insert(key, cdata.fact(key).unwrap_or(missing));
+             }
+         }
+         let interface = u128::from_le_bytes(cdata.interface_hash().as_fingerprint().to_le_bytes());
+diff --git a/compiler/rustc_middle/src/ty/instance.rs b/compiler/rustc_middle/src/ty/instance.rs
+index 7d8dd93..f178ea8 100644
+--- a/compiler/rustc_middle/src/ty/instance.rs
++++ b/compiler/rustc_middle/src/ty/instance.rs
+@@ -269,7 +269,7 @@ impl<'tcx> Instance<'tcx> {
+                 InstanceKind::Shim(ShimKind::DropGlue(..)) => tcx.lang_items().drop_glue_fn(),
+                 _ => tcx.lang_items().async_drop_in_place_fn(),
+             };
+-            uses.note(cnum, shared_generic_key(tcx, def_id.unwrap(), self.args));
++            uses.note(cnum, shared_generic_key(tcx, def_id.unwrap(), self.args), false);
+         }
+         Some(cnum)
+     }
+diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
+index 8352510..231b477 100644
+--- a/src/tools/cargo/src/compiler/fingerprint/interface.rs
++++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
+@@ -36,10 +36,12 @@ const INTERFACE_OFFSET: usize = 8 + 8 + 8 + 16;
+ /// The interface hash, the position of the facts and the identifier of the crate.
+ const INTERFACE_LEN: usize = 16 + 8 + 8;
+ 
+-const USES_HEADER: &[u8; 16] = b"rustc uses v1\0\0\0";
++const USES_HEADER: &[u8; 16] = b"rustc uses v2\0\0\0";
+ 
+-/// The value of a fact that rustc didn't find.
++/// The value of a fact that rustc didn't find, and doesn't know why.
+ const UNKNOWN: u64 = u64::MAX;
++/// The value of a fact that there wasn't, which has to stay that way.
++const ABSENT: u64 = u64::MAX - 1;
+ 
+ /// Whether to find out what this unit observes of its dependencies, and the ones that depend on it observe of it.
+ pub fn is_tracked(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> bool {
+@@ -192,10 +194,11 @@ impl InterfaceCheck {
+                 return Some(format!("{path:?}, unreadable"));
+             };
+             for (key, value) in &used.facts {
+-                let known = facts
+-                    .binary_search_by_key(key, |(key, _)| *key)
+-                    .is_ok_and(|i| *value != UNKNOWN && facts[i].1 == *value);
+-                if !known {
++                let current = match facts.binary_search_by_key(key, |(key, _)| *key) {
++                    Ok(i) => facts[i].1,
++                    Err(_) => ABSENT,
++                };
++                if *value == UNKNOWN || current != *value {
+                     return Some(format!("a fact about {path:?}: {key:x}"));
+                 }
+             }

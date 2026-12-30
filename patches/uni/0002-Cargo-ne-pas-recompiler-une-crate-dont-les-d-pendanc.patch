@@ -1,0 +1,1023 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:39:56 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20ne=20pas=20recompiler=20une=20crate?=
+ =?UTF-8?q?=20dont=20les=20d=C3=A9pendances=20n'ont=20chang=C3=A9=20qu'en?=
+ =?UTF-8?q?=20ce=20qu'elle=20ne=20voit=20pas?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../src/compiler/fingerprint/interface.rs     | 267 ++++++++++++++++++
+ .../cargo/src/compiler/fingerprint/mod.rs     | 133 ++++++++-
+ src/tools/cargo/src/compiler/job_queue/job.rs |  40 ++-
+ src/tools/cargo/src/compiler/job_queue/mod.rs |   3 +-
+ src/tools/cargo/src/compiler/mod.rs           |  52 +++-
+ src/tools/cargo/tests/testsuite/interface.rs  | 230 +++++++++++++++
+ src/tools/cargo/tests/testsuite/main.rs       |   1 +
+ 7 files changed, 705 insertions(+), 21 deletions(-)
+ create mode 100644 src/tools/cargo/src/compiler/fingerprint/interface.rs
+ create mode 100644 src/tools/cargo/tests/testsuite/interface.rs
+
+diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
+new file mode 100644
+index 0000000..48534b6
+--- /dev/null
++++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
+@@ -0,0 +1,267 @@
++//! Sparing the units whose dependencies have only changed in ways that they can't observe.
++//!
++//! A change in the body of a function rarely matters to the crates that depend on the one it's in: compiling them again would
++//! give the same result. rustc tells when that is the case. With `RUSTC_INTERFACE_USES`:
++//!
++//! - the header of the `.rmeta` file that it writes contains a hash of what other crates can observe, the *interface*, and the
++//!   position of a list of *facts*, which are finer-grained: one hash for the MIR of each generic function, and so on;
++//! - it writes to the file that the variable names which crates it has loaded, with the hash of their interface, and which of
++//!   their facts it has looked at.
++//!
++//! See `compiler/rustc_metadata/src/rmeta/interface.rs` in the sources of rustc for the details.
++//!
++//! So when the only reason to compile a unit again is that dependencies were, [`InterfaceCheck`] compares the second with the
++//! first, once these dependencies are done. If they agree, the unit is as good as fresh. This isn't for the units that link:
++//! they contain the object code of their dependencies.
++
++use std::fs::File;
++use std::io::{Read, Seek, SeekFrom};
++use std::path::{Path, PathBuf};
++
++use cargo_util::paths;
++use tracing::debug;
++
++use crate::compiler::{BuildRunner, CompileMode, FileFlavor, Unit};
++use crate::util::CargoResult;
++use crate::util::data_structures::{HashMap, HashSet};
++
++/// The variable that names the file where rustc writes what it has used.
++pub const USES_ENV: &str = "RUSTC_INTERFACE_USES";
++
++/// Magic number and version of the metadata, from `rustc_metadata::METADATA_HEADER`. Any other rustc has another one.
++const RMETA_HEADER: &[u8; 8] = b"rust\0\0\0\x6f";
++/// Before the interface hash, there are two positions and the hash of the whole metadata.
++const INTERFACE_OFFSET: usize = 8 + 8 + 8 + 16;
++/// The interface hash, the position of the facts and the identifier of the crate.
++const INTERFACE_LEN: usize = 16 + 8 + 8;
++
++const USES_HEADER: &[u8; 16] = b"rustc uses v1\0\0\0";
++
++/// The value of a fact that rustc didn't find.
++const UNKNOWN: u64 = u64::MAX;
++
++/// Whether to find out what this unit observes of its dependencies, and the ones that depend on it observe of it.
++pub fn is_tracked(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> bool {
++    let gctx = build_runner.bcx.gctx;
++    // Other packages don't change, except for a reason that is part of the fingerprint.
++    unit.is_local()
++        && !unit.artifact.is_true()
++        && match unit.mode {
++            CompileMode::Build => unit.target.is_lib() && !unit.requires_upstream_objects(),
++            CompileMode::Check { .. } => !unit.target.is_custom_build(),
++            _ => false,
++        }
++        && !gctx.cli_unstable().fine_grain_locking
++        && !gctx.get_env("CARGO_SPARE_UNITS").is_ok_and(|v| v == "0")
++}
++
++/// Where rustc writes what this unit has observed.
++pub fn uses_path(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> PathBuf {
++    build_runner.files().fingerprint_file_path(unit, "uses-")
++}
++
++/// What it takes to know whether a unit would come out the same as last time, given its dependencies.
++#[derive(Clone, Debug)]
++pub struct InterfaceCheck {
++    uses: PathBuf,
++    /// When the unit was last compiled, by this version of Cargo or another one.
++    timestamp: PathBuf,
++    /// The metadata of all the libraries that the unit depends on, directly or not.
++    rmetas: Vec<PathBuf>,
++    /// What rustc had to say last time.
++    messages: PathBuf,
++    /// The directory that the paths in the messages are relative to.
++    cwd: PathBuf,
++    pkg_root: PathBuf,
++    /// The directories of the local packages among the dependencies.
++    dep_roots: Vec<PathBuf>,
++}
++
++impl InterfaceCheck {
++    /// Returns `None` if this unit isn't one that can be spared.
++    pub fn new(
++        build_runner: &BuildRunner<'_, '_>,
++        unit: &Unit,
++    ) -> CargoResult<Option<InterfaceCheck>> {
++        if !is_tracked(build_runner, unit) {
++            return Ok(None);
++        }
++
++        let mut rmetas = Vec::new();
++        let mut dep_roots = Vec::new();
++        let mut seen: HashSet<&Unit> = HashSet::default();
++        let mut stack: Vec<&Unit> = vec![unit];
++        while let Some(parent) = stack.pop() {
++            for dep in build_runner.unit_deps(parent) {
++                let dep = &dep.unit;
++                if !build_runner.only_requires_rmeta(parent, dep) || !seen.insert(dep) {
++                    continue;
++                }
++                stack.push(dep);
++                let outputs = build_runner.outputs(dep)?;
++                let rmeta = outputs.iter().find(|o| o.flavor == FileFlavor::Rmeta);
++                rmetas.extend(rmeta.map(|output| output.path.clone()));
++                if dep.is_local() && dep.pkg.root() != unit.pkg.root() {
++                    dep_roots.push(dep.pkg.root().to_path_buf());
++                }
++            }
++        }
++
++        Ok(Some(InterfaceCheck {
++            uses: uses_path(build_runner, unit),
++            timestamp: build_runner
++                .files()
++                .fingerprint_dir(unit)
++                .join("invoked.timestamp"),
++            rmetas,
++            messages: build_runner.files().message_cache_path(unit),
++            cwd: build_runner.bcx.ws.root().to_path_buf(),
++            pkg_root: unit.pkg.root().to_path_buf(),
++            dep_roots,
++        }))
++    }
++
++    /// Whether the unit would come out the same if it was compiled again. When in doubt, the answer is no.
++    pub fn is_unchanged(&self) -> bool {
++        let result = self.find_change();
++        match &result {
++            None => debug!("spared: {:?}", self.uses),
++            Some(change) => debug!("not spared: {:?} because of {change}", self.uses),
++        }
++        result.is_none()
++    }
++
++    fn find_change(&self) -> Option<String> {
++        let Some(uses) = paths::read_bytes(&self.uses).ok().and_then(|b| parse_uses(&b)) else {
++            return Some("no record of what it uses".to_string());
++        };
++        // Another version of Cargo doesn't know about this file, and would leave it as it is.
++        match (paths::mtime(&self.uses), paths::mtime(&self.timestamp)) {
++            (Ok(uses), Ok(compiled)) if uses >= compiled => {}
++            _ => return Some("an outdated record of what it uses".to_string()),
++        }
++        let mut found = 0;
++        for path in &self.rmetas {
++            let Ok(mut rmeta) = Rmeta::open(path) else {
++                return Some(format!("{path:?}, unreadable"));
++            };
++            // Otherwise, the dependency isn't used at all.
++            let Some(used) = uses.get(&rmeta.id) else {
++                continue;
++            };
++            found += 1;
++            if used.interface != rmeta.interface {
++                return Some(format!("the interface of {path:?}"));
++            }
++            if used.facts.is_empty() {
++                continue;
++            }
++            let Ok(facts) = rmeta.read_facts() else {
++                return Some(format!("{path:?}, unreadable"));
++            };
++            for (key, value) in &used.facts {
++                let known = facts
++                    .binary_search_by_key(key, |(key, _)| *key)
++                    .is_ok_and(|i| *value != UNKNOWN && facts[i].1 == *value);
++                if !known {
++                    return Some(format!("a fact about {path:?}: {key:x}"));
++                }
++            }
++        }
++        // rustc always loads the standard library on top of that, but a local crate can't be found missing.
++        if found == 0 && !self.rmetas.is_empty() {
++            debug!("none of the dependencies of {:?} are used", self.uses);
++        }
++        self.message_about_dependency()
++    }
++
++    /// The warnings of the unit are about to be displayed again. If one of them shows some code of a dependency, that can
++    /// have changed, and moved.
++    fn message_about_dependency(&self) -> Option<String> {
++        let messages = paths::read(&self.messages).unwrap_or_default();
++        const FIELD: &str = "\"file_name\":\"";
++        for (start, _) in messages.match_indices(FIELD) {
++            let name = &messages[start + FIELD.len()..];
++            let name = &name[..name.find('"').unwrap_or(name.len())];
++            let path = paths::normalize_path(&self.cwd.join(name));
++            // The root of a package can be inside that of another one.
++            let depth = |root: &Path| path.starts_with(root).then(|| root.components().count());
++            let own = depth(&self.pkg_root);
++            if name.contains('\\') || self.dep_roots.iter().any(|root| depth(root) > own) {
++                return Some(format!("a message about {path:?}"));
++            }
++        }
++        None
++    }
++}
++
++struct Rmeta {
++    file: File,
++    id: u64,
++    interface: [u8; 16],
++    facts: u64,
++}
++
++impl Rmeta {
++    fn open(path: &Path) -> CargoResult<Rmeta> {
++        let mut file = File::open(path)?;
++        let mut header = [0; INTERFACE_OFFSET + INTERFACE_LEN];
++        file.read_exact(&mut header)?;
++        if !header.starts_with(RMETA_HEADER) {
++            anyhow::bail!("not the metadata of the expected rustc");
++        }
++        let fields = &header[INTERFACE_OFFSET..];
++        Ok(Rmeta {
++            file,
++            interface: fields[..16].try_into().unwrap(),
++            facts: read_u64(&mut &fields[16..]).unwrap(),
++            id: read_u64(&mut &fields[24..]).unwrap(),
++        })
++    }
++
++    /// Sorted by key.
++    fn read_facts(&mut self) -> CargoResult<Vec<(u64, u64)>> {
++        if self.facts == 0 {
++            return Ok(Vec::new());
++        }
++        self.file.seek(SeekFrom::Start(self.facts))?;
++        let mut bytes = Vec::new();
++        self.file.read_to_end(&mut bytes)?;
++        parse_facts(&mut &bytes[..]).ok_or_else(|| anyhow::format_err!("truncated"))
++    }
++}
++
++struct Used {
++    interface: [u8; 16],
++    facts: Vec<(u64, u64)>,
++}
++
++fn read_u64(bytes: &mut &[u8]) -> Option<u64> {
++    let (value, rest) = bytes.split_first_chunk::<8>()?;
++    *bytes = rest;
++    Some(u64::from_le_bytes(*value))
++}
++
++/// Their number, then for each of them its key and its value.
++fn parse_facts(bytes: &mut &[u8]) -> Option<Vec<(u64, u64)>> {
++    let count = read_u64(bytes)?;
++    (0..count)
++        .map(|_| Some((read_u64(bytes)?, read_u64(bytes)?)))
++        .collect()
++}
++
++/// For each crate, by identifier, what was used of it.
++fn parse_uses(bytes: &[u8]) -> Option<HashMap<u64, Used>> {
++    let mut bytes = bytes.strip_prefix(USES_HEADER)?;
++    let count = read_u64(&mut bytes)?;
++    (0..count)
++        .map(|_| {
++            let id = read_u64(&mut bytes)?;
++            let (interface, rest) = bytes.split_first_chunk::<16>()?;
++            let interface = *interface;
++            bytes = rest;
++            let facts = parse_facts(&mut bytes)?;
++            Some((id, Used { interface, facts }))
++        })
++        .collect()
++}
+diff --git a/src/tools/cargo/src/compiler/fingerprint/mod.rs b/src/tools/cargo/src/compiler/fingerprint/mod.rs
+index ebaa5c3..5b8f9eb 100644
+--- a/src/tools/cargo/src/compiler/fingerprint/mod.rs
++++ b/src/tools/cargo/src/compiler/fingerprint/mod.rs
+@@ -359,6 +359,19 @@
+ //!
+ //! See the [`A-rebuild-detection`] label on the issue tracker for more.
+ //!
++//! ## Interfaces
++//!
++//! A dependency that was compiled again makes its dependents stale, but that
++//! doesn't mean that they have to be compiled as well: see [`InterfaceCheck`].
++//! If all the dependencies are up to date, we know right away, and the unit is
++//! up to date after all. Otherwise it is considered dirty, and the final decision
++//! is taken when its turn comes, see [`Job::settle`].
++//!
++//! It follows that a unit that is up to date can be older than its dependencies.
++//! So comparing the mtime of an output with those of the direct dependencies isn't
++//! enough anymore, see [`Fingerprint::newest`].
++//!
++//! [`Job::settle`]: crate::compiler::job_queue::Job::settle
+ //! [`check_filesystem`]: Fingerprint::check_filesystem
+ //! [`Metadata`]: crate::compiler::Metadata
+ //! [`Metadata::unit_id`]: crate::compiler::Metadata::unit_id
+@@ -378,6 +391,7 @@
+ 
+ mod dep_info;
+ mod dirty_reason;
++mod interface;
+ mod rustdoc;
+ 
+ use crate::util::data_structures::HashMap;
+@@ -426,6 +440,10 @@ pub use self::dep_info::parse_dep_info;
+ pub use self::dep_info::parse_rustc_dep_info;
+ pub use self::dep_info::translate_dep_info;
+ pub use self::dirty_reason::DirtyReason;
++pub use self::interface::InterfaceCheck;
++pub use self::interface::USES_ENV;
++pub use self::interface::is_tracked;
++pub use self::interface::uses_path;
+ pub use self::rustdoc::RustdocFingerprint;
+ 
+ /// Result of comparing fingerprints between the current and previous builds.
+@@ -500,6 +518,11 @@ pub fn prepare_target(
+         return Ok(Job::new_fresh());
+     };
+ 
++    // Maybe that's only because of dependencies which are yet to be compiled.
++    let interface_check = fingerprint.interface_check.clone().filter(|_| {
++        !force && paths::read(&loc).is_ok_and(|old| old == util::to_hex(fingerprint.hash_u64()))
++    });
++
+     // We're going to rebuild, so ensure the source of the crate passes all
+     // verification checks before we build it.
+     //
+@@ -542,7 +565,9 @@ pub fn prepare_target(
+     // But the executable is corrupt and needs to be rebuilt. Clearing the
+     // fingerprint at step 3 ensures that Cargo never mistakes a partially
+     // written output as up-to-date.
+-    if loc.exists() {
++    //
++    // If the unit can still turn out to be fresh, that's for when it doesn't.
++    if loc.exists() && interface_check.is_none() {
+         // Truncate instead of delete so that compare_old_fingerprint will
+         // still log the reason for the fingerprint failure instead of just
+         // reporting "failed to read fingerprint" during the next build if
+@@ -587,7 +612,11 @@ pub fn prepare_target(
+         Work::new(move |_| write_fingerprint(&loc, &fingerprint))
+     };
+ 
+-    Ok(Job::new_dirty(write_fingerprint, dirty_reason))
++    let mut job = Job::new_dirty(write_fingerprint, dirty_reason);
++    if let Some(check) = interface_check {
++        job.set_interface_check(check);
++    }
++    Ok(job)
+ }
+ 
+ /// Dependency edge information for fingerprints. This is generated for each
+@@ -606,6 +635,9 @@ struct DepFingerprint {
+     /// actually requires the rmeta from what we depend on, so when checking
+     /// mtime information all files other than the rmeta can be ignored.
+     only_requires_rmeta: bool,
++    /// Whether an [`InterfaceCheck`] can tell that a change in this dependency
++    /// doesn't matter.
++    interface_only: bool,
+     /// The dependency's fingerprint we recursively point to, containing all the
+     /// other hash information we'd otherwise need.
+     fingerprint: Arc<Fingerprint>,
+@@ -685,6 +717,23 @@ pub struct Fingerprint {
+     /// fingerprints output files are regenerated and look newer than this one.
+     #[serde(skip)]
+     outputs: Vec<PathBuf>,
++    /// If this unit is up to date, the most recent files among its outputs and
++    /// those of the dependencies that are allowed to be more recent.
++    #[serde(skip)]
++    newest: Newest,
++    /// If this unit isn't up to date but it's only because of its dependencies,
++    /// how to know if it really matters once they are done.
++    #[serde(skip)]
++    interface_check: Option<InterfaceCheck>,
++}
++
++/// See [`Fingerprint::newest`].
++#[derive(Clone, Default, Debug)]
++struct Newest {
++    /// For the dependents that only require the rmeta files.
++    rmeta: Option<(PathBuf, FileTime)>,
++    /// For the other ones.
++    any: Option<(PathBuf, FileTime)>,
+ }
+ 
+ /// Indication of the status on the filesystem for a particular unit.
+@@ -791,6 +840,7 @@ impl<'de> Deserialize<'de> for DepFingerprint {
+             // `check_filesystem` which isn't used by fingerprints loaded from
+             // disk.
+             only_requires_rmeta: false,
++            interface_only: false,
+         })
+     }
+ }
+@@ -1054,6 +1104,8 @@ impl Fingerprint {
+             index: UnitIndex::default(),
+             fs_status: FsStatus::Stale,
+             outputs: Vec::new(),
++            newest: Newest::default(),
++            interface_check: None,
+         }
+     }
+ 
+@@ -1260,6 +1312,7 @@ impl Fingerprint {
+         build_root: &Path,
+         cargo_exe: &Path,
+         gctx: &GlobalContext,
++        interface_check: Option<InterfaceCheck>,
+     ) -> CargoResult<()> {
+         assert!(!self.fs_status.up_to_date());
+ 
+@@ -1296,7 +1349,13 @@ impl Fingerprint {
+             pkg_root, max_path, max_mtime
+         );
+ 
++        // The status that comes from the first dependency that has changed, if it
++        // remains to be seen whether that matters.
++        let mut stale_dep = None;
++        let mut deps_up_to_date = true;
++
+         for dep in self.deps.iter() {
++            let can_check = dep.interface_only && interface_check.is_some();
+             let dep_mtimes = match &dep.fingerprint.fs_status {
+                 FsStatus::UpToDate { mtimes } => mtimes,
+                 // If our dependency is stale, so are we, so bail out.
+@@ -1304,9 +1363,15 @@ impl Fingerprint {
+                 | FsStatus::StaleItem(_)
+                 | FsStatus::StaleDependency { .. }
+                 | FsStatus::StaleDepFingerprint { .. } => {
+-                    self.fs_status = FsStatus::StaleDepFingerprint {
++                    let status = FsStatus::StaleDepFingerprint {
+                         unit: dep.fingerprint.index,
+                     };
++                    let status = stale_dep.get_or_insert(status);
++                    if can_check {
++                        deps_up_to_date = false;
++                        continue;
++                    }
++                    self.fs_status = status.clone();
+                     return Ok(());
+                 }
+             };
+@@ -1329,6 +1394,17 @@ impl Fingerprint {
+                     None => continue,
+                 }
+             };
++            // The dependency can be up to date and older than its own dependencies.
++            let newest = &dep.fingerprint.newest;
++            let newest = if dep.only_requires_rmeta {
++                &newest.rmeta
++            } else {
++                &newest.any
++            };
++            let (dep_path, dep_mtime) = match newest {
++                Some((path, mtime)) if mtime > dep_mtime => (path, mtime),
++                _ => (dep_path, dep_mtime),
++            };
+             debug!(
+                 "max dep mtime for {:?} is {:?} {}",
+                 pkg_root, dep_path, dep_mtime
+@@ -1347,12 +1423,16 @@ impl Fingerprint {
+                     dep.name, dep_mtime, max_mtime, pkg_root
+                 );
+ 
+-                self.fs_status = FsStatus::StaleDependency {
++                let status = FsStatus::StaleDependency {
+                     unit: dep.fingerprint.index,
+                     dep_mtime: *dep_mtime,
+                     max_mtime: *max_mtime,
+                 };
+-
++                let status = stale_dep.get_or_insert(status);
++                if can_check {
++                    continue;
++                }
++                self.fs_status = status.clone();
+                 return Ok(());
+             }
+         }
+@@ -1371,9 +1451,42 @@ impl Fingerprint {
+                 gctx,
+             )? {
+                 item.log();
+-                self.fs_status = FsStatus::StaleItem(item);
++                self.fs_status = stale_dep.unwrap_or(FsStatus::StaleItem(item));
++                return Ok(());
++            }
++        }
++
++        if let Some(status) = stale_dep {
++            // It's only here if there is a check.
++            let check = interface_check.unwrap();
++            if !deps_up_to_date {
++                self.fs_status = status;
++                self.interface_check = Some(check);
+                 return Ok(());
+             }
++            if !check.is_unchanged() {
++                self.fs_status = status;
++                return Ok(());
++            }
++        }
++
++        let max = |a: &mut Option<(PathBuf, FileTime)>, b: Option<(&PathBuf, &FileTime)>| {
++            if let Some((path, mtime)) = b
++                && a.as_ref().is_none_or(|(_, newest)| mtime > newest)
++            {
++                *a = Some((path.clone(), *mtime));
++            }
++        };
++        let is_rmeta = |path: &Path| path.extension().is_some_and(|ext| ext == "rmeta");
++        max(&mut self.newest.any, Some((max_path, max_mtime)));
++        max(
++            &mut self.newest.rmeta,
++            mtimes.iter().find(|(path, _)| is_rmeta(path)),
++        );
++        for dep in self.deps.iter().filter(|dep| dep.interface_only) {
++            let newest = &dep.fingerprint.newest;
++            max(&mut self.newest.any, newest.any.as_ref().map(|(p, m)| (p, m)));
++            max(&mut self.newest.rmeta, newest.rmeta.as_ref().map(|(p, m)| (p, m)));
+         }
+ 
+         // Everything was up to date! Record such.
+@@ -1422,6 +1535,7 @@ impl hash::Hash for Fingerprint {
+             public,
+             fingerprint,
+             only_requires_rmeta: _, // static property, no need to hash
++            interface_only: _,      // same
+         } in deps
+         {
+             pkg_id.hash(h);
+@@ -1462,6 +1576,9 @@ impl DepFingerprint {
+             public: dep.public,
+             fingerprint,
+             only_requires_rmeta: build_runner.only_requires_rmeta(parent, &dep.unit),
++            interface_only: build_runner.only_requires_rmeta(parent, &dep.unit)
++                && is_tracked(build_runner, parent)
++                && is_tracked(build_runner, &dep.unit),
+         })
+     }
+ }
+@@ -1557,6 +1674,7 @@ fn calculate(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+     // `fs_status` field of it.
+     let build_root = build_root(build_runner);
+     let cargo_exe = build_runner.bcx.gctx.cargo_exe()?;
++    let interface_check = InterfaceCheck::new(build_runner, unit)?;
+     fingerprint.check_filesystem(
+         &mut build_runner.mtime_cache,
+         &mut build_runner.checksum_cache,
+@@ -1564,6 +1682,7 @@ fn calculate(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+         &build_root,
+         cargo_exe,
+         build_runner.bcx.gctx,
++        interface_check,
+     )?;
+ 
+     let fingerprint = Arc::new(fingerprint);
+@@ -1723,6 +1842,8 @@ fn calculate_normal(
+         rustflags: extra_flags,
+         fs_status: FsStatus::Stale,
+         outputs,
++        newest: Newest::default(),
++        interface_check: None,
+     })
+ }
+ 
+diff --git a/src/tools/cargo/src/compiler/job_queue/job.rs b/src/tools/cargo/src/compiler/job_queue/job.rs
+index 0c9d302..4a3952c 100644
+--- a/src/tools/cargo/src/compiler/job_queue/job.rs
++++ b/src/tools/cargo/src/compiler/job_queue/job.rs
+@@ -4,7 +4,7 @@ use std::fmt;
+ use std::mem;
+ 
+ use super::JobState;
+-use crate::compiler::fingerprint::DirtyReason;
++use crate::compiler::fingerprint::{DirtyReason, InterfaceCheck};
+ use crate::util::CargoResult;
+ 
+ /// Represents a unit of [`Work`] with a [`Freshness`] for caller
+@@ -12,6 +12,11 @@ use crate::util::CargoResult;
+ pub struct Job {
+     work: Work,
+     fresh: Freshness,
++    /// For a dirty job, how to know whether it turns out to be fresh, once its
++    /// dependencies are done.
++    interface_check: Option<InterfaceCheck>,
++    /// What to do instead of `work` in that case.
++    fresh_work: Option<Work>,
+ }
+ 
+ /// The basic unit of work.
+@@ -56,6 +61,8 @@ impl Job {
+         Job {
+             work: Work::noop(),
+             fresh: Freshness::Fresh,
++            interface_check: None,
++            fresh_work: None,
+         }
+     }
+ 
+@@ -64,6 +71,37 @@ impl Job {
+         Job {
+             work,
+             fresh: Freshness::Dirty(dirty_reason),
++            interface_check: None,
++            fresh_work: None,
++        }
++    }
++
++    /// Makes this dirty job one that can turn out to be fresh.
++    pub fn set_interface_check(&mut self, check: InterfaceCheck) {
++        self.interface_check = Some(check);
++    }
++
++    /// Whether this job can turn out to be fresh, in which case it needs a
++    /// [`Self::set_fresh_work`].
++    pub fn can_be_fresh(&self) -> bool {
++        self.interface_check.is_some()
++    }
++
++    /// Sets what to do if this job turns out to be fresh.
++    pub fn set_fresh_work(&mut self, work: Work) {
++        self.fresh_work = Some(work);
++    }
++
++    /// Decides whether this job is fresh or dirty, if it wasn't clear yet.
++    ///
++    /// To be called right before it runs, when its dependencies are done.
++    pub fn settle(&mut self) {
++        if let Some(check) = self.interface_check.take()
++            && let Some(fresh_work) = self.fresh_work.take()
++            && check.is_unchanged()
++        {
++            self.work = fresh_work;
++            self.fresh = Freshness::Fresh;
+         }
+     }
+ 
+diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
+index 1d0d501..a54a346 100644
+--- a/src/tools/cargo/src/compiler/job_queue/mod.rs
++++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
+@@ -639,7 +639,8 @@ impl<'gctx> DrainState<'gctx> {
+                 self.waits_for_memory = true;
+                 break;
+             }
+-            let (unit, job, _) = self.pending_queue.pop().unwrap();
++            let (unit, mut job, _) = self.pending_queue.pop().unwrap();
++            job.settle();
+             *self.counts.get_mut(&unit.pkg.package_id()).unwrap() -= 1;
+             // Print out some nice progress information.
+             // NOTE: An error here will drop the job without starting it.
+diff --git a/src/tools/cargo/src/compiler/mod.rs b/src/tools/cargo/src/compiler/mod.rs
+index a2e6f37..7090686 100644
+--- a/src/tools/cargo/src/compiler/mod.rs
++++ b/src/tools/cargo/src/compiler/mod.rs
+@@ -242,18 +242,14 @@ fn compile<'gctx>(
+                 };
+                 work.then(link_targets(build_runner, unit, false)?)
+             } else {
+-                let output_options = OutputOptions::for_fresh(build_runner, unit);
+-                let manifest = ManifestErrorContext::new(build_runner, unit);
+-                let work = replay_output_cache(
+-                    unit.pkg.package_id(),
+-                    manifest,
+-                    &unit.target,
+-                    build_runner.files().message_cache_path(unit),
+-                    output_options,
+-                );
+-                // Need to link targets on both the dirty and fresh.
+-                work.then(link_targets(build_runner, unit, true)?)
++                fresh_work(build_runner, unit)?
+             });
++            if job.can_be_fresh() {
++                job.set_fresh_work(fresh_work(build_runner, unit)?);
++                // What `prepare_target` does if there is no doubt.
++                let fingerprint = build_runner.files().fingerprint_file_path(unit, "");
++                job.before(Work::new(move |_| paths::write(&fingerprint, b"")));
++            }
+ 
+             // If -Zfine-grain-locking is enabled, we wrap the job with an upgrade to exclusive
+             // lock before starting, then downgrade to a shared lock after the job is finished.
+@@ -286,6 +282,21 @@ fn compile<'gctx>(
+     Ok(())
+ }
+ 
++/// What remains to be done for a unit that doesn't need to be compiled.
++fn fresh_work(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<Work> {
++    let output_options = OutputOptions::for_fresh(build_runner, unit);
++    let manifest = ManifestErrorContext::new(build_runner, unit);
++    let work = replay_output_cache(
++        unit.pkg.package_id(),
++        manifest,
++        &unit.target,
++        build_runner.files().message_cache_path(unit),
++        output_options,
++    );
++    // Need to link targets on both the dirty and fresh.
++    Ok(work.then(link_targets(build_runner, unit, true)?))
++}
++
+ /// Generates the warning message used when fallible doc-scrape units fail,
+ /// either for rustdoc or rustc.
+ fn make_failed_scrape_diagnostic(
+@@ -398,7 +409,15 @@ fn rustc(
+         output_options.show_diagnostics = false;
+     }
+     let env_config = Arc::clone(build_runner.bcx.gctx.env_config()?);
++    let uses_path = fingerprint::uses_path(build_runner, unit);
++    if fingerprint::is_tracked(build_runner, unit) {
++        rustc.env(fingerprint::USES_ENV, &uses_path);
++    }
+     return Ok(Work::new(move |state| {
++        output_options.remove_old_cache();
++        // It must not be mistaken for that of this compilation.
++        drop(fs::remove_file(&uses_path));
++
+         // Artifacts are in a different location than typical units,
+         // hence we must assure the crate- and target-dependent
+         // directory is present.
+@@ -1113,6 +1132,7 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+     }
+ 
+     Ok(Work::new(move |state| {
++        output_options.remove_old_cache();
+         add_custom_flags(
+             &mut rustdoc,
+             &build_script_outputs.lock().unwrap(),
+@@ -2036,8 +2056,6 @@ struct OutputOptions {
+ impl OutputOptions {
+     fn for_dirty(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
+         let path = build_runner.files().message_cache_path(unit);
+-        // Remove old cache, ignore ENOENT, which is the common case.
+-        drop(fs::remove_file(&path));
+         let cache_cell = Some((path, OnceCell::new()));
+ 
+         let show_diagnostics = true;
+@@ -2053,6 +2071,14 @@ impl OutputOptions {
+         }
+     }
+ 
++    /// To be called right before running the compiler.
++    fn remove_old_cache(&self) {
++        if let Some((path, _)) = &self.cache_cell {
++            // Ignore ENOENT, which is the common case.
++            drop(fs::remove_file(path));
++        }
++    }
++
+     fn for_fresh(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
+         let cache_cell = None;
+ 
+diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
+new file mode 100644
+index 0000000..9cb43cf
+--- /dev/null
++++ b/src/tools/cargo/tests/testsuite/interface.rs
+@@ -0,0 +1,230 @@
++//! Tests for the units that don't have to be compiled again although their dependencies were, because they can't observe the
++//! difference. See `compiler::fingerprint::InterfaceCheck`.
++
++use crate::prelude::*;
++use cargo_test_support::{Project, basic_manifest, project, str};
++
++/// `foo` (a binary) -> `middle` -> `low`.
++fn chain(low: &str, middle: &str, main: &str) -> Project {
++    project()
++        .file(
++            "Cargo.toml",
++            r#"
++                [package]
++                name = "foo"
++                version = "0.0.1"
++                edition = "2021"
++
++                [dependencies]
++                middle = { path = "middle" }
++
++                [workspace]
++                members = ["low", "middle"]
++            "#,
++        )
++        .file("src/main.rs", main)
++        .file(
++            "middle/Cargo.toml",
++            r#"
++                [package]
++                name = "middle"
++                version = "0.0.1"
++                edition = "2021"
++
++                [dependencies]
++                low = { path = "../low" }
++            "#,
++        )
++        .file("middle/src/lib.rs", middle)
++        .file("low/Cargo.toml", &basic_manifest("low", "0.0.1"))
++        .file("low/src/lib.rs", low)
++        .build()
++}
++
++const LOW: &str = "pub fn number() -> i32 { private() }\nfn private() -> i32 { 1 }\n";
++const MIDDLE: &str = "pub fn middle() -> i32 { low::number() }\n";
++const MAIN: &str = r#"fn main() { println!("{}", middle::middle()); }"#;
++
++#[cargo_test]
++fn private_body() {
++    let p = chain(LOW, MIDDLE, MAIN);
++    p.cargo("run").with_stdout_data(str!["1\n"]).run();
++
++    p.change_file("low/src/lib.rs", &LOW.replace("{ 1 }", "{\n    2\n}"));
++    p.cargo("run")
++        .with_stdout_data(str!["2\n"])
++        .with_stderr_data(str![[r#"
++[COMPILING] low v0.0.1 ([ROOT]/foo/low)
++[COMPILING] foo v0.0.1 ([ROOT]/foo)
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++[RUNNING] `target/debug/foo[EXE]`
++
++"#]])
++        .run();
++
++    p.cargo("build")
++        .with_stderr_data(str![[r#"
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++
++"#]])
++        .run();
++}
++
++#[cargo_test]
++fn check_private_body() {
++    let p = chain(LOW, MIDDLE, MAIN);
++    p.cargo("check").run();
++
++    p.change_file("low/src/lib.rs", &LOW.replace("{ 1 }", "{ 2 }"));
++    p.cargo("check")
++        .with_stderr_data(str![[r#"
++[CHECKING] low v0.0.1 ([ROOT]/foo/low)
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++
++"#]])
++        .run();
++}
++
++#[cargo_test]
++fn signature() {
++    let p = chain(LOW, MIDDLE, MAIN);
++    p.cargo("build").run();
++
++    p.change_file("low/src/lib.rs", &LOW.replace("i32", "i64"));
++    p.cargo("build")
++        .with_status(101)
++        .with_stderr_data(str![[r#"
++...
++[ERROR] could not compile `middle` (lib) due to 1 previous error
++...
++"#]])
++        .run();
++}
++
++#[cargo_test]
++fn generic_body() {
++    let low = "pub fn used<T: Into<i32>>(x: T) -> i32 { x.into() + 1 }\n\
++               pub fn unused<T: Into<i32>>(x: T) -> i32 { x.into() + 1 }\n";
++    let middle = "pub fn middle() -> i32 { low::used(1i8) }\n";
++    let p = chain(low, middle, MAIN);
++    p.cargo("run").with_stdout_data(str!["2\n"]).run();
++
++    p.change_file("low/src/lib.rs", &low.replace("+ 1 }\npub", "+ 5 }\npub"));
++    p.cargo("run")
++        .with_stdout_data(str!["6\n"])
++        .with_stderr_data(str![[r#"
++[COMPILING] low v0.0.1 ([ROOT]/foo/low)
++[COMPILING] middle v0.0.1 ([ROOT]/foo/middle)
++[COMPILING] foo v0.0.1 ([ROOT]/foo)
++...
++"#]])
++        .run();
++
++    let low = low.replace("+ 1 }\npub", "+ 5 }\npub").replace("+ 1 }\n", "+ 7 }\n");
++    p.change_file("low/src/lib.rs", &low);
++    p.cargo("build")
++        .with_stderr_data(str![[r#"
++[COMPILING] low v0.0.1 ([ROOT]/foo/low)
++[COMPILING] foo v0.0.1 ([ROOT]/foo)
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++
++"#]])
++        .run();
++}
++
++/// The binary doesn't depend directly on the crate that has changed, and what's in between is older.
++#[cargo_test]
++fn dependency_built_first() {
++    let p = chain(LOW, MIDDLE, MAIN);
++    p.cargo("run").with_stdout_data(str!["1\n"]).run();
++
++    p.change_file("low/src/lib.rs", &LOW.replace("{ 1 }", "{ 2 }"));
++    p.cargo("build -p low").run();
++    p.cargo("build -p middle")
++        .with_stderr_data(str![[r#"
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++
++"#]])
++        .run();
++    p.cargo("run")
++        .with_stdout_data(str!["2\n"])
++        .with_stderr_data(str![[r#"
++[COMPILING] foo v0.0.1 ([ROOT]/foo)
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++[RUNNING] `target/debug/foo[EXE]`
++
++"#]])
++        .run();
++}
++
++#[cargo_test]
++fn warnings_are_replayed() {
++    let middle = "pub fn middle() -> i32 { let unused = 1; low::number() }\n";
++    let p = chain(LOW, middle, MAIN);
++    p.cargo("build").run();
++
++    p.change_file("low/src/lib.rs", &LOW.replace("{ 1 }", "{ 2 }"));
++    p.cargo("build")
++        .with_stderr_data(str![[r#"
++[COMPILING] low v0.0.1 ([ROOT]/foo/low)
++[WARNING] unused variable: `unused`
++...
++[WARNING] `middle` (lib) generated 1 warning[..]
++[COMPILING] foo v0.0.1 ([ROOT]/foo)
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++
++"#]])
++        .run();
++}
++
++#[cargo_test]
++fn proc_macro_helper() {
++    let p = project()
++        .file(
++            "Cargo.toml",
++            r#"
++                [package]
++                name = "foo"
++                version = "0.0.1"
++                edition = "2021"
++
++                [dependencies]
++                mac = { path = "mac" }
++            "#,
++        )
++        .file(
++            "src/main.rs",
++            r#"fn main() { println!("{}", mac::number!()); }"#,
++        )
++        .file(
++            "mac/Cargo.toml",
++            r#"
++                [package]
++                name = "mac"
++                version = "0.0.1"
++                edition = "2021"
++
++                [lib]
++                proc-macro = true
++
++                [dependencies]
++                low = { path = "../low" }
++            "#,
++        )
++        .file(
++            "mac/src/lib.rs",
++            r#"
++                #[proc_macro]
++                pub fn number(_: proc_macro::TokenStream) -> proc_macro::TokenStream {
++                    low::number().to_string().parse().unwrap()
++                }
++            "#,
++        )
++        .file("low/Cargo.toml", &basic_manifest("low", "0.0.1"))
++        .file("low/src/lib.rs", LOW)
++        .build();
++    p.cargo("run").with_stdout_data(str!["1\n"]).run();
++
++    p.change_file("low/src/lib.rs", &LOW.replace("{ 1 }", "{ 2 }"));
++    p.cargo("run").with_stdout_data(str!["2\n"]).run();
++}
+diff --git a/src/tools/cargo/tests/testsuite/main.rs b/src/tools/cargo/tests/testsuite/main.rs
+index c730427..ca2e47c 100644
+--- a/src/tools/cargo/tests/testsuite/main.rs
++++ b/src/tools/cargo/tests/testsuite/main.rs
+@@ -121,6 +121,7 @@ mod https;
+ mod inheritable_workspace_fields;
+ mod install;
+ mod install_upgrade;
++mod interface;
+ mod jobserver;
+ mod lints;
+ mod lints_table;

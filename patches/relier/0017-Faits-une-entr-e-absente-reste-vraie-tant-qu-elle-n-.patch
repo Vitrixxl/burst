@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: rustc-rapide <rustc-rapide@localhost>
-Date: Wed, 30 Dec 2026 10:02:28 +0100
+Date: Wed, 30 Dec 2026 10:50:13 +0100
 Subject: [PATCH] =?UTF-8?q?Faits=20:=20une=20entr=C3=A9e=20absente=20reste?=
  =?UTF-8?q?=20vraie=20tant=20qu'elle=20n'appara=C3=AEt=20pas=20;=20un=20fa?=
  =?UTF-8?q?it=20inconnu=20n'est=20plus=20oubli=C3=A9=20au=20build=20suivan?=
@@ -9,6 +9,9 @@ MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
+Demander une entrée qui n'est pas dans une table donnait un fait inconnu, donc une crate recompilée à chaque fois. La position d'une définition cachée que les métadonnées mentionnent est maintenant un fait comme les autres. Et un fait inconnu disparaissait de la liste à la session suivante, si la crate en amont n'avait pas changé : la crate pouvait ensuite être sautée à tort.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  compiler/rustc_crate_store/src/cstore.rs      |  9 +--
  .../rustc_metadata/src/rmeta/interface.rs     | 59 +++++++++++++------
@@ -217,10 +220,10 @@ index 7d8dd93..f178ea8 100644
          Some(cnum)
      }
 diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
-index 72313ad..c7dd6fb 100644
+index 8352510..231b477 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/interface.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
-@@ -39,10 +39,12 @@ const INTERFACE_OFFSET: usize = 8 + 8 + 8 + 16;
+@@ -36,10 +36,12 @@ const INTERFACE_OFFSET: usize = 8 + 8 + 8 + 16;
  /// The interface hash, the position of the facts and the identifier of the crate.
  const INTERFACE_LEN: usize = 16 + 8 + 8;
  
@@ -235,7 +238,7 @@ index 72313ad..c7dd6fb 100644
  
  /// Whether to find out what this unit observes of its dependencies, and the ones that depend on it observe of it.
  pub fn is_tracked(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> bool {
-@@ -209,10 +211,11 @@ impl InterfaceCheck {
+@@ -192,10 +194,11 @@ impl InterfaceCheck {
                  return Some(format!("{path:?}, unreadable"));
              };
              for (key, value) in &used.facts {

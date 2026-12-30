@@ -1,0 +1,331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:33:06 +0100
+Subject: [PATCH] =?UTF-8?q?Internement=20des=20types=20:=20les=20derniers?=
+ =?UTF-8?q?=20trouv=C3=A9s=20=C3=A0=20port=C3=A9e=20de=20main?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Trois ratés de cache à la file par type, prédicat ou liste d'arguments : un quart du typage d'une grosse crate. Une petite
+table qui tient dans le cache du processeur passe devant, et la valeur est toujours comparée.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../rustc_data_structures/src/interned_set.rs | 116 ++++++++++++++++++
+ .../src/interned_set/tests.rs                 |  44 +++++++
+ compiler/rustc_data_structures/src/lib.rs     |   1 +
+ compiler/rustc_data_structures/src/sharded.rs |  13 +-
+ compiler/rustc_middle/src/ty/context.rs       |  57 ++++-----
+ 5 files changed, 199 insertions(+), 32 deletions(-)
+ create mode 100644 compiler/rustc_data_structures/src/interned_set.rs
+ create mode 100644 compiler/rustc_data_structures/src/interned_set/tests.rs
+
+diff --git a/compiler/rustc_data_structures/src/interned_set.rs b/compiler/rustc_data_structures/src/interned_set.rs
+new file mode 100644
+index 0000000..185fe9e
+--- /dev/null
++++ b/compiler/rustc_data_structures/src/interned_set.rs
+@@ -0,0 +1,116 @@
++use std::borrow::Borrow;
++use std::hash::Hash;
++use std::marker::PhantomData;
++use std::ops::Deref;
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++use std::{iter, mem, ptr};
++
++use crate::sharded::{ShardedHashMap, make_hash};
++
++/// The set of all of the values of an interner. `K` is a reference to one.
++///
++/// A big crate has millions of types, so finding one in the hash table is three cache misses in a row: the control bytes,
++/// the bucket, and the type itself. But the same few are asked for again and again, so the last ones that were found are in
++/// a small table, which is looked at first.
++pub struct InternedSet<K> {
++    all: ShardedHashMap<K, ()>,
++    /// The place of a value is given by its hash. Empty, or a power of two.
++    recent: Box<[Recent]>,
++    marker: PhantomData<K>,
++}
++
++#[derive(Default)]
++struct Recent {
++    hash: AtomicU64,
++    /// The address in a `K`, or zero.
++    ///
++    /// Another thread may replace the two fields in between, so all that they tell is which value is worth a look.
++    address: AtomicUsize,
++}
++
++impl<K: Eq + Hash + Copy> InternedSet<K> {
++    /// `recent` is how many of the last values to have at hand: a power of two, or zero for a set that is not worth it.
++    pub fn new(capacity: usize, recent: usize) -> Self {
++        assert!(recent == 0 || recent.is_power_of_two());
++        InternedSet {
++            all: ShardedHashMap::with_capacity(capacity),
++            recent: iter::repeat_with(Recent::default).take(recent).collect(),
++            marker: PhantomData,
++        }
++    }
++
++    #[inline]
++    fn find_recent<Q: ?Sized + Eq>(&self, hash: u64, value: &Q) -> Option<K>
++    where
++        K: Borrow<Q>,
++    {
++        let recent = self.recent.get(self.place(hash))?;
++        if recent.hash.load(Ordering::Relaxed) != hash {
++            return None;
++        }
++        // This goes with the `Release` in `remember`: what the value holds was written before.
++        let address = recent.address.load(Ordering::Acquire);
++        if address == 0 {
++            return None;
++        }
++        let pointer = ptr::with_exposed_provenance_mut::<()>(address);
++        // SAFETY: `remember` got it from a `K`, and those stay valid as long as the set.
++        let key = unsafe { mem::transmute_copy::<*mut (), K>(&pointer) };
++        (key.borrow() == value).then_some(key)
++    }
++
++    #[inline]
++    fn remember(&self, hash: u64, key: K) {
++        const { assert!(size_of::<K>() == size_of::<*mut ()>()) };
++        if let Some(recent) = self.recent.get(self.place(hash)) {
++            // SAFETY: Both are a single pointer: `K` is a reference to something that has a thin one.
++            let pointer = unsafe { mem::transmute_copy::<K, *mut ()>(&key) };
++            recent.hash.store(hash, Ordering::Relaxed);
++            recent.address.store(pointer.expose_provenance(), Ordering::Release);
++        }
++    }
++
++    #[inline]
++    fn place(&self, hash: u64) -> usize {
++        hash as usize & self.recent.len().wrapping_sub(1)
++    }
++
++    #[inline]
++    pub fn intern_ref<Q: ?Sized + Hash + Eq>(&self, value: &Q, make: impl FnOnce() -> K) -> K
++    where
++        K: Borrow<Q>,
++    {
++        let hash = make_hash(value);
++        if let Some(key) = self.find_recent(hash, value) {
++            return key;
++        }
++        let key = self.all.intern_ref_with_hash(hash, value, make);
++        self.remember(hash, key);
++        key
++    }
++
++    #[inline]
++    pub fn intern<Q: Hash + Eq>(&self, value: Q, make: impl FnOnce(Q) -> K) -> K
++    where
++        K: Borrow<Q>,
++    {
++        let hash = make_hash(&value);
++        if let Some(key) = self.find_recent(hash, &value) {
++            return key;
++        }
++        let key = self.all.intern_with_hash(hash, value, make);
++        self.remember(hash, key);
++        key
++    }
++}
++
++impl<K> Deref for InternedSet<K> {
++    type Target = ShardedHashMap<K, ()>;
++
++    fn deref(&self) -> &Self::Target {
++        &self.all
++    }
++}
++
++#[cfg(test)]
++mod tests;
+diff --git a/compiler/rustc_data_structures/src/interned_set/tests.rs b/compiler/rustc_data_structures/src/interned_set/tests.rs
+new file mode 100644
+index 0000000..144529b
+--- /dev/null
++++ b/compiler/rustc_data_structures/src/interned_set/tests.rs
+@@ -0,0 +1,44 @@
++use std::hash::Hasher;
++
++use super::*;
++use crate::fx::FxHashMap;
++
++/// A value whose hash says little, so that different ones share a place, and even a hash.
++#[derive(PartialEq, Eq, Debug)]
++struct Value(u32);
++
++impl Hash for Value {
++    fn hash<H: Hasher>(&self, state: &mut H) {
++        (self.0 % 50).hash(state)
++    }
++}
++
++#[derive(Copy, Clone, PartialEq, Eq, Hash)]
++struct Key(&'static Value);
++
++impl Borrow<Value> for Key {
++    fn borrow(&self) -> &Value {
++        self.0
++    }
++}
++
++#[test]
++fn one_key_per_value() {
++    for recent in [0, 1, 16, 1024] {
++        let set = InternedSet::<Key>::new(10, recent);
++        let mut known = FxHashMap::<u32, *const Value>::default();
++        let mut n = 1u32;
++        for i in 0..20_000 {
++            n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
++            let n = (n >> 16) % 300;
++            let key = if i % 2 == 0 {
++                set.intern(Value(n), |value| Key(Box::leak(Box::new(value))))
++            } else {
++                set.intern_ref(&Value(n), || Key(Box::leak(Box::new(Value(n)))))
++            };
++            assert_eq!(*key.0, Value(n));
++            assert!(ptr::eq(key.0, *known.entry(n).or_insert(key.0)));
++        }
++        assert_eq!(set.len(), known.len());
++    }
++}
+diff --git a/compiler/rustc_data_structures/src/lib.rs b/compiler/rustc_data_structures/src/lib.rs
+index 35fec6a..d905deb 100644
+--- a/compiler/rustc_data_structures/src/lib.rs
++++ b/compiler/rustc_data_structures/src/lib.rs
+@@ -62,6 +62,7 @@ pub mod frozen;
+ pub mod fx;
+ pub mod graph;
+ pub mod intern;
++pub mod interned_set;
+ pub mod jobserver;
+ pub mod marker;
+ pub mod memmap;
+diff --git a/compiler/rustc_data_structures/src/sharded.rs b/compiler/rustc_data_structures/src/sharded.rs
+index 022d837..0ea6b75 100644
+--- a/compiler/rustc_data_structures/src/sharded.rs
++++ b/compiler/rustc_data_structures/src/sharded.rs
+@@ -211,13 +211,18 @@ impl<K: Eq + Hash, V> ShardedHashMap<K, V> {
+ }
+ 
+ impl<K: Eq + Hash + Copy> ShardedHashMap<K, ()> {
++    /// `hash` is what [`make_hash`] gives for `value`.
+     #[inline]
+-    pub fn intern_ref<Q: ?Sized>(&self, value: &Q, make: impl FnOnce() -> K) -> K
++    pub(crate) fn intern_ref_with_hash<Q: ?Sized>(
++        &self,
++        hash: u64,
++        value: &Q,
++        make: impl FnOnce() -> K,
++    ) -> K
+     where
+         K: Borrow<Q>,
+         Q: Hash + Eq,
+     {
+-        let hash = make_hash(value);
+         let mut shard = self.lock_shard_by_hash(hash);
+ 
+         match table_entry(&mut shard, hash, value) {
+@@ -230,13 +235,13 @@ impl<K: Eq + Hash + Copy> ShardedHashMap<K, ()> {
+         }
+     }
+ 
++    /// `hash` is what [`make_hash`] gives for `value`.
+     #[inline]
+-    pub fn intern<Q>(&self, value: Q, make: impl FnOnce(Q) -> K) -> K
++    pub(crate) fn intern_with_hash<Q>(&self, hash: u64, value: Q, make: impl FnOnce(Q) -> K) -> K
+     where
+         K: Borrow<Q>,
+         Q: Hash + Eq,
+     {
+-        let hash = make_hash(&value);
+         let mut shard = self.lock_shard_by_hash(hash);
+ 
+         match table_entry(&mut shard, hash, &value) {
+diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
+index 32556ca..58bad21 100644
+--- a/compiler/rustc_middle/src/ty/context.rs
++++ b/compiler/rustc_middle/src/ty/context.rs
+@@ -23,8 +23,9 @@ use rustc_crate_store::{CrateStoreDyn, Untracked};
+ use rustc_data_structures::defer;
+ use rustc_data_structures::fx::FxHashMap;
+ use rustc_data_structures::intern::Interned;
++use rustc_data_structures::interned_set;
+ use rustc_data_structures::profiling::SelfProfilerRef;
+-use rustc_data_structures::sharded::{IntoPointer, ShardedHashMap};
++use rustc_data_structures::sharded::IntoPointer;
+ use rustc_data_structures::stable_hash::StableHash;
+ use rustc_data_structures::steal::Steal;
+ use rustc_data_structures::sync::{
+@@ -132,7 +133,7 @@ impl<'tcx> rustc_type_ir::inherent::Span<TyCtxt<'tcx>> for Span {
+     }
+ }
+ 
+-type InternedSet<'tcx, T> = ShardedHashMap<InternedInSet<'tcx, T>, ()>;
++type InternedSet<'tcx, T> = interned_set::InternedSet<InternedInSet<'tcx, T>>;
+ 
+ pub struct CtxtInterners<'tcx> {
+     /// The arena that types, regions, etc. are allocated from.
+@@ -179,32 +180,32 @@ impl<'tcx> CtxtInterners<'tcx> {
+             // local perf runs. To get the interner sizes, insert `eprintln` printing the size of
+             // the interner in functions like `intern_ty`. Bigger benchmarks tend to give more
+             // accurate ratios, so use something like `x perf eprintln --includes cargo`.
+-            type_: InternedSet::with_capacity(N * 16),
+-            const_lists: InternedSet::with_capacity(N * 4),
+-            args: InternedSet::with_capacity(N * 4),
+-            type_lists: InternedSet::with_capacity(N * 4),
+-            region: InternedSet::with_capacity(N * 4),
+-            poly_existential_predicates: InternedSet::with_capacity(N / 4),
+-            canonical_var_kinds: InternedSet::with_capacity(N / 2),
+-            predicate: InternedSet::with_capacity(N),
+-            clauses: InternedSet::with_capacity(N),
+-            projs: InternedSet::with_capacity(N * 4),
+-            place_elems: InternedSet::with_capacity(N * 2),
+-            const_: InternedSet::with_capacity(N * 2),
+-            pat: InternedSet::with_capacity(N),
+-            const_allocation: InternedSet::with_capacity(N),
+-            bound_variable_kinds: InternedSet::with_capacity(N * 2),
+-            layout: InternedSet::with_capacity(N),
+-            adt_def: InternedSet::with_capacity(N),
+-            external_constraints: InternedSet::with_capacity(N),
+-            predefined_opaques_in_body: InternedSet::with_capacity(N),
+-            fields: InternedSet::with_capacity(N * 4),
+-            local_def_ids: InternedSet::with_capacity(N),
+-            captures: InternedSet::with_capacity(N),
+-            valtree: InternedSet::with_capacity(N),
+-            patterns: InternedSet::with_capacity(N),
+-            outlives: InternedSet::with_capacity(N),
+-            canonical_inputs: InternedSet::with_capacity(N),
++            type_: InternedSet::new(N * 16, 4096),
++            const_lists: InternedSet::new(N * 4, 0),
++            args: InternedSet::new(N * 4, 4096),
++            type_lists: InternedSet::new(N * 4, 1024),
++            region: InternedSet::new(N * 4, 256),
++            poly_existential_predicates: InternedSet::new(N / 4, 0),
++            canonical_var_kinds: InternedSet::new(N / 2, 0),
++            predicate: InternedSet::new(N, 4096),
++            clauses: InternedSet::new(N, 256),
++            projs: InternedSet::new(N * 4, 0),
++            place_elems: InternedSet::new(N * 2, 256),
++            const_: InternedSet::new(N * 2, 256),
++            pat: InternedSet::new(N, 0),
++            const_allocation: InternedSet::new(N, 0),
++            bound_variable_kinds: InternedSet::new(N * 2, 64),
++            layout: InternedSet::new(N, 0),
++            adt_def: InternedSet::new(N, 0),
++            external_constraints: InternedSet::new(N, 0),
++            predefined_opaques_in_body: InternedSet::new(N, 0),
++            fields: InternedSet::new(N * 4, 0),
++            local_def_ids: InternedSet::new(N, 0),
++            captures: InternedSet::new(N, 0),
++            valtree: InternedSet::new(N, 0),
++            patterns: InternedSet::new(N, 0),
++            outlives: InternedSet::new(N, 0),
++            canonical_inputs: InternedSet::new(N, 0),
+         }
+     }
+ 

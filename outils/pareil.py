@@ -10,7 +10,8 @@ if len(sys.argv) > 2 and sys.argv[1] == "--enrobe":  # appelé par Cargo à la p
         o = f"{os.environ['PAREIL']}/{j}-{k}"; os.makedirs(o); b = list(a); b[b.index("--out-dir") + 1] = o
         for i, x in enumerate(b):
             if x.startswith("incremental="): del b[i-1:i+1]; break
-        r = subprocess.run([*b, "-Zunstable-options", "-Zno-codegen", f"--jobs-frontend={j}"], capture_output=True, text=True, env={**os.environ, "RUSTC_BOOTSTRAP": "1"})
+        r = subprocess.run([*os.environ.get("PAREIL_PERF", "").split(), *b, "-Zunstable-options", *(["-Zno-codegen"] if not os.environ.get("PAREIL_CODE") else ["-Cincremental=" + o + "/inc"]), *([f"--jobs-frontend={j}"] if not os.environ.get("PAREIL_AIDES") else []), *os.environ.get("PAREIL_PLUS", "").split()], capture_output=True, text=True, env={**os.environ, "RUSTC_BOOTSTRAP": "1", **({"RUSTC_JOBS_FRONTEND": j} if os.environ.get("PAREIL_AIDES") else {})})
+        if os.environ.get("PAREIL_PLUS"): open(o + "/dit", "w").write(r.stdout + r.stderr)
         if r.returncode: return f"ÉCHEC {r.stderr[-600:]}"
         return hashlib.md5(open(glob.glob(o + "/*.rmeta")[0], "rb").read()).hexdigest()[:12]
     for j in os.environ["PAREIL_FILS"].split(","):

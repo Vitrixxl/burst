@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:54:55 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20ne=20garder=20de=20quoi=20relier=20?=
+ =?UTF-8?q?que=20si=20une=20d=C3=A9pendance=20locale=20peut=20changer?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Et deux essais corrigés.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/src/compiler/relink.rs       | 3 +++
+ src/tools/cargo/tests/testsuite/interface.rs | 4 +++-
+ src/tools/cargo/tests/testsuite/relink.rs    | 4 ++--
+ 3 files changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/src/tools/cargo/src/compiler/relink.rs b/src/tools/cargo/src/compiler/relink.rs
+index 6d13558..0638313 100644
+--- a/src/tools/cargo/src/compiler/relink.rs
++++ b/src/tools/cargo/src/compiler/relink.rs
+@@ -47,8 +47,11 @@ pub fn is_relinkable(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> bool {
+         }
+         _ => false,
+     };
++    // Without a dependency that can change in this way, that never happens.
++    let mut deps = build_runner.unit_deps(unit).iter();
+     links
+         && fingerprint::can_track(build_runner, unit)
++        && deps.any(|dep| fingerprint::is_tracked(build_runner, &dep.unit))
+         // The object files are also in the directory for incremental compilation. When there is none, they take some space,
+         // for nothing on a machine that builds everything only once.
+         && (unit.profile.incremental || !is_ci())
+diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
+index a6541b3..caea879 100644
+--- a/src/tools/cargo/tests/testsuite/interface.rs
++++ b/src/tools/cargo/tests/testsuite/interface.rs
+@@ -349,7 +349,9 @@ fn closure_in_private_body() {
+                }\n\
+                impl<T> Shape for &T {}\n\
+                impl<'a, 'b, T, U> Shape for (&'a T, &'b U) {}\n\
+-               pub async fn later<'a, 'b>(x: &'a i32, y: &'b i32) -> i32 { *x + *y }\n";
++               pub fn iter<'a, 'b>(x: &'a [i32], y: &'b i32) -> impl Iterator<Item = i32> + use<'a, 'b> {\n\
++                   x.iter().map(move |x| x + y)\n\
++               }\n";
+     let p = chain(low, MIDDLE, MAIN);
+     p.cargo("build").run();
+ 
+diff --git a/src/tools/cargo/tests/testsuite/relink.rs b/src/tools/cargo/tests/testsuite/relink.rs
+index f5328e1..c9b7d62 100644
+--- a/src/tools/cargo/tests/testsuite/relink.rs
++++ b/src/tools/cargo/tests/testsuite/relink.rs
+@@ -128,7 +128,7 @@ fn tests_and_examples() {
+     p.change_file("low/src/lib.rs", &LOW.replace("{ 1 }", "{ 2 }"));
+     logged(&p, "test")
+         .with_stderr_contains("[..]linked again: [..]link-test-lib-foo[..]")
+-        .with_stderr_contains("[..]linked again: [..]link-test-test-it[..]")
++        .with_stderr_contains("[..]linked again: [..]link-test-integration-test-it[..]")
+         .with_stderr_contains("[..]linked again: [..]link-example-ex[..]")
+         .run();
+ 
+@@ -138,7 +138,7 @@ fn tests_and_examples() {
+         .with_status(101)
+         .with_stdout_contains("test unit ... FAILED")
+         .with_stdout_contains("test it ... FAILED")
+-        .with_stderr_contains("[..]linked again: [..]link-test-test-it[..]")
++        .with_stderr_contains("[..]linked again: [..]link-test-integration-test-it[..]")
+         .run();
+ }
+ 

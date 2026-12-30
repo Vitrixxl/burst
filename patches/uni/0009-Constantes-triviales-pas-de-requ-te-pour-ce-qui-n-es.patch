@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Tue, 29 Dec 2026 14:38:53 +0100
+Subject: [PATCH] =?UTF-8?q?Constantes=20triviales=20:=20pas=20de=20requ?=
+ =?UTF-8?q?=C3=AAte=20pour=20ce=20qui=20n'est=20pas=20une=20constante?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Son résultat, « non », était enregistré puis relu du disque pour chaque fonction de la crate.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_middle/src/ty/context.rs | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
+index 38077b8..6fab35e 100644
+--- a/compiler/rustc_middle/src/ty/context.rs
++++ b/compiler/rustc_middle/src/ty/context.rs
+@@ -2948,7 +2948,9 @@ impl<'tcx> TyCtxt<'tcx> {
+ 
+     pub fn is_trivial_const(self, def_id: impl IntoQueryKey<DefId>) -> bool {
+         let def_id = def_id.into_query_key();
+-        self.trivial_const(def_id).is_some()
++        // Not worth a query for each function: its result would have to be saved, and loaded again in the next session.
++        matches!(self.def_kind(def_id), DefKind::Const | DefKind::AssocConst | DefKind::AnonConst)
++            && self.trivial_const(def_id).is_some()
+     }
+ 
+     /// Whether this def is one of the special bin crate entrypoint functions that must have a

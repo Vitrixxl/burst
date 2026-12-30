@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:50:13 +0100
+Subject: [PATCH] Cargo : ne plus attendre le disque pour noter quand les
+ paquets ont servi
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Au premier build après cinq minutes, SQLite faisait quatre fsync, en tenant le verrou global : jusqu'à des secondes quand le disque écrit encore le build précédent. Une base abîmée par une coupure de courant est refaite.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../src/workspace/global_cache_tracker.rs     | 44 +++++++++++++++++--
+ 1 file changed, 40 insertions(+), 4 deletions(-)
+
+diff --git a/src/tools/cargo/src/workspace/global_cache_tracker.rs b/src/tools/cargo/src/workspace/global_cache_tracker.rs
+index 27adaa6..530e72c 100644
+--- a/src/tools/cargo/src/workspace/global_cache_tracker.rs
++++ b/src/tools/cargo/src/workspace/global_cache_tracker.rs
+@@ -355,9 +355,25 @@ impl GlobalCacheTracker {
+         // provide user feedback) rather than blocking inside sqlite
+         // (which by default has a short timeout).
+         let db_path = gctx.assert_package_cache_locked(CacheLockMode::DownloadExclusive, &db_path);
+-        let mut conn = Connection::open(db_path)?;
+-        conn.pragma_update(None, "foreign_keys", true)?;
+-        sqlite::migrate(&mut conn, &migrations())?;
++        let open = || -> CargoResult<Connection> {
++            let mut conn = Connection::open(db_path)?;
++            conn.pragma_update(None, "foreign_keys", true)?;
++            // By default a transaction isn't over until it is on the disk, which can
++            // take seconds when that is busy with the output of the previous build,
++            // while other instances of Cargo wait for the lock. It's not worth it: all
++            // that a power failure can damage is some dates, see `is_corrupt_error`.
++            conn.pragma_update(None, "synchronous", "OFF")?;
++            sqlite::migrate(&mut conn, &migrations())?;
++            Ok(conn)
++        };
++        let conn = match open() {
++            Err(e) if is_corrupt_error(&e) => {
++                tracing::debug!(target: "gc", "starting over: {e:?}");
++                paths::remove_file(db_path)?;
++                open()?
++            }
++            result => result?,
++        };
+         Ok(GlobalCacheTracker {
+             conn,
+             auto_gc_checked_this_session: false,
+@@ -1622,7 +1638,16 @@ impl DeferredGlobalLastUse {
+ 
+     fn save_with_gctx(&mut self, gctx: &GlobalContext) -> CargoResult<()> {
+         let mut tracker = gctx.global_cache_tracker()?;
+-        self.save(&mut tracker)
++        let result = self.save(&mut tracker);
++        if let Err(e) = &result
++            && is_corrupt_error(e)
++        {
++            // It wasn't obvious when it was opened. The next command starts over.
++            tracing::debug!(target: "gc", "removing: {e:?}");
++            self.clear();
++            return paths::remove_file(GlobalCacheTracker::db_path(gctx).into_path_unlocked());
++        }
++        result
+     }
+ 
+     /// Flushes all of the `registry_index_timestamps` to the database,
+@@ -1822,6 +1847,17 @@ pub fn is_silent_error(e: &anyhow::Error) -> bool {
+     false
+ }
+ 
++/// Whether the database is damaged. What it contains is only used to find out what
++/// can be deleted, and is found again in time.
++fn is_corrupt_error(e: &anyhow::Error) -> bool {
++    e.downcast_ref::<rusqlite::Error>().is_some_and(|e| {
++        matches!(
++            e.sqlite_error_code(),
++            Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
++        )
++    })
++}
++
+ /// Returns the disk usage for a git checkout directory.
+ #[tracing::instrument]
+ fn du_git_checkout(path: &Path) -> CargoResult<u64> {

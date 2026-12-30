@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:28:20 +0100
+Subject: [PATCH] =?UTF-8?q?Essais=20de=20Cargo=20:=20une=20fermeture=20ajo?=
+ =?UTF-8?q?ut=C3=A9e=20ne=20fait=20pas=20recompiler=20les=20crates=20qui?=
+ =?UTF-8?q?=20d=C3=A9pendent=20de=20celle-ci?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/tests/testsuite/interface.rs | 36 ++++++++++++++++++++
+ 1 file changed, 36 insertions(+)
+
+diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
+index d835c5c..a6541b3 100644
+--- a/src/tools/cargo/tests/testsuite/interface.rs
++++ b/src/tools/cargo/tests/testsuite/interface.rs
+@@ -334,3 +334,39 @@ fn proc_macro_helper_behind_reexport() {
+     p.change_file("low/src/lib.rs", &LOW.replace("{ 1 }", "{ 2 }"));
+     p.cargo("run").with_stdout_data("2\n").run();
+ }
++
++/// A closure changes the numbers that rustc gives to the definitions that come after it. That must not show, although some of
++/// what it writes comes from hash tables.
++#[cargo_test]
++fn closure_in_private_body() {
++    let low = "pub fn number() -> i32 { private() }\n\
++               fn private() -> i32 { 1 }\n\
++               pub trait Shape {\n\
++                   fn one(&self) -> i32 { 1 }\n\
++                   fn two(&self) -> i32 { 2 }\n\
++                   fn three(&self) -> i32 { 3 }\n\
++                   fn four(&self) -> i32 { 4 }\n\
++               }\n\
++               impl<T> Shape for &T {}\n\
++               impl<'a, 'b, T, U> Shape for (&'a T, &'b U) {}\n\
++               pub async fn later<'a, 'b>(x: &'a i32, y: &'b i32) -> i32 { *x + *y }\n";
++    let p = chain(low, MIDDLE, MAIN);
++    p.cargo("build").run();
++
++    // The first time comes after a build from nothing, the next ones use the incremental cache.
++    for body in ["{ (|| 1)() }", "{ (|| (|| 2)())() }", "{ 3 }"] {
++        let private = |body| format!("fn private() -> i32 {body}\n");
++        p.change_file(
++            "low/src/lib.rs",
++            &low.replace(&private("{ 1 }"), &private(body)),
++        );
++        p.cargo("build")
++            .with_stderr_data(str![[r#"
++[COMPILING] low v0.0.1 ([ROOT]/foo/low)
++[COMPILING] foo v0.0.1 ([ROOT]/foo)
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++
++"#]])
++            .run();
++    }
++}

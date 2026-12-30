@@ -1,0 +1,499 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:56:34 +0100
+Subject: [PATCH] =?UTF-8?q?Macros=20proc=C3=A9durales=20:=20noter=20les=20?=
+ =?UTF-8?q?fichiers,=20les=20variables=20et=20les=20processus=20dont=20ell?=
+ =?UTF-8?q?es=20se=20servent?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Pendant qu'une macro s'exécute, les fonctions de la libc que rustc remplace (open64, statx, getenv, fork…) notent ce qu'elle
+regarde. C'est écrit dans le dep-info d'une crate relogeable, pour que Cargo sache si le résultat serait le même ailleurs.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc/src/main.rs              |   3 +
+ compiler/rustc/src/watch.rs             | 245 ++++++++++++++++++++++++
+ compiler/rustc_driver_impl/src/lib.rs   |   1 +
+ compiler/rustc_expand/src/lib.rs        |   1 +
+ compiler/rustc_expand/src/proc_macro.rs |  42 ++--
+ compiler/rustc_expand/src/watch.rs      | 102 ++++++++++
+ 6 files changed, 374 insertions(+), 20 deletions(-)
+ create mode 100644 compiler/rustc/src/watch.rs
+ create mode 100644 compiler/rustc_expand/src/watch.rs
+
+diff --git a/compiler/rustc/src/main.rs b/compiler/rustc/src/main.rs
+index 4966db3..91c12ab 100644
+--- a/compiler/rustc/src/main.rs
++++ b/compiler/rustc/src/main.rs
+@@ -3,6 +3,8 @@
+ // Several crates are depended upon but unused so that they are present in the sysroot
+ #![expect(unused_crate_dependencies)]
+ 
++mod watch;
++
+ use std::process::ExitCode;
+ 
+ // A note about jemalloc: rustc uses jemalloc when built for CI and
+@@ -37,5 +39,6 @@ rustc_driver::override_c_allocator_in_binary!();
+ 
+ fn main() -> ExitCode {
+     let_freed_memory_be_released();
++    watch::install();
+     rustc_driver::main()
+ }
+diff --git a/compiler/rustc/src/watch.rs b/compiler/rustc/src/watch.rs
+new file mode 100644
+index 0000000..6cfdddb
+--- /dev/null
++++ b/compiler/rustc/src/watch.rs
+@@ -0,0 +1,245 @@
++//! Functions that replace those of the C library, for the whole process, to know what procedural macros look at. See
++//! `rustc_expand::watch`.
++//!
++//! The dynamic linker prefers the symbols of the executable to those of libraries. The linker exports them because the libraries
++//! that we're linked to need them, as for `malloc`. Outside of macros, they do exactly the same thing as the original ones.
++
++#[cfg(all(
++    target_os = "linux",
++    target_env = "gnu",
++    any(target_arch = "x86_64", target_arch = "aarch64")
++))]
++mod imp {
++    use std::ffi::{CStr, OsStr, c_char, c_int, c_long, c_uint, c_void};
++    use std::os::unix::ffi::OsStrExt;
++    use std::path::PathBuf;
++    use std::sync::atomic::{AtomicPtr, Ordering};
++
++    use rustc_driver::macro_watch::{IS_INSTALLED, Seen, is_active, note};
++
++    const AT_FDCWD: c_int = -100;
++    const AT_SYMLINK_NOFOLLOW: c_int = 0x100;
++    const RTLD_NEXT: *mut c_void = -1isize as *mut c_void;
++
++    #[cfg(target_arch = "x86_64")]
++    mod nr {
++        pub(super) const OPENAT: i64 = 257;
++        pub(super) const NEWFSTATAT: i64 = 262;
++        pub(super) const READLINKAT: i64 = 267;
++        pub(super) const FACCESSAT: i64 = 269;
++        pub(super) const STATX: i64 = 332;
++    }
++    #[cfg(target_arch = "aarch64")]
++    mod nr {
++        pub(super) const FACCESSAT: i64 = 48;
++        pub(super) const OPENAT: i64 = 56;
++        pub(super) const READLINKAT: i64 = 78;
++        pub(super) const NEWFSTATAT: i64 = 79;
++        pub(super) const STATX: i64 = 291;
++    }
++
++    unsafe extern "C" {
++        fn syscall(number: c_long, ...) -> c_long;
++        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
++        static environ: *const *const c_char;
++    }
++
++    /// SAFETY: `path` is null or a C string.
++    unsafe fn path(path: *const c_char) -> PathBuf {
++        if path.is_null() {
++            return PathBuf::new();
++        }
++        OsStr::from_bytes(unsafe { CStr::from_ptr(path) }.to_bytes()).into()
++    }
++
++    /// Notes what a function that takes a path has done, and returns its result. SAFETY: as above.
++    unsafe fn seen(dir: c_int, name: *const c_char, result: c_long) -> c_long {
++        if !is_active() {
++            return result;
++        }
++        unsafe extern "C" {
++            fn __errno_location() -> *mut c_int;
++        }
++        let errno = unsafe { *__errno_location() };
++        let path = unsafe { path(name) };
++        // With an empty path or a relative one, it's about what is already open.
++        if dir == AT_FDCWD || path.is_absolute() {
++            note(if result >= 0 { Seen::File(path) } else { Seen::NoFile(path) });
++        } else if !path.as_os_str().is_empty() {
++            note(Seen::Unknown("a file in an open directory"));
++        }
++        unsafe { *__errno_location() = errno };
++        result
++    }
++
++    /// `open` and the like. SAFETY: as above.
++    unsafe fn open_file(dir: c_int, name: *const c_char, flags: c_int, mode: c_uint) -> c_int {
++        const O_CREAT: c_int = 0o100;
++        if flags & O_CREAT != 0 && is_active() {
++            note(Seen::Unknown("a file that it writes"));
++        }
++        unsafe { seen(dir, name, syscall(nr::OPENAT, dir, name, flags, mode)) as c_int }
++    }
++
++    macro_rules! replace {
++        ($($name:ident($($arg:ident: $ty:ty),*) -> $ret:ty $body:block)*) => {$(
++            // They are variadic for the standard library, see below.
++            #[allow(invalid_runtime_symbol_definitions)]
++            #[unsafe(no_mangle)]
++            unsafe extern "C" fn $name($($arg: $ty),*) -> $ret {
++                // SAFETY: the arguments are what the original function wants, and that's the one we call.
++                unsafe { $body }
++            }
++            const _: () = {
++                #[used]
++                static USED: unsafe extern "C" fn($($ty),*) -> $ret = $name;
++            };
++        )*};
++    }
++
++    /// The original function.
++    macro_rules! original {
++        ($name:ident: fn($($ty:ty),*) -> $ret:ty) => {{
++            static ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
++            let mut original = ORIGINAL.load(Ordering::Relaxed);
++            if original.is_null() {
++                let name = concat!(stringify!($name), "\0");
++                original = dlsym(RTLD_NEXT, name.as_ptr().cast());
++                assert!(!original.is_null(), concat!("no ", stringify!($name)));
++                ORIGINAL.store(original, Ordering::Relaxed);
++            }
++            std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($ty),*) -> $ret>(original)
++        }};
++    }
++
++    replace! {
++        // The last argument of `open` is only there with some flags. It's a variadic function, which doesn't change anything on these
++        // architectures.
++        open(name: *const c_char, flags: c_int, mode: c_uint) -> c_int {
++            open_file(AT_FDCWD, name, flags, mode)
++        }
++        open64(name: *const c_char, flags: c_int, mode: c_uint) -> c_int {
++            open_file(AT_FDCWD, name, flags, mode)
++        }
++        openat(dir: c_int, name: *const c_char, flags: c_int, mode: c_uint) -> c_int {
++            open_file(dir, name, flags, mode)
++        }
++        openat64(dir: c_int, name: *const c_char, flags: c_int, mode: c_uint) -> c_int {
++            open_file(dir, name, flags, mode)
++        }
++        stat64(name: *const c_char, stat: *mut c_void) -> c_int {
++            seen(AT_FDCWD, name, syscall(nr::NEWFSTATAT, AT_FDCWD, name, stat, 0 as c_int)) as c_int
++        }
++        lstat64(name: *const c_char, stat: *mut c_void) -> c_int {
++            seen(AT_FDCWD, name, syscall(nr::NEWFSTATAT, AT_FDCWD, name, stat, AT_SYMLINK_NOFOLLOW)) as c_int
++        }
++        fstatat64(dir: c_int, name: *const c_char, stat: *mut c_void, flags: c_int) -> c_int {
++            seen(dir, name, syscall(nr::NEWFSTATAT, dir, name, stat, flags)) as c_int
++        }
++        statx(dir: c_int, name: *const c_char, flags: c_int, mask: c_uint, stat: *mut c_void) -> c_int {
++            seen(dir, name, syscall(nr::STATX, dir, name, flags, mask, stat)) as c_int
++        }
++        access(name: *const c_char, mode: c_int) -> c_int {
++            seen(AT_FDCWD, name, syscall(nr::FACCESSAT, AT_FDCWD, name, mode)) as c_int
++        }
++        readlink(name: *const c_char, buffer: *mut c_char, len: usize) -> isize {
++            seen(AT_FDCWD, name, syscall(nr::READLINKAT, AT_FDCWD, name, buffer, len)) as isize
++        }
++        realpath(name: *const c_char, resolved: *mut c_char) -> *mut c_char {
++            let real = original!(realpath: fn(*const c_char, *mut c_char) -> *mut c_char)(name, resolved);
++            seen(AT_FDCWD, name, if real.is_null() { -1 } else { 0 });
++            real
++        }
++        opendir(name: *const c_char) -> *mut c_void {
++            if is_active() {
++                note(Seen::Directory(path(name)));
++            }
++            original!(opendir: fn(*const c_char) -> *mut c_void)(name)
++        }
++        getenv(name: *const c_char) -> *mut c_char {
++            let name = CStr::from_ptr(name).to_bytes();
++            let mut value = std::ptr::null_mut();
++            let mut variables = environ;
++            while !variables.is_null() && !(*variables).is_null() {
++                let variable = *variables;
++                // `strncmp`, without looking after the end.
++                let is_same = (0..name.len()).all(|i| *variable.add(i) as u8 == name[i]);
++                if is_same && *variable.add(name.len()) as u8 == b'=' {
++                    value = variable.add(name.len() + 1).cast_mut();
++                    break;
++                }
++                variables = variables.add(1);
++            }
++            if is_active() {
++                let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
++                let value = (!value.is_null()).then(|| text(CStr::from_ptr(value).to_bytes()));
++                note(Seen::Variable(text(name), value));
++            }
++            value
++        }
++        fork() -> c_int {
++            if is_active() {
++                note(Seen::Unknown("a process"));
++            }
++            original!(fork: fn() -> c_int)()
++        }
++        posix_spawn(
++            pid: *mut c_int, name: *const c_char, actions: *const c_void, attributes: *const c_void,
++            args: *const *mut c_char, env: *const *mut c_char
++        ) -> c_int {
++            if is_active() {
++                note(Seen::Unknown("a process"));
++            }
++            original!(posix_spawn: fn(
++                *mut c_int, *const c_char, *const c_void, *const c_void, *const *mut c_char, *const *mut c_char
++            ) -> c_int)(pid, name, actions, attributes, args, env)
++        }
++        posix_spawnp(
++            pid: *mut c_int, name: *const c_char, actions: *const c_void, attributes: *const c_void,
++            args: *const *mut c_char, env: *const *mut c_char
++        ) -> c_int {
++            if is_active() {
++                note(Seen::Unknown("a process"));
++            }
++            original!(posix_spawnp: fn(
++                *mut c_int, *const c_char, *const c_void, *const c_void, *const *mut c_char, *const *mut c_char
++            ) -> c_int)(pid, name, actions, attributes, args, env)
++        }
++        socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int {
++            if is_active() {
++                note(Seen::Unknown("the network"));
++            }
++            original!(socket: fn(c_int, c_int, c_int) -> c_int)(domain, kind, protocol)
++        }
++    }
++
++    /// Makes sure that it works: the linker could have decided otherwise.
++    pub(crate) fn install() {
++        unsafe extern "C" {
++            fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
++        }
++        const RTLD_LAZY: c_int = 1;
++        // What a library that is loaded later finds. SAFETY: null means the executable, and these are C strings.
++        let is_replaced = unsafe {
++            let global = dlopen(std::ptr::null(), RTLD_LAZY);
++            dlsym(global, c"open64".as_ptr()) == open64 as *mut c_void
++                && dlsym(global, c"statx".as_ptr()) == statx as *mut c_void
++                && dlsym(global, c"getenv".as_ptr()) == getenv as *mut c_void
++                && dlsym(global, c"readlink".as_ptr()) == readlink as *mut c_void
++                && dlsym(global, c"opendir".as_ptr()) == opendir as *mut c_void
++                && dlsym(global, c"posix_spawnp".as_ptr()) == posix_spawnp as *mut c_void
++        };
++        IS_INSTALLED.store(is_replaced, Ordering::Relaxed);
++    }
++}
++
++#[cfg(not(all(
++    target_os = "linux",
++    target_env = "gnu",
++    any(target_arch = "x86_64", target_arch = "aarch64")
++)))]
++mod imp {
++    pub(crate) fn install() {}
++}
++
++pub(crate) use imp::install;
+diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
+index c6a2664..a491f5b 100644
+--- a/compiler/rustc_driver_impl/src/lib.rs
++++ b/compiler/rustc_driver_impl/src/lib.rs
+@@ -40,6 +40,7 @@ use rustc_feature::find_gated_cfg;
+ // This avoids a false positive with `-Wunused_crate_dependencies`.
+ // `rust_index` isn't used in this crate's code, but it must be named in the
+ // `Cargo.toml` for the `rustc_randomized_layouts` feature.
++pub use rustc_expand::watch as macro_watch;
+ use rustc_index as _;
+ pub use rustc_interface::RELEASE_FREED_MEMORY;
+ use rustc_interface::passes::collect_crate_types;
+diff --git a/compiler/rustc_expand/src/lib.rs b/compiler/rustc_expand/src/lib.rs
+index c81d9eb..67af916 100644
+--- a/compiler/rustc_expand/src/lib.rs
++++ b/compiler/rustc_expand/src/lib.rs
+@@ -23,3 +23,4 @@ pub mod config;
+ pub mod expand;
+ pub mod module;
+ pub mod proc_macro;
++pub mod watch;
+diff --git a/compiler/rustc_expand/src/proc_macro.rs b/compiler/rustc_expand/src/proc_macro.rs
+index 6ff4606..d589f24 100644
+--- a/compiler/rustc_expand/src/proc_macro.rs
++++ b/compiler/rustc_expand/src/proc_macro.rs
+@@ -11,7 +11,7 @@ use rustc_span::profiling::SpannedEventArgRecorder;
+ use rustc_span::{FileName, LocalExpnId, Span};
+ 
+ use crate::base::{self, *};
+-use crate::{diagnostics, proc_macro_server};
++use crate::{diagnostics, proc_macro_server, watch};
+ 
+ fn exec_strategy(sess: &Session) -> impl pm::bridge::server::ExecutionStrategy + 'static {
+     pm::bridge::server::MaybeCrossThread {
+@@ -46,14 +46,16 @@ impl base::BangProcMacro for BangProcMacro {
+         let proc_macro_backtrace = ecx.ecfg.proc_macro_backtrace;
+         let strategy = exec_strategy(ecx.sess);
+         let server = proc_macro_server::Rustc::new(ecx);
+-        self.client.run1(&strategy, server, input, proc_macro_backtrace).map_err(|e| {
+-            ecx.dcx().emit_err(diagnostics::ProcMacroPanicked {
+-                span,
+-                message: e
+-                    .into_string()
+-                    .map(|message| diagnostics::ProcMacroPanickedHelp { message }),
+-            })
+-        })
++        watch::run(|| self.client.run1(&strategy, server, input, proc_macro_backtrace)).map_err(
++            |e| {
++                ecx.dcx().emit_err(diagnostics::ProcMacroPanicked {
++                    span,
++                    message: e
++                        .into_string()
++                        .map(|message| diagnostics::ProcMacroPanickedHelp { message }),
++                })
++            },
++        )
+     }
+ }
+ 
+@@ -74,16 +76,16 @@ impl base::AttrProcMacro for AttrProcMacro {
+         let proc_macro_backtrace = ecx.ecfg.proc_macro_backtrace;
+         let strategy = exec_strategy(ecx.sess);
+         let server = proc_macro_server::Rustc::new(ecx);
+-        self.client.run2(&strategy, server, annotation, annotated, proc_macro_backtrace).map_err(
+-            |e| {
+-                ecx.dcx().emit_err(diagnostics::CustomAttributePanicked {
+-                    span,
+-                    message: e
+-                        .into_string()
+-                        .map(|message| diagnostics::CustomAttributePanickedHelp { message }),
+-                })
+-            },
+-        )
++        let run =
++            || self.client.run2(&strategy, server, annotation, annotated, proc_macro_backtrace);
++        watch::run(run).map_err(|e| {
++            ecx.dcx().emit_err(diagnostics::CustomAttributePanicked {
++                span,
++                message: e
++                    .into_string()
++                    .map(|message| diagnostics::CustomAttributePanickedHelp { message }),
++            })
++        })
+     }
+ }
+ 
+@@ -220,7 +222,7 @@ pub fn expand_derive_macro(
+     let strategy = exec_strategy(ecx.sess);
+     let server = proc_macro_server::Rustc::new(ecx);
+ 
+-    match client.run1(&strategy, server, input, proc_macro_backtrace) {
++    match watch::run(|| client.run1(&strategy, server, input, proc_macro_backtrace)) {
+         Ok(stream) => Ok(stream),
+         Err(e) => {
+             let invoc_expn_data = invoc_id.expn_data();
+diff --git a/compiler/rustc_expand/src/watch.rs b/compiler/rustc_expand/src/watch.rs
+new file mode 100644
+index 0000000..5bf0a5a
+--- /dev/null
++++ b/compiler/rustc_expand/src/watch.rs
+@@ -0,0 +1,102 @@
++//! What procedural macros look at besides their input.
++//!
++//! They are ordinary programs, that can read files and environment variables without telling anyone. To know whether a crate would
++//! be the same in another worktree, Cargo needs to know which ones, so they are noted while a macro runs. That's done by the
++//! functions of the C library that `rustc` replaces, see `compiler/rustc/src/watch.rs`: macros are loaded in the same process, so
++//! they are linked to these.
++
++use std::path::{Path, PathBuf};
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++
++use rustc_data_structures::fx::{FxBuildHasher, FxIndexSet};
++use rustc_span::{SourceFileHash, SourceFileHashAlgorithm};
++
++/// Whether the functions of the C library are replaced, which is up to the executable.
++pub static IS_INSTALLED: AtomicBool = AtomicBool::new(false);
++
++/// How many macros are running, one inside another.
++static RUNNING: AtomicUsize = AtomicUsize::new(0);
++
++static LOG: Mutex<FxIndexSet<Seen>> = Mutex::new(FxIndexSet::with_hasher(FxBuildHasher));
++
++#[derive(Clone, Debug, PartialEq, Eq, Hash)]
++pub enum Seen {
++    /// Its content, or only that it exists.
++    File(PathBuf),
++    /// That it doesn't exist.
++    NoFile(PathBuf),
++    /// Which files it contains.
++    Directory(PathBuf),
++    /// Its value, if there is one.
++    Variable(String, Option<String>),
++    /// Something else, that we can't follow.
++    Unknown(&'static str),
++}
++
++/// Runs a macro.
++pub(crate) fn run<R>(f: impl FnOnce() -> R) -> R {
++    struct Guard;
++    impl Drop for Guard {
++        fn drop(&mut self) {
++            RUNNING.fetch_sub(1, Ordering::Relaxed);
++        }
++    }
++    if !IS_INSTALLED.load(Ordering::Relaxed) {
++        LOG.lock().unwrap().insert(Seen::Unknown("this program doesn't watch them"));
++    }
++    RUNNING.fetch_add(1, Ordering::Relaxed);
++    let _guard = Guard;
++    f()
++}
++
++/// Whether a macro is running, and what it does has to be noted.
++#[inline]
++pub fn is_active() -> bool {
++    RUNNING.load(Ordering::Relaxed) != 0
++}
++
++/// To be called when a macro does something, if [`is_active`].
++pub fn note(seen: Seen) {
++    let absolute = |path: PathBuf| match std::env::current_dir() {
++        Ok(dir) => dir.join(path),
++        Err(_) => path,
++    };
++    let seen = match seen {
++        Seen::File(path) => Seen::File(absolute(path)),
++        Seen::NoFile(path) => Seen::NoFile(absolute(path)),
++        Seen::Directory(path) => Seen::Directory(absolute(path)),
++        seen => seen,
++    };
++    // Not for long, and never while noting something else.
++    LOG.lock().unwrap().insert(seen);
++}
++
++/// What the macros have looked at until now, one per line, for the dep-info file.
++pub fn lines() -> Vec<String> {
++    let file = |kind: &str, path: &Path| match path.to_str() {
++        Some(path) if !path.contains('\n') => format!("# macro-{kind}:{path}"),
++        _ => "# macro-unknown:a file with a strange name".to_string(),
++    };
++    let log = LOG.lock().unwrap();
++    log.iter()
++        .map(|seen| match seen {
++            Seen::File(path) => file("file", path),
++            Seen::NoFile(path) => file("no-file", path),
++            Seen::Directory(path) => file("dir", path),
++            Seen::Variable(name, _) if name.contains(['\n', '\r', '=']) => {
++                "# macro-unknown:a variable with a strange name".to_string()
++            }
++            // The value could be a secret.
++            Seen::Variable(name, Some(value)) => {
++                let value = SourceFileHash::new_in_memory(
++                    SourceFileHashAlgorithm::Blake3,
++                    value.as_bytes(),
++                );
++                format!("# macro-env:{name}={value}")
++            }
++            Seen::Variable(name, None) => format!("# macro-env:{name}"),
++            Seen::Unknown(what) => format!("# macro-unknown:{what}"),
++        })
++        .collect()
++}

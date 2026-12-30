@@ -1,0 +1,9 @@
+[package]
+name = "cote"
+version = "0.1.0"
+edition = "2024"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+bas = { path = "../bas" }
+haut = { path = "../haut" }

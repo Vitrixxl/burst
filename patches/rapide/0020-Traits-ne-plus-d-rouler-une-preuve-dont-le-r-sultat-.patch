@@ -1,0 +1,232 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:32:56 +0100
+Subject: [PATCH] =?UTF-8?q?Traits=20:=20ne=20plus=20d=C3=A9rouler=20une=20?=
+ =?UTF-8?q?preuve=20dont=20le=20r=C3=A9sultat=20est=20d=C3=A9j=C3=A0=20en?=
+ =?UTF-8?q?=20cache?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Quand les durées de vie sont ignorées (typage, génération de code), « vrai aux durées de vie près » suffit : une preuve sur
+un type fait de beaucoup d'autres coûtait 1 ms au lieu d'une lecture du cache. De même pour les projections et pour les
+clauses impossibles des tables virtuelles. Sur une crate axum de 106 000 lignes, la collecte passe de 16,6 à 8 s, et les
+229 unités générées sont identiques.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_middle/src/queries.rs          | 17 ++++++++++++
+ .../src/traits/fulfill.rs                     | 10 +++----
+ .../rustc_trait_selection/src/traits/mod.rs   | 26 +++++++++++++++++++
+ .../src/traits/query/evaluate_obligation.rs   | 18 +++++++++++++
+ .../src/traits/query/normalize.rs             |  6 ++++-
+ .../src/normalize_projection_ty.rs            | 22 +++++++++++++---
+ 6 files changed, 90 insertions(+), 9 deletions(-)
+
+diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
+index ddaf12f..f37c9d5 100644
+--- a/compiler/rustc_middle/src/queries.rs
++++ b/compiler/rustc_middle/src/queries.rs
+@@ -2517,6 +2517,23 @@ rustc_queries! {
+         desc { "normalizing `{}`", goal.canonical.value.value }
+     }
+ 
++    /// Like `normalize_canonicalized_projection`, for an inference context that ignores regions: the response does not say
++    /// what the projection requires of them.
++    ///
++    /// <div class="warning">
++    ///
++    /// Do not call this query directly: Invoke `normalize` instead.
++    ///
++    /// </div>
++    query normalize_canonicalized_projection_ignoring_regions(
++        goal: CanonicalAliasGoal<'tcx>
++    ) -> Result<
++        &'tcx Canonical<'tcx, canonical::QueryResponse<'tcx, NormalizationResult<'tcx>>>,
++        NoSolution,
++    > {
++        desc { "normalizing `{}`", goal.canonical.value.value }
++    }
++
+     /// <div class="warning">
+     ///
+     /// Do not call this query directly: Invoke `normalize` instead.
+diff --git a/compiler/rustc_trait_selection/src/traits/fulfill.rs b/compiler/rustc_trait_selection/src/traits/fulfill.rs
+index aae323a..2ba9b94 100644
+--- a/compiler/rustc_trait_selection/src/traits/fulfill.rs
++++ b/compiler/rustc_trait_selection/src/traits/fulfill.rs
+@@ -26,7 +26,7 @@ use super::effects::{self, HostEffectObligation};
+ use super::project::{self, ProjectAndUnifyResult};
+ use super::select::SelectionContext;
+ use super::{
+-    EvaluationResult, FulfillmentError, FulfillmentErrorCode, PredicateObligation,
++    FulfillmentError, FulfillmentErrorCode, PredicateObligation,
+     ScrubbedTraitError, const_evaluatable, wf,
+ };
+ use crate::error_reporting::InferCtxtErrorExt;
+@@ -876,7 +876,7 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+         if obligation.predicate.is_global() && !self.selcx.typing_mode().is_coherence() {
+             // no type variables present, can use evaluation for better caching.
+             // FIXME: consider caching errors too.
+-            if infcx.predicate_must_hold_considering_regions(obligation) {
++            if infcx.evaluate_if_holds(obligation).is_some() {
+                 debug!(
+                     "selecting trait at depth {} evaluated to holds",
+                     obligation.recursion_depth
+@@ -930,19 +930,19 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+         if obligation.predicate.is_global() && !self.selcx.typing_mode().is_coherence() {
+             // no type variables present, can use evaluation for better caching.
+             // FIXME: consider caching errors too.
+-            if infcx.predicate_must_hold_considering_regions(obligation) {
++            if let Some(result) = infcx.evaluate_if_holds(obligation) {
+                 if let Some(key) = ProjectionCacheKey::from_poly_projection_obligation(
+                     &mut self.selcx,
+                     &project_obligation,
+                 ) {
+-                    // If `predicate_must_hold_considering_regions` succeeds, then we've
++                    // If `evaluate_if_holds` succeeds, then we've
+                     // evaluated all sub-obligations. We can therefore mark the 'root'
+                     // obligation as complete, and skip evaluating sub-obligations.
+                     infcx
+                         .inner
+                         .borrow_mut()
+                         .projection_cache()
+-                        .complete(key, EvaluationResult::EvaluatedToOk);
++                        .complete(key, result);
+                 }
+                 return ProcessResult::Changed(Default::default());
+             } else {
+diff --git a/compiler/rustc_trait_selection/src/traits/mod.rs b/compiler/rustc_trait_selection/src/traits/mod.rs
+index 8ad7fd4..683ed30 100644
+--- a/compiler/rustc_trait_selection/src/traits/mod.rs
++++ b/compiler/rustc_trait_selection/src/traits/mod.rs
+@@ -839,12 +839,38 @@ fn replace_param_and_infer_args_with_placeholder<'tcx>(
+     args.fold_with(&mut ReplaceParamAndInferWithPlaceholder { tcx, idx: ty::BoundVar::ZERO })
+ }
+ 
++/// Whether a clause without parameters holds, going by what the rest of the compiler uses to prove it. `false` means that it
++/// is not known.
++///
++/// These are mostly clauses that were just proven to get to the item that they are on, so the answer is in the cache.
++fn holds_for_sure<'tcx>(tcx: TyCtxt<'tcx>, clause: ty::Clause<'tcx>) -> bool {
++    // What is inside a binder cannot be normalized by the query below.
++    if tcx.next_trait_solver_globally() || clause.kind().no_bound_vars().is_none() {
++        return false;
++    }
++    let typing_env = ty::TypingEnv::fully_monomorphized();
++    let clause = tcx.erase_and_anonymize_regions(clause);
++    let Ok(clause) = tcx.try_normalize_erasing_regions(typing_env, Unnormalized::new_wip(clause))
++    else {
++        return false;
++    };
++    let (infcx, param_env) = tcx.infer_ctxt().ignoring_regions().build_with_typing_env(typing_env);
++    let obligation = Obligation::new(tcx, ObligationCause::dummy(), param_env, clause);
++    infcx.evaluate_obligation(&obligation).is_ok_and(|result| result.must_apply_modulo_regions())
++}
++
+ /// Normalizes the clauses and checks whether they hold in an empty environment. If this
+ /// returns true, then either normalize encountered an error or one of the clauses did not
+ /// hold. Used when creating vtables to check for unsatisfiable methods. This should not be
+ /// used during analysis.
+ pub fn impossible_clauses<'tcx>(tcx: TyCtxt<'tcx>, clauses: Vec<ty::Clause<'tcx>>) -> bool {
+     debug!("impossible_clauses(clauses={:?})", clauses);
++    let mut clauses = clauses;
++    clauses.retain(|&clause| !holds_for_sure(tcx, clause));
++    if clauses.is_empty() {
++        return false;
++    }
++
+     let (infcx, param_env) = tcx
+         .infer_ctxt()
+         .with_next_trait_solver(true)
+diff --git a/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs b/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
+index 297bfd4..2bfe7a2 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
+@@ -83,6 +83,24 @@ impl<'tcx> InferCtxt<'tcx> {
+         self.evaluate_obligation_no_overflow(obligation).must_apply_modulo_regions()
+     }
+ 
++    /// Evaluates a predicate, and returns the result if it holds as far as `self` can tell: an inference context that
++    /// ignores regions has no use for what the predicate requires of them.
++    ///
++    /// Proving the predicate step by step instead would lead to the same answer, but that is not cached: for types that are
++    /// made of many others, such as futures, it can take a thousand times longer.
++    fn evaluate_if_holds(
++        &self,
++        obligation: &PredicateObligation<'tcx>,
++    ) -> Option<EvaluationResult> {
++        let result = self.evaluate_obligation_no_overflow(obligation);
++        let holds = if self.considering_regions {
++            result.must_apply_considering_regions()
++        } else {
++            result.must_apply_modulo_regions()
++        };
++        holds.then_some(result)
++    }
++
+     /// Evaluate a given predicate, capturing overflow and propagating it back.
+     fn evaluate_obligation(
+         &self,
+diff --git a/compiler/rustc_trait_selection/src/traits/query/normalize.rs b/compiler/rustc_trait_selection/src/traits/query/normalize.rs
+index 7826977..8707758 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/normalize.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/normalize.rs
+@@ -343,7 +343,11 @@ impl<'a, 'tcx> QueryNormalizer<'a, 'tcx> {
+         debug!("QueryNormalizer: orig_values = {:#?}", orig_values);
+         let result = match term.kind {
+             ty::AliasTermKind::ProjectionTy { .. } | ty::AliasTermKind::ProjectionConst { .. } => {
+-                tcx.normalize_canonicalized_projection(c_term)
++                if infcx.considering_regions {
++                    tcx.normalize_canonicalized_projection(c_term)
++                } else {
++                    tcx.normalize_canonicalized_projection_ignoring_regions(c_term)
++                }
+             }
+             ty::AliasTermKind::FreeTy { .. } | ty::AliasTermKind::FreeConst { .. } => {
+                 tcx.normalize_canonicalized_free_alias(c_term)
+diff --git a/compiler/rustc_traits/src/normalize_projection_ty.rs b/compiler/rustc_traits/src/normalize_projection_ty.rs
+index c3fe949..880cfe5 100644
+--- a/compiler/rustc_traits/src/normalize_projection_ty.rs
++++ b/compiler/rustc_traits/src/normalize_projection_ty.rs
+@@ -1,4 +1,4 @@
+-use rustc_infer::infer::TyCtxtInferExt;
++use rustc_infer::infer::{InferCtxtBuilder, TyCtxtInferExt};
+ use rustc_infer::infer::canonical::{Canonical, QueryResponse};
+ use rustc_infer::traits::PredicateObligations;
+ use rustc_middle::query::Providers;
+@@ -13,6 +13,7 @@ use tracing::debug;
+ pub(crate) fn provide(p: &mut Providers) {
+     *p = Providers {
+         normalize_canonicalized_projection,
++        normalize_canonicalized_projection_ignoring_regions,
+         normalize_canonicalized_free_alias,
+         normalize_canonicalized_inherent_projection,
+         ..*p
+@@ -42,9 +43,24 @@ fn normalize_canonicalized_projection<'tcx>(
+     tcx: TyCtxt<'tcx>,
+     goal: CanonicalAliasGoal<'tcx>,
+ ) -> Result<&'tcx Canonical<'tcx, QueryResponse<'tcx, NormalizationResult<'tcx>>>, NoSolution> {
+-    debug!("normalize_canonicalized_projection(goal={:#?})", goal);
++    normalize_projection(tcx, tcx.infer_ctxt(), goal)
++}
+ 
+-    tcx.infer_ctxt().enter_canonical_trait_query(
++fn normalize_canonicalized_projection_ignoring_regions<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    goal: CanonicalAliasGoal<'tcx>,
++) -> Result<&'tcx Canonical<'tcx, QueryResponse<'tcx, NormalizationResult<'tcx>>>, NoSolution> {
++    normalize_projection(tcx, tcx.infer_ctxt().ignoring_regions(), goal)
++}
++
++fn normalize_projection<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    infcx: InferCtxtBuilder<'tcx>,
++    goal: CanonicalAliasGoal<'tcx>,
++) -> Result<&'tcx Canonical<'tcx, QueryResponse<'tcx, NormalizationResult<'tcx>>>, NoSolution> {
++    debug!("normalize_projection(goal={:#?})", goal);
++
++    infcx.enter_canonical_trait_query(
+         &goal,
+         |ocx, ParamEnvAnd { param_env, value: goal }| {
+             debug_assert!(!ocx.infcx.next_trait_solver());

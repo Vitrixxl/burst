@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 10:24:15 +0100
+Subject: [PATCH] =?UTF-8?q?Positions=20relatives=20:=20le=20code=20des=20d?=
+ =?UTF-8?q?erive=20suit=20sa=20structure,=20et=20comparer=20avec=20une=20p?=
+ =?UTF-8?q?osition=20fictive=20ne=20d=C3=A9pend=20de=20rien?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+? se réécrit avec des variables sans position : le corps de toutes les fonctions qui en ont un était refait à chaque ligne ajoutée plus haut.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_expand/src/base.rs    |  2 ++
+ compiler/rustc_expand/src/expand.rs  | 35 ++++++++++++++++++++++++++++
+ compiler/rustc_resolve/src/macros.rs |  4 ++++
+ compiler/rustc_span/src/lib.rs       | 23 ++++++++++++++----
+ 4 files changed, 59 insertions(+), 5 deletions(-)
+
+diff --git a/compiler/rustc_expand/src/base.rs b/compiler/rustc_expand/src/base.rs
+index fda7531..e2af99c 100644
+--- a/compiler/rustc_expand/src/base.rs
++++ b/compiler/rustc_expand/src/base.rs
+@@ -1032,6 +1032,8 @@ pub struct DeriveResolution {
+ pub trait ResolverExpand {
+     fn next_node_id(&mut self) -> NodeId;
+     fn invocation_parent(&self, id: LocalExpnId) -> LocalDefId;
++    /// The definition of an item that has been visited.
++    fn item_def_id(&self, id: NodeId) -> Option<LocalDefId>;
+ 
+     fn resolve_dollar_crates(&self);
+     fn visit_ast_fragment_with_placeholders(
+diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
+index 5a2442f..c6a9290 100644
+--- a/compiler/rustc_expand/src/expand.rs
++++ b/compiler/rustc_expand/src/expand.rs
+@@ -571,6 +571,7 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
+ 
+                     let (expanded_fragment, collected_invocations) =
+                         self.collect_invocations(fragment, &derive_placeholders);
++                    self.make_derives_relative(&expanded_fragment, &mut derive_invocations);
+                     // We choose to expand any derive invocations associated with this macro
+                     // invocation *before* any macro invocations collected from the output
+                     // fragment.
+@@ -665,6 +666,40 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
+         (fragment, invocations)
+     }
+ 
++    /// Makes the spans of the invocations of derive macros relative to the item that they are on, which is what `derive` has
++    /// expanded to.
++    ///
++    /// Otherwise a line added before it would change the hashes of all that these macros generate.
++    fn make_derives_relative(
++        &self,
++        fragment: &AstFragment,
++        derives: &mut [(Invocation, Option<Arc<SyntaxExtension>>)],
++    ) {
++        if derives.is_empty() || !self.monotonic || self.cx.sess.opts.incremental.is_none() {
++            return;
++        }
++        let is_derived = |item: &ast::Item| {
++            matches!(
++                item.kind,
++                ast::ItemKind::Struct(..) | ast::ItemKind::Enum(..) | ast::ItemKind::Union(..)
++            )
++        };
++        let item = match fragment {
++            AstFragment::Items(items) => items.iter().find(|item| is_derived(item)),
++            AstFragment::Stmts(stmts) => stmts.iter().find_map(|stmt| match &stmt.kind {
++                ast::StmtKind::Item(item) if is_derived(item) => Some(item),
++                _ => None,
++            }),
++            _ => None,
++        };
++        if let Some(def_id) = item.and_then(|item| self.cx.resolver.item_def_id(item.id)) {
++            for (invocation, _) in derives {
++                let span = invocation.span_mut();
++                *span = span.with_parent(Some(def_id));
++            }
++        }
++    }
++
+     fn error_recursion_limit_reached(&mut self) -> ErrorGuaranteed {
+         let expn_data = self.cx.current_expansion.id.expn_data();
+         let suggested_limit = match self.cx.ecfg.recursion_limit {
+diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
+index 29a82f8..34526b4 100644
+--- a/compiler/rustc_resolve/src/macros.rs
++++ b/compiler/rustc_resolve/src/macros.rs
+@@ -178,6 +178,10 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {
+         self.invocation_parents[&id].parent_def
+     }
+ 
++    fn item_def_id(&self, id: NodeId) -> Option<LocalDefId> {
++        self.owners.get(&id).map(|owner| owner.def_id)
++    }
++
+     fn mark_scope_with_compile_error(&mut self, id: NodeId) {
+         if let Some(id) = self.owners.get(&id).map(|i| i.def_id)
+             && self.tcx.def_kind(id).is_module_like()
+diff --git a/compiler/rustc_span/src/lib.rs b/compiler/rustc_span/src/lib.rs
+index 4e292fb..7f9c32c 100644
+--- a/compiler/rustc_span/src/lib.rs
++++ b/compiler/rustc_span/src/lib.rs
+@@ -841,14 +841,27 @@ impl Span {
+         if self.is_dummy() { other } else { self }
+     }
+ 
+-    /// The data of two spans that are only going to be compared with each other, or combined into one with the same parent.
++    /// The data of two spans that are only going to be compared with each other.
+     ///
+     /// The result of such a thing does not depend on where the parent is if they have the same: their stable hashes are
+     /// those of their positions relative to it. Not taking the position of the parent for a dependency avoids doing
+     /// everything again for the functions that follow the one that is being edited.
++    ///
++    /// Neither does it with a dummy span, which comes before all of the others.
+     fn data_to_compare(self, other: Span) -> (SpanData, SpanData) {
+         let (a, b) = (self.data_untracked(), other.data_untracked());
+-        // A dummy span is always at the same place, whatever its parent.
++        if a.parent == b.parent || a.is_dummy() || b.is_dummy() {
++            (a, b)
++        } else {
++            (self.data(), other.data())
++        }
++    }
++
++    /// The data of two spans that are going to be combined into one, with the same parent if they have the same. See
++    /// [`Span::data_to_compare`].
++    fn data_to_combine(self, other: Span) -> (SpanData, SpanData) {
++        let (a, b) = (self.data_untracked(), other.data_untracked());
++        // What is between a dummy span and another one is not relative to anything.
+         if a.parent == b.parent && !a.is_dummy() && !b.is_dummy() {
+             (a, b)
+         } else {
+@@ -871,13 +884,13 @@ impl Span {
+     /// The part of `self` that starts where `start` does: `self.with_lo(start.lo())`, but it does not depend on where their
+     /// parent is if they have the same.
+     pub fn from_start_of(self, start: Span) -> Span {
+-        let (span, start) = self.data_to_compare(start);
++        let (span, start) = self.data_to_combine(start);
+         span.with_lo(start.lo)
+     }
+ 
+     /// The part of `self` that ends where `end` does: `self.with_hi(end.hi())`, see [`Span::from_start_of`].
+     pub fn up_to_end_of(self, end: Span) -> Span {
+-        let (span, end) = self.data_to_compare(end);
++        let (span, end) = self.data_to_combine(end);
+         span.with_hi(end.hi)
+     }
+ 
+@@ -1184,7 +1197,7 @@ impl Span {
+         a_orig: Span,
+         b_orig: Span,
+     ) -> Result<(SpanData, SpanData, Option<LocalDefId>), Span> {
+-        let (a, b) = a_orig.data_to_compare(b_orig);
++        let (a, b) = a_orig.data_to_combine(b_orig);
+         if a.ctxt == b.ctxt {
+             return Ok((a, b, if a.parent == b.parent { a.parent } else { None }));
+         }

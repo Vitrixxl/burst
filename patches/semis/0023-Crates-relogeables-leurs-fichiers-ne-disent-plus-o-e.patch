@@ -1,0 +1,1173 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:56:34 +0100
+Subject: [PATCH] =?UTF-8?q?Crates=20relogeables=20:=20leurs=20fichiers=20n?=
+ =?UTF-8?q?e=20disent=20plus=20o=C3=B9=20est=20l'espace=20de=20travail?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Avec RUSTC_RELOCATABLE=1 et RUSTC_WORKSPACE_ROOT, la racine n'est plus ni dans les objets, ni dans les métadonnées, ni dans les
+empreintes, sauf si le programme peut la voir (env!, file!() ou une panique dans un fichier généré). Dans le débogage, elle est
+écrite après l'édition de liens, à une place assez grande pour qu'un autre worktree y mette la sienne. Le dep-info contient les
+sommes de contrôle des sources et dit quelles variables n'ont servi qu'à trouver un fichier à inclure.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_builtin_macros/src/env.rs      |   9 +-
+ .../rustc_builtin_macros/src/source_util.rs   |  19 ++-
+ .../src/debuginfo/line_info.rs                |  11 +-
+ .../src/debuginfo/mod.rs                      |  16 ++-
+ .../src/debuginfo/metadata.rs                 |  12 +-
+ compiler/rustc_codegen_ssa/src/back/link.rs   |  19 +++
+ compiler/rustc_codegen_ssa/src/back/mod.rs    |   1 +
+ .../src/back/workspace_root.rs                |  96 +++++++++++++++
+ .../src/back/workspace_root/tests.rs          |  34 ++++++
+ .../rustc_expand/src/proc_macro_server.rs     |   6 +-
+ compiler/rustc_interface/src/passes.rs        |  43 +++++--
+ compiler/rustc_metadata/src/rmeta/decoder.rs  |   9 ++
+ compiler/rustc_metadata/src/rmeta/encoder.rs  | 115 ++++++++++++++++--
+ compiler/rustc_session/src/config.rs          |  55 +++++++--
+ compiler/rustc_session/src/options.rs         |   5 +
+ compiler/rustc_session/src/session.rs         |  15 +++
+ compiler/rustc_span/src/lib.rs                |  96 ++++++++++++++-
+ compiler/rustc_span/src/source_map.rs         |  40 +++++-
+ 18 files changed, 546 insertions(+), 55 deletions(-)
+ create mode 100644 compiler/rustc_codegen_ssa/src/back/workspace_root.rs
+ create mode 100644 compiler/rustc_codegen_ssa/src/back/workspace_root/tests.rs
+
+diff --git a/compiler/rustc_builtin_macros/src/env.rs b/compiler/rustc_builtin_macros/src/env.rs
+index cced54e..1490435 100644
+--- a/compiler/rustc_builtin_macros/src/env.rs
++++ b/compiler/rustc_builtin_macros/src/env.rs
+@@ -5,6 +5,7 @@
+ 
+ use std::env;
+ use std::env::VarError;
++use std::sync::atomic::Ordering;
+ 
+ use rustc_ast::tokenstream::TokenStream;
+ use rustc_ast::{GenericArg, Mutability};
+@@ -47,7 +48,7 @@ pub(crate) fn expand_option_env<'cx>(
+ 
+     let sp = cx.with_def_site_ctxt(sp);
+     let value = lookup_env(var);
+-    cx.sess.env_depinfo.borrow_mut().insert((var, value.as_ref().ok().copied()));
++    cx.sess.track_env_var(var, value.as_ref().ok().copied());
+     let e = match value {
+         Err(VarError::NotPresent) => {
+             let lt = cx.lifetime(sp, Ident::new(kw::StaticLifetime, sp));
+@@ -121,7 +122,11 @@ pub(crate) fn expand_env<'cx>(
+ 
+     let span = cx.with_def_site_ctxt(sp);
+     let value = lookup_env(var);
+-    cx.sess.env_depinfo.borrow_mut().insert((var, value.as_ref().ok().copied()));
++    if cx.sess.is_include_path.load(Ordering::Relaxed) {
++        cx.sess.env_depinfo.borrow_mut().insert((var, value.as_ref().ok().copied()));
++    } else {
++        cx.sess.track_env_var(var, value.as_ref().ok().copied());
++    }
+     let e = match value {
+         Err(VarError::NotPresent) => {
+             let var_str = var.as_str();
+diff --git a/compiler/rustc_builtin_macros/src/source_util.rs b/compiler/rustc_builtin_macros/src/source_util.rs
+index 61fa31b..c984d12 100644
+--- a/compiler/rustc_builtin_macros/src/source_util.rs
++++ b/compiler/rustc_builtin_macros/src/source_util.rs
+@@ -3,6 +3,7 @@
+ use std::path::{Path, PathBuf};
+ use std::rc::Rc;
+ use std::sync::Arc;
++use std::sync::atomic::Ordering;
+ 
+ use rustc_ast as ast;
+ use rustc_ast::tokenstream::TokenStream;
+@@ -100,6 +101,14 @@ pub(crate) fn expand_mod(
+     ExpandResult::Ready(MacEager::expr(cx.expr_str(sp, Symbol::intern(&string))))
+ }
+ 
++/// Expands the argument of `include!`, `include_str!` or `include_bytes!`.
++fn include_path<T>(cx: &mut ExtCtxt<'_>, expand: impl FnOnce(&mut ExtCtxt<'_>) -> T) -> T {
++    let was_include_path = cx.sess.is_include_path.swap(true, Ordering::Relaxed);
++    let result = expand(cx);
++    cx.sess.is_include_path.store(was_include_path, Ordering::Relaxed);
++    result
++}
++
+ /// Expand `include!($input)`.
+ ///
+ /// This works in item and expression position. Notably, it doesn't work in pattern position.
+@@ -109,7 +118,9 @@ pub(crate) fn expand_include<'cx>(
+     tts: TokenStream,
+ ) -> MacroExpanderResult<'cx> {
+     let sp = cx.with_def_site_ctxt(sp);
+-    let ExpandResult::Ready(mac) = get_single_str_from_tts(cx, sp, tts, "include!") else {
++    let ExpandResult::Ready(mac) =
++        include_path(cx, |cx| get_single_str_from_tts(cx, sp, tts, "include!"))
++    else {
+         return ExpandResult::Retry(());
+     };
+     let path = match mac {
+@@ -207,7 +218,8 @@ pub(crate) fn expand_include_str(
+     tts: TokenStream,
+ ) -> MacroExpanderResult<'static> {
+     let sp = cx.with_def_site_ctxt(sp);
+-    let ExpandResult::Ready(mac) = get_single_str_spanned_from_tts(cx, sp, tts, "include_str!")
++    let ExpandResult::Ready(mac) =
++        include_path(cx, |cx| get_single_str_spanned_from_tts(cx, sp, tts, "include_str!"))
+     else {
+         return ExpandResult::Retry(());
+     };
+@@ -241,7 +253,8 @@ pub(crate) fn expand_include_bytes(
+     tts: TokenStream,
+ ) -> MacroExpanderResult<'static> {
+     let sp = cx.with_def_site_ctxt(sp);
+-    let ExpandResult::Ready(mac) = get_single_str_spanned_from_tts(cx, sp, tts, "include_bytes!")
++    let ExpandResult::Ready(mac) =
++        include_path(cx, |cx| get_single_str_spanned_from_tts(cx, sp, tts, "include_bytes!"))
+     else {
+         return ExpandResult::Retry(());
+     };
+diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
+index f35aba7..222962e 100644
+--- a/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
++++ b/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
+@@ -103,8 +103,15 @@ impl DebugContext {
+ 
+             match &source_file.name {
+                 FileName::Real(path) => {
+-                    let (dir_path, file_name) =
+-                        split_path_dir_and_file(path.path(RemapPathScopeComponents::DEBUGINFO));
++                    let path = if path.is_relocatable() {
++                        // What is relative to `DW_AT_comp_dir` isn't always relative to the working directory.
++                        let (comp_dir, path) =
++                            path.embeddable_name(RemapPathScopeComponents::DEBUGINFO);
++                        path.strip_prefix(comp_dir).unwrap_or(path)
++                    } else {
++                        path.path(RemapPathScopeComponents::DEBUGINFO)
++                    };
++                    let (dir_path, file_name) = split_path_dir_and_file(path);
+                     let dir_name = osstr_as_utf8_bytes(dir_path.as_os_str());
+                     let file_name = osstr_as_utf8_bytes(file_name);
+ 
+diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
+index 6ab5c50..2f502b6 100644
+--- a/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
++++ b/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
+@@ -22,7 +22,9 @@ use rustc_hir::def_id::DefIdMap;
+ use rustc_middle::ty::Unnormalized;
+ use rustc_session::Session;
+ use rustc_session::config::DebugInfo;
+-use rustc_span::{RemapPathScopeComponents, SourceFileHash, StableSourceFileId};
++use rustc_span::{
++    RemapPathScopeComponents, SourceFileHash, StableSourceFileId, debuginfo_directory,
++};
+ use rustc_target::callconv::FnAbi;
+ 
+ pub(crate) use self::emit::{DebugReloc, DebugRelocName};
+@@ -103,17 +105,13 @@ impl DebugContext {
+         let mut dwarf = DwarfUnit::new(encoding);
+ 
+         let producer = producer(tcx.sess);
+-        let comp_dir = tcx
+-            .sess
+-            .source_map()
+-            .working_dir()
+-            .path(RemapPathScopeComponents::DEBUGINFO)
+-            .to_string_lossy();
++        let comp_dir = debuginfo_directory(
++            tcx.sess.source_map().working_dir().path(RemapPathScopeComponents::DEBUGINFO),
++        );
+ 
+         let (name, file_info) = match tcx.sess.local_crate_source_file() {
+             Some(path) => {
+-                let name =
+-                    path.path(RemapPathScopeComponents::DEBUGINFO).to_string_lossy().into_owned();
++                let name = path.debuginfo_name().to_string_lossy().into_owned();
+                 (name, None)
+             }
+             None => (tcx.crate_name(LOCAL_CRATE).to_string(), None),
+diff --git a/compiler/rustc_codegen_llvm/src/debuginfo/metadata.rs b/compiler/rustc_codegen_llvm/src/debuginfo/metadata.rs
+index a3bcce3..babf55c 100644
+--- a/compiler/rustc_codegen_llvm/src/debuginfo/metadata.rs
++++ b/compiler/rustc_codegen_llvm/src/debuginfo/metadata.rs
+@@ -19,7 +19,8 @@ use rustc_middle::ty::{
+ };
+ use rustc_session::config::{self, DebugInfo, Lto};
+ use rustc_span::{
+-    DUMMY_SP, FileName, RemapPathScopeComponents, SourceFile, Span, Symbol, bug, hygiene,
++    DUMMY_SP, FileName, RemapPathScopeComponents, SourceFile, Span, Symbol, bug,
++    debuginfo_directory, hygiene,
+ };
+ use rustc_symbol_mangling::typeid_for_trait_ref;
+ use rustc_target::spec::{Arch, DebuginfoKind, HasTargetSpec};
+@@ -600,7 +601,10 @@ pub(crate) fn file_metadata<'ll>(cx: &CodegenCx<'ll, '_>, source_file: &SourceFi
+                     // By moving the working directory portion into the `directory` part of the
+                     // DIFile, we allow LLVM to emit just the relative path for DWARF, while
+                     // still emitting the correct absolute path for CodeView.
+-                    (working_directory.to_string_lossy(), rel_path.to_string_lossy().into_owned())
++                    (
++                        debuginfo_directory(working_directory),
++                        rel_path.to_string_lossy().into_owned(),
++                    )
+                 } else {
+                     ("".into(), embeddable_name.to_string_lossy().into_owned())
+                 }
+@@ -881,7 +885,7 @@ pub(crate) fn build_compile_unit_di_node<'ll, 'tcx>(
+     let mut name_in_debuginfo = tcx
+         .sess
+         .local_crate_source_file()
+-        .map(|src| src.path(RemapPathScopeComponents::DEBUGINFO).to_path_buf())
++        .map(|src| src.debuginfo_name().to_path_buf())
+         .unwrap_or_else(|| PathBuf::from(tcx.crate_name(LOCAL_CRATE).as_str()));
+ 
+     // To avoid breaking split DWARF, we need to ensure that each codegen unit
+@@ -927,7 +931,7 @@ pub(crate) fn build_compile_unit_di_node<'ll, 'tcx>(
+         .as_ref()
+         .map(|f| f.path(RemapPathScopeComponents::DEBUGINFO).to_string_lossy())
+         .unwrap_or_default();
+-    let work_dir = work_dir.path(RemapPathScopeComponents::DEBUGINFO).to_string_lossy();
++    let work_dir = debuginfo_directory(work_dir.path(RemapPathScopeComponents::DEBUGINFO));
+     let kind = DebugEmissionKind::from_generic(tcx.sess.opts.debuginfo);
+ 
+     let dwarf_version = tcx.sess.dwarf_version();
+diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
+index a9c9df9..8579202 100644
+--- a/compiler/rustc_codegen_ssa/src/back/link.rs
++++ b/compiler/rustc_codegen_ssa/src/back/link.rs
+@@ -399,6 +399,9 @@ pub fn link_binary(
+                     );
+                 }
+             }
++            if crate_type != CrateType::Rlib {
++                sess.time("write_workspace_root", || write_workspace_root(sess, &out_filename));
++            }
+             if sess.opts.json_artifact_notifications {
+                 sess.dcx().emit_artifact_notification(&out_filename, "link");
+             }
+@@ -4188,6 +4191,22 @@ fn add_lld_args(
+     }
+ }
+ 
++fn write_workspace_root(sess: &Session, path: &Path) {
++    let working_dir = || sess.source_map().working_dir().local_path();
++    let root = sess.opts.workspace_root.as_deref().or_else(working_dir);
++    match super::workspace_root::write_workspace_root(path, root.unwrap_or(Path::new(""))) {
++        Ok(false) => {}
++        Ok(true) if sess.opts.workspace_root.is_some() => sess.dcx().warn(format!(
++            "the debuginfo of {} doesn't say where the workspace is, because it's compressed or its path is too long: \
++             set `CARGO_SEMIS=0` and build everything again",
++            path.display()
++        )),
++        Ok(true) => {}
++        // There may be no file at all, with an unusual linker.
++        Err(error) => info!(?error, "no workspace root written"),
++    }
++}
++
+ // gold has been deprecated with binutils 2.44
+ // and is known to behave incorrectly around Rust programs.
+ // There have been reports of being unable to bootstrap with gold:
+diff --git a/compiler/rustc_codegen_ssa/src/back/mod.rs b/compiler/rustc_codegen_ssa/src/back/mod.rs
+index 5d7c318..c43ce28 100644
+--- a/compiler/rustc_codegen_ssa/src/back/mod.rs
++++ b/compiler/rustc_codegen_ssa/src/back/mod.rs
+@@ -13,6 +13,7 @@ pub mod rmeta_link;
+ pub(crate) mod rpath;
+ mod symbol_edit;
+ pub mod symbol_export;
++mod workspace_root;
+ pub mod write;
+ 
+ pub use symbol_export::{exported_non_generic_symbols_helper, reachable_non_generics_helper};
+diff --git a/compiler/rustc_codegen_ssa/src/back/workspace_root.rs b/compiler/rustc_codegen_ssa/src/back/workspace_root.rs
+new file mode 100644
+index 0000000..3078c0c
+--- /dev/null
++++ b/compiler/rustc_codegen_ssa/src/back/workspace_root.rs
+@@ -0,0 +1,96 @@
++//! Writing the root of the workspace in what has been linked.
++//!
++//! The object files of a relocatable crate don't say where the workspace is: in the debuginfo, [`WORKSPACE_ROOT`] stands for it,
++//! with enough space after it for the real path. See `RealFileName::is_relocatable`.
++//!
++//! Once it's done, what remains of that space contains [`MARKER`], so that Cargo can write another root there when it copies the
++//! file to another worktree.
++
++use std::fs::{File, OpenOptions};
++use std::io::{self, Seek, SeekFrom, Write};
++use std::path::Path;
++
++use object::{Object, ObjectSection};
++use rustc_data_structures::memmap::Mmap;
++use rustc_span::{WORKSPACE_ROOT, WORKSPACE_ROOT_SLOT};
++
++/// It comes after the root and a zero byte, and is followed by zeros. Cargo has the same one.
++const MARKER: &[u8] = b"rustc-workspace-root-slot";
++
++#[cfg(test)]
++mod tests;
++
++/// Writes `root` in the debuginfo of a file that has just been linked. Returns whether something could be missing.
++pub(super) fn write_workspace_root(path: &Path, root: &Path) -> io::Result<bool> {
++    let file = File::open(path)?;
++    // Safety: it's our output, nobody else changes it.
++    let data = unsafe { Mmap::map(file) }?;
++
++    let mut slots = Vec::new();
++    let mut is_compressed = false;
++    match object::File::parse(&data[..]) {
++        Ok(object) => {
++            for section in object.sections() {
++                if !matches!(section.name(), Ok(".debug_str" | ".debug_line_str")) {
++                    continue;
++                }
++                let Ok(range) = section.compressed_file_range() else { continue };
++                if range.format == object::CompressionFormat::None {
++                    let (start, len) = (range.offset as usize, range.compressed_size as usize);
++                    if let Some(bytes) = data.get(start..).and_then(|bytes| bytes.get(..len)) {
++                        slots.extend(find_slots(bytes).map(|slot| start + slot));
++                    }
++                } else {
++                    is_compressed = true;
++                }
++            }
++        }
++        // A static library, for instance.
++        Err(_) => slots.extend(find_slots(&data)),
++    }
++    drop(data);
++    if slots.is_empty() {
++        return Ok(is_compressed);
++    }
++
++    let Some(content) = slot_content(root) else { return Ok(true) };
++    let mut file = OpenOptions::new().write(true).open(path)?;
++    for slot in slots {
++        file.seek(SeekFrom::Start(slot as u64))?;
++        file.write_all(&content)?;
++    }
++    Ok(is_compressed)
++}
++
++fn slot_content(root: &Path) -> Option<[u8; WORKSPACE_ROOT_SLOT]> {
++    let root = root.to_str()?.as_bytes();
++    let mut content = [0; WORKSPACE_ROOT_SLOT];
++    content.get_mut(..root.len())?.copy_from_slice(root);
++    let marker = root.len() + 1;
++    if let Some(rest) = content.get_mut(marker..marker + MARKER.len()) {
++        rest.copy_from_slice(MARKER);
++    }
++    Some(content)
++}
++
++/// The positions of what `rustc_span::debuginfo_directory` has written.
++fn find_slots(bytes: &[u8]) -> impl Iterator<Item = usize> {
++    // It ends with that many slashes, so there's no need to look at each byte.
++    const PADDING: usize = WORKSPACE_ROOT_SLOT - WORKSPACE_ROOT.len();
++    let mut last_end = 0;
++    (0..bytes.len()).step_by(PADDING).filter_map(move |sample| {
++        if bytes[sample] != b'/' || sample < last_end {
++            return None;
++        }
++        let before = bytes[..sample].iter().rev().take(PADDING).take_while(|b| **b == b'/').count();
++        let padding = sample - before;
++        let slot = padding.checked_sub(WORKSPACE_ROOT.len())?;
++        let end = slot + WORKSPACE_ROOT_SLOT;
++        let is_slot = bytes[slot..padding] == *WORKSPACE_ROOT.as_bytes()
++            && bytes.get(padding..end)?.iter().all(|b| *b == b'/');
++        is_slot.then(|| {
++            last_end = end;
++            slot
++        })
++    })
++}
+diff --git a/compiler/rustc_codegen_ssa/src/back/workspace_root/tests.rs b/compiler/rustc_codegen_ssa/src/back/workspace_root/tests.rs
+new file mode 100644
+index 0000000..b1ae167
+--- /dev/null
++++ b/compiler/rustc_codegen_ssa/src/back/workspace_root/tests.rs
+@@ -0,0 +1,34 @@
++use super::*;
++
++fn slot() -> Vec<u8> {
++    rustc_span::debuginfo_directory(Path::new(WORKSPACE_ROOT)).as_bytes().to_vec()
++}
++
++#[test]
++fn slots_are_found_wherever_they_are() {
++    assert_eq!(slot().len(), WORKSPACE_ROOT_SLOT);
++    for before in 0..3 * WORKSPACE_ROOT_SLOT {
++        let mut bytes = vec![b'x'; before];
++        bytes.extend(slot());
++        bytes.push(0);
++        bytes.extend(slot());
++        let expected = [before, before + WORKSPACE_ROOT_SLOT + 1];
++        assert_eq!(find_slots(&bytes).collect::<Vec<_>>(), expected);
++    }
++}
++
++#[test]
++fn other_strings_are_left_alone() {
++    let mut bytes = vec![b'/'; 1000];
++    bytes.extend(b"\0/rustc-workspace-root/src/lib.rs\0/rustc-workspace-root//////\0");
++    assert_eq!(find_slots(&bytes).count(), 0);
++    bytes.extend(&slot()[..WORKSPACE_ROOT_SLOT - 1]);
++    assert_eq!(find_slots(&bytes).count(), 0);
++}
++
++#[test]
++fn the_root_ends_with_a_zero() {
++    let content = slot_content(Path::new("/home/me/project")).unwrap();
++    assert!(content.starts_with(b"/home/me/project\0rustc-workspace-root-slot\0\0"));
++    assert!(slot_content(Path::new(&"/x".repeat(WORKSPACE_ROOT_SLOT))).is_none());
++}
+diff --git a/compiler/rustc_expand/src/proc_macro_server.rs b/compiler/rustc_expand/src/proc_macro_server.rs
+index ce6a0d7..e887cda 100644
+--- a/compiler/rustc_expand/src/proc_macro_server.rs
++++ b/compiler/rustc_expand/src/proc_macro_server.rs
+@@ -487,11 +487,7 @@ impl server::Server for Rustc<'_, '_> {
+     }
+ 
+     fn track_env_var(&mut self, var: &str, value: Option<&str>) {
+-        self.ecx
+-            .sess
+-            .env_depinfo
+-            .borrow_mut()
+-            .insert((Symbol::intern(var), value.map(Symbol::intern)));
++        self.ecx.sess.track_env_var(Symbol::intern(var), value.map(Symbol::intern));
+     }
+ 
+     fn track_path(&mut self, path: &str) {
+diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
+index bda0713..28559a7 100644
+--- a/compiler/rustc_interface/src/passes.rs
++++ b/compiler/rustc_interface/src/passes.rs
+@@ -3,6 +3,7 @@ use std::ffi::{OsStr, OsString};
+ use std::io::{self, BufWriter, Write};
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, LazyLock, OnceLock};
++use std::time::{Duration, SystemTime};
+ use std::{env, fs, iter};
+ 
+ use rustc_ast as ast;
+@@ -503,10 +504,10 @@ fn env_var_os<'tcx>(tcx: TyCtxt<'tcx>, key: &'tcx OsStr) -> Option<&'tcx OsStr>
+     // NOTE: This only works for passes run before `write_dep_info`. See that
+     // for extension points for configuring environment variables to be
+     // properly change-tracked.
+-    tcx.sess.env_depinfo.borrow_mut().insert((
++    tcx.sess.track_env_var(
+         Symbol::intern(&key.to_string_lossy()),
+         value.as_ref().and_then(|value| value.to_str()).map(|value| Symbol::intern(value)),
+-    ));
++    );
+ 
+     value_tcx
+ }
+@@ -621,21 +622,32 @@ fn write_out_deps(tcx: TyCtxt<'_>, outputs: &OutputFilenames, out_filenames: &[P
+ 
+         // The entries will be used to declare dependencies between files in a
+         // Makefile-like output, so the iteration order does not matter.
+-        fn hash_iter_files<P: AsRef<Path>>(
+-            it: impl Iterator<Item = P>,
++        fn hash_iter_files(
++            it: impl Iterator<Item = String>,
+             checksum_hash_algo: Option<SourceFileHashAlgorithm>,
+-        ) -> impl Iterator<Item = (P, (u64, Option<SourceFileHash>))> {
++        ) -> impl Iterator<Item = (String, (u64, Option<SourceFileHash>))> {
++            // If a file has been modified since we've read it, nobody knows what it was. There's some margin because the clock
++            // of file systems isn't precise.
++            let last_safe_time = rustc_session::config::process_start() - Duration::from_millis(20);
+             it.map(move |path| {
+                 match checksum_hash_algo.and_then(|algo| {
+-                    fs::File::open(path.as_ref())
++                    // The names have been escaped.
++                    fs::File::open(path.replace("\\ ", " "))
++                        .and_then(|file| {
++                            let modified = file.metadata()?.modified()?;
++                            if modified >= last_safe_time && modified <= SystemTime::now() {
++                                return Err(io::Error::other("modified in the meantime"));
++                            }
++                            Ok(file)
++                        })
+                         .and_then(|mut file| {
+                             SourceFileHash::new(algo, &mut file).map(|h| (file, h))
+                         })
+                         .and_then(|(file, h)| file.metadata().map(|m| (m.len(), h)))
+                         .map_err(|e| {
+-                            tracing::error!(
+-                                "failed to compute checksum, omitting it from dep-info {} {e}",
+-                                path.as_ref().display()
++                            // It's not an error: some of these files don't have to exist.
++                            tracing::debug!(
++                                "failed to compute checksum, omitting it from dep-info {path} {e}"
+                             )
+                         })
+                         .ok()
+@@ -746,6 +758,19 @@ fn write_out_deps(tcx: TyCtxt<'_>, outputs: &OutputFilenames, out_filenames: &[P
+                 }
+             }
+ 
++            // See `RealFileName::is_relocatable`. The variables are those that have only been used to find the files that
++            // `include!` and the like have read.
++            if sess.opts.relocatable {
++                writeln!(file, "# relocatable:true")?;
++                let env_values = sess.env_values.borrow();
++                for (k, _) in env_depinfo.iter().filter(|(k, _)| !env_values.contains(k)) {
++                    writeln!(file, "# env-path:{}", escape_dep_env(*k))?;
++                }
++                for line in rustc_expand::watch::lines() {
++                    writeln!(file, "{line}")?;
++                }
++            }
++
+             // If caller requested this information, add special comments about source file checksums.
+             // These are not necessarily the same checksums as was used in the debug files.
+             if sess.opts.unstable_opts.checksum_hash_algorithm().is_some() {
+diff --git a/compiler/rustc_metadata/src/rmeta/decoder.rs b/compiler/rustc_metadata/src/rmeta/decoder.rs
+index ed17b91..20f216b 100644
+--- a/compiler/rustc_metadata/src/rmeta/decoder.rs
++++ b/compiler/rustc_metadata/src/rmeta/decoder.rs
+@@ -1955,6 +1955,15 @@ impl CrateMetadata {
+                     &mut name,
+                 );
+ 
++                // If the crate is relocatable, now is the time to say where it is.
++                if let rustc_span::FileName::Real(name) = &mut name {
++                    let opts = &tcx.sess.opts;
++                    let working_dir = || tcx.sess.source_map().working_dir().local_path();
++                    if let Some(root) = opts.workspace_root.as_deref().or_else(working_dir) {
++                        name.relocate(root, opts.relocatable);
++                    }
++                }
++
+                 let local_version = tcx.sess.source_map().new_imported_source_file(
+                     name,
+                     src_hash,
+diff --git a/compiler/rustc_metadata/src/rmeta/encoder.rs b/compiler/rustc_metadata/src/rmeta/encoder.rs
+index c4c8cab..cf9d0f7 100644
+--- a/compiler/rustc_metadata/src/rmeta/encoder.rs
++++ b/compiler/rustc_metadata/src/rmeta/encoder.rs
+@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
+ 
+ use rustc_attr_ir::{AttributeKind, EncodeCrossCrate, find_attr};
+ use rustc_data_structures::fingerprint::Fingerprint;
+-use rustc_data_structures::fx::{FxIndexMap, FxIndexSet};
++use rustc_data_structures::fx::{FxHashSet, FxIndexMap, FxIndexSet};
+ use rustc_data_structures::memmap::{Mmap, MmapMut};
+ use rustc_data_structures::owned_slice::slice_owned;
+ use rustc_data_structures::stable_hash::{StableHash, StableHasher};
+@@ -24,9 +24,10 @@ use rustc_hir_pretty::id_to_string;
+ use rustc_index::IndexVec;
+ use rustc_middle::dep_graph::{WorkProduct, WorkProductId};
+ use rustc_middle::hir::map::compute_hir_hash;
++use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
+ use rustc_middle::middle::dependency_format::Linkage;
+ use rustc_middle::middle::exported_symbols::shared_generic_key;
+-use rustc_middle::mir::interpret;
++use rustc_middle::mir::{self, interpret};
+ use rustc_middle::query::Providers;
+ use rustc_middle::traits::specialization_graph;
+ use rustc_middle::ty::AssocContainer;
+@@ -46,8 +47,8 @@ use rustc_structures::CrateType;
+ use tracing::{debug, instrument, trace};
+ use twox_hash::XxHash3_128;
+ 
+-use crate::diagnostics::{FailCreateFileEncoder, FailWriteFile};
+ use crate::creader::CStore;
++use crate::diagnostics::{FailCreateFileEncoder, FailWriteFile};
+ use crate::eii::EiiMapEncodedKeyValue;
+ use crate::rmeta::interface::Node;
+ use crate::rmeta::*;
+@@ -77,6 +78,11 @@ pub(super) struct EncodeContext<'a, 'tcx> {
+     // The order inside the `FxIndexSet` is used as on-disk
+     // order of `SourceFiles`, and encoded inside `Span`s.
+     required_source_files: Option<FxIndexSet<usize>>,
++    /// If this is a relocatable crate with files whose name says where the workspace is, the indices of the source files whose
++    /// name can end up in another crate, because of the MIR that it can instantiate: a `Location` contains it.
++    visible_files: Option<FxHashSet<usize>>,
++    relocatable_ids: FxHashMap<StableSourceFileId, StableSourceFileId>,
++    is_encoding_mir: bool,
+     is_proc_macro: bool,
+     hygiene_ctxt: Rc<RefCell<HygieneEncodeContext>>,
+     // Used for both `Symbol`s and `ByteSymbol`s.
+@@ -292,10 +298,10 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+         self.interface.as_mut().unwrap().write(&[u8::from(is_valid)]);
+         self.encode_syntax_context_of_span(span.ctxt);
+ 
+-        let interface = self.interface.as_mut().unwrap();
+-        if is_valid && interface.wants_positions() {
++        if is_valid && self.interface.as_ref().unwrap().wants_positions() {
++            let (id_1, id_2) = self.source_file_id().as_u64s();
++            let interface = self.interface.as_mut().unwrap();
+             let file = &self.source_file_cache.0;
+-            let (id_1, id_2) = file.stable_id.as_u64s();
+             interface.write_position(&id_1.to_le_bytes());
+             interface.write_position(&id_2.to_le_bytes());
+             for pos in [span.lo, span.hi] {
+@@ -311,6 +317,25 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+         }
+     }
+ 
++    /// What identifies the file in `source_file_cache` for the interface. It only says where the workspace is if other crates can
++    /// see it, see `visible_files`.
++    fn source_file_id(&mut self) -> StableSourceFileId {
++        let file = &self.source_file_cache.0;
++        let Some(visible_files) = &self.visible_files else { return file.stable_id };
++        let is_visible = self.is_encoding_mir && visible_files.contains(&self.source_file_cache.1);
++        match &file.name {
++            FileName::Real(name) if !is_visible && name.is_in_workspace_and_absolute() => {
++                *self.relocatable_ids.entry(file.stable_id).or_insert_with(|| {
++                    let mut name = name.clone();
++                    name.update_for_crate_metadata(false);
++                    let crate_id = self.tcx.stable_crate_id(LOCAL_CRATE);
++                    StableSourceFileId::from_filename_for_export(&FileName::Real(name), crate_id)
++                })
++            }
++            _ => file.stable_id,
++        }
++    }
++
+     /// The syntax context is written to the file with the rest of the span.
+     fn encode_syntax_context_of_span(&mut self, ctxt: SyntaxContext) {
+         let interface = self.interface.as_mut().unwrap();
+@@ -330,6 +355,49 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+         }
+     }
+ 
++    /// Notes that the name of the file that a span is about is visible, macros included.
++    fn note_visible_span(&mut self, mut span: Span) {
++        let Some(files) = &mut self.visible_files else { return };
++        while !span.is_dummy() {
++            files.insert(self.tcx.sess.source_map().lookup_source_file_idx(span.lo()));
++            if !span.from_expansion() {
++                break;
++            }
++            span = span.ctxt().outer_expn_data().call_site;
++        }
++    }
++
++    /// Notes which file names an instance of this body can contain: those of the places where it calls a `#[track_caller]`
++    /// function, or panics. See `Body::caller_location_span`.
++    fn note_visible_files(&mut self, body: &mir::Body<'tcx>) {
++        if self.visible_files.is_none() {
++            return;
++        }
++        let tcx = self.tcx;
++        for scope in body.source_scopes.iter() {
++            if let Some((_, call_site)) = scope.inlined {
++                self.note_visible_span(call_site);
++            }
++        }
++        for block in body.basic_blocks.iter() {
++            let terminator = block.terminator();
++            let is_visible = match &terminator.kind {
++                mir::TerminatorKind::Assert { .. } => true,
++                mir::TerminatorKind::Call { func, .. }
++                | mir::TerminatorKind::TailCall { func, .. } => {
++                    // Nobody knows yet what a method of a trait will be. A function pointer doesn't take a location.
++                    func.const_fn_def().is_some_and(|(def_id, _)| {
++                        tcx.trait_of_assoc(def_id).is_some() || is_track_caller(tcx, def_id)
++                    })
++                }
++                _ => false,
++            };
++            if is_visible {
++                self.note_visible_span(terminator.source_info.span);
++            }
++        }
++    }
++
+     fn encode_span_inner(&mut self, span: Span) {
+         match self.span_shorthands.entry(span) {
+             Entry::Occupied(o) => {
+@@ -866,7 +934,10 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+             match source_file.name {
+                 FileName::Real(ref original_file_name) => {
+                     let mut adapted_file_name = original_file_name.clone();
+-                    adapted_file_name.update_for_crate_metadata();
++                    let visible_files = self.visible_files.as_ref();
++                    adapted_file_name.update_for_crate_metadata(
++                        visible_files.is_some_and(|files| files.contains(&source_file_index)),
++                    );
+                     adapted_source_file.name = FileName::Real(adapted_file_name);
+                 }
+                 _ => {
+@@ -1209,6 +1280,11 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+     }
+ }
+ 
++fn is_track_caller(tcx: TyCtxt<'_>, def_id: DefId) -> bool {
++    tcx.def_kind(def_id).has_codegen_attrs()
++        && tcx.codegen_fn_attrs(def_id).flags.contains(CodegenFnAttrFlags::TRACK_CALLER)
++}
++
+ /// Something short that tells the source files of a crate apart.
+ pub(super) fn file_check(id: StableSourceFileId) -> u32 {
+     id.as_u64s().0 as u32
+@@ -2203,6 +2279,15 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+         let tcx = self.tcx;
+         let reachable_set = tcx.reachable_set(());
+ 
++        if self.visible_files.is_some() {
++            // Such a function gives its own location when it's called through a pointer.
++            for &def_id in tcx.mir_keys(()) {
++                if tcx.def_kind(def_id).is_fn_like() && is_track_caller(tcx, def_id.to_def_id()) {
++                    self.note_visible_span(tcx.def_span(def_id));
++                }
++            }
++        }
++
+         let keys_and_jobs = tcx.mir_keys(()).iter().filter_map(|&def_id| {
+             let (encode_const, encode_opt) = should_encode_mir(tcx, reachable_set, def_id);
+             if encode_const || encode_opt { Some((def_id, encode_const, encode_opt)) } else { None }
+@@ -2211,7 +2296,9 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+             debug_assert!(encode_const || encode_opt);
+ 
+             debug!("EntryBuilder::encode_mir({:?})", def_id);
++            self.is_encoding_mir = true;
+             if encode_opt {
++                self.note_visible_files(tcx.optimized_mir(def_id));
+                 record!(self.tables.optimized_mir[def_id.to_def_id()] <- tcx.optimized_mir(def_id));
+                 self.tables
+                     .cross_crate_inlinable
+@@ -2232,6 +2319,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+                     record!(self.tables.trivial_const[def_id.to_def_id()] <- (val, ty));
+                 } else {
+                     is_trivial = false;
++                    self.note_visible_files(tcx.mir_for_ctfe(def_id));
+                     record!(self.tables.mir_for_ctfe[def_id.to_def_id()] <- tcx.mir_for_ctfe(def_id));
+                 }
+ 
+@@ -2252,6 +2340,11 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+                 }
+             }
+             if !is_trivial {
++                if self.visible_files.is_some() {
++                    for body in tcx.promoted_mir(def_id) {
++                        self.note_visible_files(body);
++                    }
++                }
+                 record!(self.tables.promoted_mir[def_id.to_def_id()] <- tcx.promoted_mir(def_id));
+             }
+ 
+@@ -2260,6 +2353,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+             {
+                 record!(self.tables.mir_coroutine_witnesses[def_id.to_def_id()] <- witnesses);
+             }
++            self.is_encoding_mir = false;
+         }
+ 
+         // Encode all the deduced parameter attributes for everything that has MIR, even for items
+@@ -3091,6 +3185,10 @@ fn with_encode_metadata_header<'tcx>(
+     let source_map_files = tcx.sess.source_map().files();
+     let source_file_cache = (Arc::clone(&source_map_files[0]), 0);
+     let required_source_files = Some(FxIndexSet::default());
++    let visible_files = (tcx.sess.opts.relocatable && source_map_files.iter().any(|file| {
++        matches!(&file.name, FileName::Real(name) if name.is_in_workspace_and_absolute())
++    }))
++    .then(FxHashSet::default);
+     drop(source_map_files);
+ 
+     let mut ecx = EncodeContext {
+@@ -3106,6 +3204,9 @@ fn with_encode_metadata_header<'tcx>(
+         source_file_cache,
+         interpret_allocs: Default::default(),
+         required_source_files,
++        visible_files,
++        relocatable_ids: Default::default(),
++        is_encoding_mir: false,
+         is_proc_macro: tcx.crate_types().contains(&CrateType::ProcMacro),
+         hygiene_ctxt: Default::default(),
+         symbol_index_table: Default::default(),
+diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
+index 846c1e0..922f798 100644
+--- a/compiler/rustc_session/src/config.rs
++++ b/compiler/rustc_session/src/config.rs
+@@ -10,7 +10,8 @@ use std::hash::Hash;
+ use std::num::NonZero;
+ use std::path::{Path, PathBuf};
+ use std::str::{self, FromStr};
+-use std::sync::LazyLock;
++use std::sync::{LazyLock, OnceLock};
++use std::time::SystemTime;
+ use std::{cmp, fs, iter, thread};
+ 
+ use externs::{ExternOpt, split_extern_opt};
+@@ -23,9 +24,7 @@ use rustc_hashes::Hash64;
+ use rustc_macros::{BlobDecodable, Decodable, Encodable, StableHash};
+ use rustc_span::edition::{DEFAULT_EDITION, EDITION_NAME_LIST, Edition, LATEST_STABLE_EDITION};
+ use rustc_span::source_map::FilePathMapping;
+-use rustc_span::{
+-    FileName, RealFileName, RemapPathScopeComponents, SourceFileHashAlgorithm, Symbol, sym,
+-};
++use rustc_span::{FileName, RemapPathScopeComponents, SourceFileHashAlgorithm, Symbol, sym};
+ use rustc_structures::CrateType;
+ use rustc_target::spec::{
+     FramePointer, LinkSelfContainedComponents, LinkerFeatures, PanicStrategy, SplitDebuginfo,
+@@ -1439,11 +1438,22 @@ pub fn host_tuple() -> &'static str {
+     (option_env!("CFG_COMPILER_HOST_TRIPLE")).expect("CFG_COMPILER_HOST_TRIPLE")
+ }
+ 
++/// When this process has begun, for lack of anything more precise.
++pub fn process_start() -> SystemTime {
++    static START: OnceLock<SystemTime> = OnceLock::new();
++    *START.get_or_init(SystemTime::now)
++}
++
+ fn file_path_mapping(
+     remap_path_prefix: Vec<(PathBuf, PathBuf)>,
+     remap_cwd_prefix: Option<&Path>,
+     remap_path_scope: RemapPathScopeComponents,
++    relocatable_root: Option<&Path>,
+ ) -> FilePathMapping {
++    if let Some(root) = relocatable_root {
++        // There isn't any other remapping, `build_session_options` makes sure of it.
++        return FilePathMapping::relocatable(root.to_path_buf());
++    }
+     // Apply `-Zremap-cwd-prefix` here rather than in `parse_remap_path_prefix`, so the
+     // absolute cwd is never stored in the tracked `remap_path_prefix` option (#132132).
+     let cwd_remap = if let Some(to) = remap_cwd_prefix
+@@ -1468,8 +1478,8 @@ impl Default for Options {
+         let working_dir = {
+             let working_dir = std::env::current_dir().unwrap();
+             let file_mapping =
+-                file_path_mapping(Vec::new(), None, RemapPathScopeComponents::empty());
+-            file_mapping.to_real_filename(&RealFileName::empty(), &working_dir)
++                file_path_mapping(Vec::new(), None, RemapPathScopeComponents::empty(), None);
++            file_mapping.working_dir(&working_dir)
+         };
+ 
+         Options {
+@@ -1511,6 +1521,8 @@ impl Default for Options {
+             json_future_incompat: false,
+             pretty: None,
+             working_dir,
++            workspace_root: None,
++            relocatable: false,
+             color: ColorConfig::Auto,
+             verbose: false,
+             target_modifiers: BTreeMap::default(),
+@@ -1533,6 +1545,7 @@ impl Options {
+             self.remap_path_prefix.clone(),
+             self.unstable_opts.remap_cwd_prefix.as_deref(),
+             self.remap_path_scope,
++            self.workspace_root.as_deref().filter(|_| self.relocatable),
+         )
+     }
+ 
+@@ -3015,6 +3028,31 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+             .collect()
+     };
+ 
++    process_start();
++    let workspace_root = std::env::var_os("RUSTC_WORKSPACE_ROOT")
++        .map(PathBuf::from)
++        .filter(|root| root.is_absolute() && root.parent().is_some());
++    let is_asked = std::env::var_os("RUSTC_RELOCATABLE").is_some_and(|value| value == "1");
++    let relocatable = workspace_root.as_ref().is_some_and(|root| {
++        // Otherwise, there can be paths in other places.
++        is_asked
++            && root.to_str().is_some_and(|root| root.len() <= rustc_span::WORKSPACE_ROOT_SLOT)
++            && !sysroot.all_paths().any(|sysroot| sysroot.starts_with(root))
++            && remap_path_prefix.is_empty()
++            && unstable_opts.remap_cwd_prefix.is_none()
++            && cg.instrument_coverage == InstrumentCoverage::No
++            && !cg.profile_generate.enabled()
++            && cg.profile_use.is_none()
++            && matches!(cg.split_debuginfo, None | Some(SplitDebuginfo::Off))
++            && !cg.save_temps
++            && unstable_opts.simulate_remapped_rust_src_base.is_none()
++            && unstable_opts.debuginfo_compression == DebugInfoCompression::None
++    });
++    if relocatable {
++        // So that Cargo knows what the crate was made from.
++        unstable_opts.checksum_hash_algorithm.get_or_insert(SourceFileHashAlgorithm::Blake3);
++    }
++
+     // Ideally we would use `SourceMap::working_dir` instead, but we don't have access to it
+     // so we manually create the potentially-remapped working directory
+     let working_dir = {
+@@ -3026,8 +3064,9 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+             remap_path_prefix.clone(),
+             unstable_opts.remap_cwd_prefix.as_deref(),
+             remap_path_scope,
++            workspace_root.as_deref().filter(|_| relocatable),
+         );
+-        file_mapping.to_real_filename(&RealFileName::empty(), &working_dir)
++        file_mapping.working_dir(&working_dir)
+     };
+ 
+     let verbose = matches.opt_present("verbose") || unstable_opts.verbose_internals;
+@@ -3079,6 +3118,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+         json_future_incompat,
+         pretty,
+         working_dir,
++        workspace_root,
++        relocatable,
+         color,
+         verbose,
+         target_modifiers: collected_options.target_modifiers,
+diff --git a/compiler/rustc_session/src/options.rs b/compiler/rustc_session/src/options.rs
+index d762e24..dd2006a 100644
+--- a/compiler/rustc_session/src/options.rs
++++ b/compiler/rustc_session/src/options.rs
+@@ -435,6 +435,11 @@ top_level_options!(
+         /// The (potentially remapped) working directory
+         #[rustc_lint_opt_deny_field_access("use `SourceMap::working_dir` instead of this field")]
+         working_dir: RealFileName [TRACKED],
++        /// The root of the workspace that the crate belongs to, if Cargo says so with `RUSTC_WORKSPACE_ROOT`.
++        workspace_root: Option<PathBuf> [UNTRACKED],
++        /// Whether the outputs have to be the same wherever the workspace is, which Cargo asks for with `RUSTC_RELOCATABLE`,
++        /// see `RealFileName::is_relocatable`. It can be told from `working_dir`, which is tracked.
++        relocatable: bool [UNTRACKED],
+         color: ColorConfig [UNTRACKED],
+         verbose: bool [TRACKED_NO_CRATE_HASH],
+         jobs: Jobs [UNTRACKED],
+diff --git a/compiler/rustc_session/src/session.rs b/compiler/rustc_session/src/session.rs
+index 060e614..2c809a9 100644
+--- a/compiler/rustc_session/src/session.rs
++++ b/compiler/rustc_session/src/session.rs
+@@ -521,6 +521,13 @@ pub struct Session {
+     /// Environment variables accessed during the build and their values when they exist.
+     pub env_depinfo: Lock<FxIndexSet<(Symbol, Option<Symbol>)>>,
+ 
++    /// Those of these variables whose value can have ended up in the program, as opposed to the ones that only appear in the
++    /// argument of `include!`, `include_str!` or `include_bytes!`.
++    pub env_values: Lock<FxIndexSet<Symbol>>,
++
++    /// Whether what is being expanded is one of these arguments.
++    pub is_include_path: AtomicBool,
++
+     /// File paths accessed during the build.
+     pub file_depinfo: Lock<FxIndexSet<Symbol>>,
+ 
+@@ -602,6 +609,12 @@ impl Session {
+         self.miri_unleashed_features.lock().push((span, feature_gate));
+     }
+ 
++    /// Says that the crate depends on this environment variable, which has this value.
++    pub fn track_env_var(&self, var: Symbol, value: Option<Symbol>) {
++        self.env_depinfo.borrow_mut().insert((var, value));
++        self.env_values.borrow_mut().insert(var);
++    }
++
+     pub fn local_crate_source_file(&self) -> Option<RealFileName> {
+         Some(
+             self.source_map()
+@@ -1506,6 +1519,8 @@ pub fn build_session(
+         cfg_version,
+         using_internal_features,
+         env_depinfo: Default::default(),
++        env_values: Default::default(),
++        is_include_path: AtomicBool::new(false),
+         file_depinfo: Default::default(),
+         target_filesearch,
+         host_filesearch,
+diff --git a/compiler/rustc_span/src/lib.rs b/compiler/rustc_span/src/lib.rs
+index 7f9c32c..22d9aca 100644
+--- a/compiler/rustc_span/src/lib.rs
++++ b/compiler/rustc_span/src/lib.rs
+@@ -273,6 +273,26 @@ impl<D: Decoder> Decodable<D> for RemapPathScopeComponents {
+     }
+ }
+ 
++/// What stands for the root of the workspace in a *relocatable* crate, see [`RealFileName::is_relocatable`].
++pub const WORKSPACE_ROOT: &str = "/rustc-workspace-root";
++
++/// The length of [`debuginfo_directory`] for [`WORKSPACE_ROOT`].
++///
++/// Once the linker is done, the real root is written over it: it can't be any longer.
++pub const WORKSPACE_ROOT_SLOT: usize = 255;
++
++/// A directory as it has to be in the debuginfo.
++///
++/// [`WORKSPACE_ROOT`] is followed by as many slashes as needed to have the place for the real one, and is never followed by
++/// anything else.
++pub fn debuginfo_directory(directory: &Path) -> Cow<'_, str> {
++    if directory == Path::new(WORKSPACE_ROOT) {
++        format!("{WORKSPACE_ROOT:/<WORKSPACE_ROOT_SLOT$}").into()
++    } else {
++        directory.to_string_lossy()
++    }
++}
++
+ /// A self-contained "real" filename.
+ ///
+ /// It is produced by `SourceMap::to_real_filename`.
+@@ -334,7 +354,13 @@ impl Hash for RealFileName {
+         // remapped path if that exists. This is because remapped paths to
+         // sysroot crates (/rust/$hash or /rust/$version) remain stable even
+         // if the corresponding local path changes.
+-        if !self.was_fully_remapped() {
++        if self.is_relocatable() {
++            // The local path only counts where it can be seen: `file!()` gives the name, and it's an absolute path if that's
++            // how the file was included.
++            if let Some(name) = self.visible_absolute_name() {
++                name.hash(state);
++            }
++        } else if !self.was_fully_remapped() {
+             self.local.hash(state);
+         }
+         self.maybe_remapped.hash(state);
+@@ -440,6 +466,60 @@ impl RealFileName {
+         self.scopes.is_empty()
+     }
+ 
++    /// Whether the crate that this file belongs to is *relocatable*: the same wherever the workspace is, unless it asks for it.
++    ///
++    /// In the debuginfo, [`WORKSPACE_ROOT`] stands for the root of the workspace until the final link, and the files that are in
++    /// there are relative to it. In the metadata too, where the names are otherwise as usual: relative to the root for the
++    /// crates of the workspace, and absolute for the other ones.
++    pub fn is_relocatable(&self) -> bool {
++        self.scopes == RemapPathScopeComponents::DEBUGINFO && {
++            let InnerRealFileName { name, working_directory, .. } = &self.maybe_remapped;
++            let directory =
++                if working_directory.as_os_str().is_empty() { name } else { working_directory };
++            directory == Path::new(WORKSPACE_ROOT)
++        }
++    }
++
++    /// The name of a file of a relocatable crate, if it could depend on where the workspace is.
++    fn visible_absolute_name(&self) -> Option<&Path> {
++        let is_file = !self.maybe_remapped.working_directory.as_os_str().is_empty();
++        self.local.as_ref().map(|local| &*local.name).filter(|name| is_file && name.is_absolute())
++    }
++
++    /// Whether this file of a relocatable crate is in the workspace, and has an absolute name nevertheless: usually because a
++    /// build script has written it.
++    pub fn is_in_workspace_and_absolute(&self) -> bool {
++        self.is_relocatable()
++            && self.visible_absolute_name().is_some()
++            && self.maybe_remapped.name.starts_with(WORKSPACE_ROOT)
++    }
++
++    /// The name of the main file of a crate, as it has to be in the debuginfo.
++    pub fn debuginfo_name(&self) -> &Path {
++        let name = self.path(RemapPathScopeComponents::DEBUGINFO);
++        // That's what the working directory is there.
++        name.strip_prefix(WORKSPACE_ROOT).unwrap_or(name)
++    }
++
++    /// Update the filename of a relocatable crate, decoded from its metadata, for the current session.
++    pub fn relocate(&mut self, root: &Path, is_session_relocatable: bool) {
++        if !self.is_relocatable() {
++            return;
++        }
++        let Some(local) = &mut self.local else { return };
++        let real = |path: &Path| match path.strip_prefix(WORKSPACE_ROOT) {
++            Ok(path) => root.join(path),
++            Err(_) => path.to_path_buf(),
++        };
++        local.name = real(&local.name);
++        local.embeddable_name = real(&self.maybe_remapped.embeddable_name);
++        local.working_directory = root.to_path_buf();
++        if !is_session_relocatable {
++            self.maybe_remapped = local.clone();
++            self.scopes = RemapPathScopeComponents::empty();
++        }
++    }
++
+     /// Returns an empty `RealFileName`
+     ///
+     /// Useful as the working directory input to `SourceMap::to_real_filename`.
+@@ -476,14 +556,26 @@ impl RealFileName {
+     ///
+     /// Currently it's about removing the local part when the filename
+     /// is either fully remapped or not remapped at all.
++    ///
++    /// `is_visible` says whether the name can end up in a program because of another crate, like that of a file with a generic
++    /// function that panics.
+     #[inline]
+-    pub fn update_for_crate_metadata(&mut self) {
++    pub fn update_for_crate_metadata(&mut self, is_visible: bool) {
+         if self.was_fully_remapped() || self.was_not_remapped() {
+             // NOTE: This works because when the filename is fully
+             // remapped, we don't care about the `local` part,
+             // and when the filename is not remapped at all,
+             // `maybe_remapped` and `local` are equal.
+             self.local = None;
++        } else if self.is_relocatable()
++            && let Some(local) = &mut self.local
++        {
++            // See `relocate`.
++            local.working_directory = PathBuf::new();
++            local.embeddable_name = PathBuf::new();
++            if !is_visible {
++                local.name.clone_from(&self.maybe_remapped.name);
++            }
+         }
+     }
+ 
+diff --git a/compiler/rustc_span/src/source_map.rs b/compiler/rustc_span/src/source_map.rs
+index 037dfe4..dcef2e0 100644
+--- a/compiler/rustc_span/src/source_map.rs
++++ b/compiler/rustc_span/src/source_map.rs
+@@ -253,7 +253,7 @@ impl SourceMap {
+         let cwd = file_loader
+             .current_directory()
+             .expect("expecting a current working directory to exist");
+-        let working_dir = path_mapping.to_real_filename(&RealFileName::empty(), &cwd);
++        let working_dir = path_mapping.working_dir(&cwd);
+         debug!(?working_dir);
+         SourceMap {
+             files: Default::default(),
+@@ -1160,6 +1160,8 @@ pub fn get_source_map() -> Option<Arc<SourceMap>> {
+ pub struct FilePathMapping {
+     mapping: Vec<(PathBuf, PathBuf)>,
+     filename_remapping_scopes: RemapPathScopeComponents,
++    /// See [`RealFileName::is_relocatable`].
++    is_relocatable: bool,
+ }
+ 
+ impl FilePathMapping {
+@@ -1171,7 +1173,32 @@ impl FilePathMapping {
+         mapping: Vec<(PathBuf, PathBuf)>,
+         filename_remapping_scopes: RemapPathScopeComponents,
+     ) -> FilePathMapping {
+-        FilePathMapping { mapping, filename_remapping_scopes }
++        FilePathMapping { mapping, filename_remapping_scopes, is_relocatable: false }
++    }
++
++    /// The mapping of a relocatable crate, see [`RealFileName::is_relocatable`].
++    pub fn relocatable(workspace_root: PathBuf) -> FilePathMapping {
++        FilePathMapping {
++            mapping: vec![(workspace_root, PathBuf::from(WORKSPACE_ROOT))],
++            filename_remapping_scopes: RemapPathScopeComponents::DEBUGINFO,
++            is_relocatable: true,
++        }
++    }
++
++    /// The name of the working directory, to give to [`Self::to_real_filename`].
++    pub fn working_dir(&self, cwd: &Path) -> RealFileName {
++        let mut dir = self.to_real_filename(&RealFileName::empty(), cwd);
++        if self.is_relocatable {
++            // In the debuginfo, that's the directory that relative names begin with, and the only relative names are those of
++            // the files of the workspace.
++            dir.maybe_remapped = InnerRealFileName {
++                name: PathBuf::from(WORKSPACE_ROOT),
++                working_directory: PathBuf::new(),
++                embeddable_name: PathBuf::from(WORKSPACE_ROOT),
++            };
++            dir.scopes = self.filename_remapping_scopes;
++        }
++        dir
+     }
+ 
+     /// Applies any path prefix substitution as defined by the mapping.
+@@ -1267,9 +1294,12 @@ impl FilePathMapping {
+                     remapped_path.to_path_buf()
+                 } else {
+                     // Create an absolute path and remap it as well.
+-                    let (abs_path, abs_was_remapped) = self.map_prefix(
+-                        working_directory.maybe_remapped.name.clone().join(&remapped_path),
+-                    );
++                    let abs_path = if self.is_relocatable {
++                        local.embeddable_name.clone()
++                    } else {
++                        working_directory.maybe_remapped.name.clone().join(&remapped_path)
++                    };
++                    let (abs_path, abs_was_remapped) = self.map_prefix(abs_path);
+ 
+                     // If either the embeddable name or the working directory was
+                     // remapped, then the filename was remapped

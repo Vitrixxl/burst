@@ -2219,10 +2219,10 @@ index 0000000..9f2c69e
 +    }
 +}
 diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
-index 32556ca..86b94cf 100644
+index 58bad21..38077b8 100644
 --- a/compiler/rustc_middle/src/ty/context.rs
 +++ b/compiler/rustc_middle/src/ty/context.rs
-@@ -1626,7 +1626,8 @@ impl<'tcx> TyCtxt<'tcx> {
+@@ -1627,7 +1627,8 @@ impl<'tcx> TyCtxt<'tcx> {
          self.save_dep_graph();
          self.verify_query_key_hashes();
  

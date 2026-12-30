@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 12:17:55 +0100
+Subject: [PATCH] =?UTF-8?q?Cranelift=20:=20le=20vrai=20chemin=20des=20fich?=
+ =?UTF-8?q?iers=20des=20autres=20crates=20dans=20le=20d=C3=A9bogage?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Une pile montrait ./library/core/src/option.rs pour le code générique de la std : le nom d'un fichier d'une autre crate est relatif
+à son dossier, pas au nôtre. Comme LLVM : relatif s'il est dans DW_AT_comp_dir, complet sinon.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../src/debuginfo/line_info.rs                     | 14 ++++++--------
+ 1 file changed, 6 insertions(+), 8 deletions(-)
+
+diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
+index 222962e..cb2906a 100644
+--- a/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
++++ b/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
+@@ -103,14 +103,12 @@ impl DebugContext {
+ 
+             match &source_file.name {
+                 FileName::Real(path) => {
+-                    let path = if path.is_relocatable() {
+-                        // What is relative to `DW_AT_comp_dir` isn't always relative to the working directory.
+-                        let (comp_dir, path) =
+-                            path.embeddable_name(RemapPathScopeComponents::DEBUGINFO);
+-                        path.strip_prefix(comp_dir).unwrap_or(path)
+-                    } else {
+-                        path.path(RemapPathScopeComponents::DEBUGINFO)
+-                    };
++                    // The name of a file of another crate can be relative to another directory: that's the case of the
++                    // standard library. Only what is in `DW_AT_comp_dir` can be relative.
++                    let (_, path) = path.embeddable_name(RemapPathScopeComponents::DEBUGINFO);
++                    let working_dir = tcx.sess.source_map().working_dir();
++                    let comp_dir = working_dir.path(RemapPathScopeComponents::DEBUGINFO);
++                    let path = path.strip_prefix(comp_dir).unwrap_or(path);
+                     let (dir_path, file_name) = split_path_dir_and_file(path);
+                     let dir_name = osstr_as_utf8_bytes(dir_path.as_os_str());
+                     let file_name = osstr_as_utf8_bytes(file_name);

@@ -1,0 +1,1401 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 11:54:05 +0100
+Subject: [PATCH] =?UTF-8?q?Frontal=20sp=C3=A9culatif=20:=20des=20fils=20pr?=
+ =?UTF-8?q?=C3=A9parent=20le=20travail=20du=20fil=20principal,=20qui=20fai?=
+ =?UTF-8?q?t=20tout=20dans=20le=20m=C3=AAme=20ordre=20qu'avant?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+En cours. Avec 4 fils, mêmes octets qu'avec un seul sur une crate de 106 000 lignes, 55 -> 33 s.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_codegen_ssa/src/base.rs        | 117 ++++++++-----
+ compiler/rustc_codegen_ssa/src/base/ahead.rs  |  82 +++++++++
+ compiler/rustc_data_structures/src/steal.rs   |  30 +++-
+ compiler/rustc_data_structures/src/sync.rs    |   1 +
+ .../src/sync/parallel.rs                      |  23 ++-
+ .../src/sync/speculation.rs                   | 165 ++++++++++++++++++
+ compiler/rustc_driver_impl/src/lib.rs         |  16 +-
+ compiler/rustc_errors/src/lib.rs              |  38 +++-
+ compiler/rustc_interface/src/interface.rs     |   3 +
+ compiler/rustc_interface/src/passes.rs        |  76 +++++++-
+ compiler/rustc_metadata/src/rmeta/encoder.rs  |   2 +-
+ compiler/rustc_middle/src/query/job.rs        |  11 +-
+ compiler/rustc_middle/src/ty/context.rs       |   5 +-
+ .../rustc_mir_build/src/check_unsafety.rs     |   4 +-
+ compiler/rustc_mir_transform/src/lib.rs       |  10 +-
+ compiler/rustc_monomorphize/src/collector.rs  |  49 +++++-
+ compiler/rustc_monomorphize/src/lib.rs        |   1 +
+ compiler/rustc_query_impl/src/execution.rs    |  65 ++++++-
+ compiler/rustc_query_impl/src/job.rs          |  24 ++-
+ compiler/rustc_session/src/config.rs          |  25 ++-
+ 20 files changed, 660 insertions(+), 87 deletions(-)
+ create mode 100644 compiler/rustc_codegen_ssa/src/base/ahead.rs
+ create mode 100644 compiler/rustc_data_structures/src/sync/speculation.rs
+
+diff --git a/compiler/rustc_codegen_ssa/src/base.rs b/compiler/rustc_codegen_ssa/src/base.rs
+index 8743d70..46ee01c 100644
+--- a/compiler/rustc_codegen_ssa/src/base.rs
++++ b/compiler/rustc_codegen_ssa/src/base.rs
+@@ -11,7 +11,7 @@ use rustc_ast::expand::allocator::{
+ };
+ use rustc_data_structures::fx::{FxHashMap, FxIndexMap, FxIndexSet};
+ use rustc_data_structures::profiling::{get_resident_set_size, print_time_passes_entry};
+-use rustc_data_structures::sync::{IntoDynSyncSend, par_map};
++use rustc_data_structures::sync::{IntoDynSyncSend, par_map, speculation};
+ use rustc_data_structures::unord::UnordMap;
+ use rustc_hir::attrs::lang_items::LangItem;
+ use rustc_hir::attrs::{DebuggerVisualizerType, EiiDecl, EiiImpl, OptimizeAttr};
+@@ -28,8 +28,8 @@ use rustc_middle::mono::{CodegenUnit, CodegenUnitNameBuilder, MonoItem, MonoItem
+ use rustc_middle::query::Providers;
+ use rustc_middle::ty::consts::ConstExt;
+ use rustc_middle::ty::layout::{HasTyCtxt, HasTypingEnv, LayoutOf, TyAndLayout};
+-use rustc_middle::ty::{self, Instance, PatternKind, Ty, TyCtxt, UintTy, Unnormalized};
+-use rustc_session::config::{self, EntryFnType};
++use rustc_middle::ty::{self, Instance, PatternKind, Ty, TyCtxt, UintTy, Unnormalized, tls};
++use rustc_session::config::{self, EntryFnType, Jobs};
+ use rustc_span::{DUMMY_SP, Symbol, bug, span_bug};
+ use rustc_structures::CrateType;
+ use rustc_symbol_mangling::mangle_internal_symbol;
+@@ -38,6 +38,7 @@ use rustc_trait_selection::infer::{BoundRegionConversionTime, TyCtxtInferExt};
+ use rustc_trait_selection::traits::{ObligationCause, ObligationCtxt};
+ use tracing::{debug, info};
+ 
++use self::ahead::UnitsAhead;
+ use crate::assert_module_sources::CguReuse;
+ use crate::back::link::are_upstream_rust_objects_already_included;
+ use crate::back::write::{
+@@ -54,6 +55,8 @@ use crate::{
+     ModuleCodegen, ModuleKind, diagnostics, meth, mir,
+ };
+ 
++mod ahead;
++
+ pub(crate) fn bin_op_to_icmp_predicate(op: BinOp, signed: bool) -> IntPredicate {
+     match (op, signed) {
+         (BinOp::Eq, _) => IntPredicate::IntEQ,
+@@ -819,7 +822,9 @@ pub fn codegen_crate<
+     // This likely is a temporary measure. Once we don't have to support the
+     // non-parallel compiler anymore, we can compile CGUs end-to-end in
+     // parallel and get rid of the complicated scheduling logic.
+-    let mut pre_compiled_cgus = if let Some(threads) = tcx.sess.opts.jobs.frontend {
++    let mut pre_compiled_cgus = if let Some(threads) = tcx.sess.opts.jobs.frontend
++        && !tcx.sess.opts.jobs.speculative
++    {
+         tcx.sess.time("compile_first_CGU_batch", || {
+             // Try to find one CGU to compile per thread.
+             let cgus: Vec<_> = cgu_reuse
+@@ -846,54 +851,72 @@ pub fn codegen_crate<
+         FxHashMap::default()
+     };
+ 
+-    for (i, cgu) in codegen_units.iter().enumerate() {
+-        ongoing_codegen.wait_for_signal_to_codegen_item();
+-        ongoing_codegen.check_for_errors(tcx.sess);
++    let helpers = match tcx.sess.opts.jobs {
++        Jobs { speculative: true, frontend: Some(threads), .. } => threads.get() - 1,
++        _ => 0,
++    };
++    let to_do = (0..codegen_units.len()).filter(|&i| cgu_reuse[i] == CguReuse::No).collect();
++    let ahead = UnitsAhead::new(codegen_units.len(), to_do, helpers);
++    let help = |n: usize| {
++        tls::enter_context(&tls::ImplicitCtxt::new(*tcx), || {
++            ahead.help(n, |i| {
++                backend.compile_codegen_unit(tcx, codegen_units[i].name(), bitcode_needed)
++            })
++        })
++    };
+ 
+-        let cgu_reuse = cgu_reuse[i];
++    speculation::with_helpers(helpers, help, || {
++        for (i, cgu) in codegen_units.iter().enumerate() {
++            ongoing_codegen.wait_for_signal_to_codegen_item();
++            ongoing_codegen.check_for_errors(tcx.sess);
+ 
+-        match cgu_reuse {
+-            CguReuse::No => {
+-                let (module, cost) = if let Some(cgu) = pre_compiled_cgus.remove(&i) {
+-                    cgu.0
+-                } else {
+-                    let start_time = Instant::now();
+-                    let module = backend.compile_codegen_unit(tcx, cgu.name(), bitcode_needed);
+-                    total_codegen_time += start_time.elapsed();
+-                    module
+-                };
+-                // This will unwind if there are errors, which triggers our `AbortCodegenOnDrop`
+-                // guard. Unfortunately, just skipping the `submit_codegened_module_to_llvm` makes
+-                // compilation hang on post-monomorphization errors.
+-                tcx.dcx().abort_if_errors();
++            let cgu_reuse = cgu_reuse[i];
+ 
+-                submit_codegened_module_to_llvm(&ongoing_codegen.coordinator, module, cost);
+-            }
+-            CguReuse::PreLto => {
+-                submit_pre_lto_module_to_llvm(
+-                    tcx,
+-                    &ongoing_codegen.coordinator,
+-                    CachedModuleCodegen {
+-                        name: cgu.name().to_string(),
+-                        source: cgu.previous_work_product(tcx),
+-                    },
+-                );
+-                // This will unwind if there are errors, which triggers our `AbortCodegenOnDrop`
+-                // guard. Unfortunately, just skipping the `submit_pre_lto_module_to_llvm` makes
+-                // compilation hang on post-monomorphization errors.
+-                tcx.dcx().abort_if_errors();
+-            }
+-            CguReuse::PostLto => {
+-                submit_post_lto_module_to_llvm(
+-                    &ongoing_codegen.coordinator,
+-                    CachedModuleCodegen {
+-                        name: cgu.name().to_string(),
+-                        source: cgu.previous_work_product(tcx),
+-                    },
+-                );
++            match cgu_reuse {
++                CguReuse::No => {
++                    let (module, cost) = if let Some(cgu) = pre_compiled_cgus.remove(&i) {
++                        cgu.0
++                    } else if let Some(cgu) = ahead.take(i) {
++                        cgu
++                    } else {
++                        let start_time = Instant::now();
++                        let module = backend.compile_codegen_unit(tcx, cgu.name(), bitcode_needed);
++                        total_codegen_time += start_time.elapsed();
++                        module
++                    };
++                    // This will unwind if there are errors, which triggers our `AbortCodegenOnDrop`
++                    // guard. Unfortunately, just skipping the `submit_codegened_module_to_llvm` makes
++                    // compilation hang on post-monomorphization errors.
++                    tcx.dcx().abort_if_errors();
++
++                    submit_codegened_module_to_llvm(&ongoing_codegen.coordinator, module, cost);
++                }
++                CguReuse::PreLto => {
++                    submit_pre_lto_module_to_llvm(
++                        tcx,
++                        &ongoing_codegen.coordinator,
++                        CachedModuleCodegen {
++                            name: cgu.name().to_string(),
++                            source: cgu.previous_work_product(tcx),
++                        },
++                    );
++                    // This will unwind if there are errors, which triggers our `AbortCodegenOnDrop`
++                    // guard. Unfortunately, just skipping the `submit_pre_lto_module_to_llvm` makes
++                    // compilation hang on post-monomorphization errors.
++                    tcx.dcx().abort_if_errors();
++                }
++                CguReuse::PostLto => {
++                    submit_post_lto_module_to_llvm(
++                        &ongoing_codegen.coordinator,
++                        CachedModuleCodegen {
++                            name: cgu.name().to_string(),
++                            source: cgu.previous_work_product(tcx),
++                        },
++                    );
++                }
+             }
+         }
+-    }
++    });
+ 
+     ongoing_codegen.codegen_finished(tcx);
+ 
+diff --git a/compiler/rustc_codegen_ssa/src/base/ahead.rs b/compiler/rustc_codegen_ssa/src/base/ahead.rs
+new file mode 100644
+index 0000000..944dd73
+--- /dev/null
++++ b/compiler/rustc_codegen_ssa/src/base/ahead.rs
+@@ -0,0 +1,82 @@
++//! Codegen units that helpers generate before the main thread gets to them: see [`speculation`].
++
++use std::sync::atomic::{AtomicUsize, Ordering};
++use std::sync::{Condvar, Mutex};
++use std::time::Duration;
++
++use rustc_data_structures::defer;
++use rustc_data_structures::sync::{IntoDynSyncSend, speculation};
++
++/// How far ahead of the main thread the helpers go, for each of them. What they generate stays in memory until its turn comes.
++const UNITS_PER_HELPER: usize = 3;
++
++enum Unit<M> {
++    Untouched,
++    InProgress,
++    Done(IntoDynSyncSend<M>),
++    /// The main thread has it, or has to do it.
++    Left,
++}
++
++pub(super) struct UnitsAhead<M> {
++    /// In the order of the main thread, which skips some.
++    units: Vec<(Mutex<Unit<M>>, Condvar)>,
++    /// The units that have to be generated.
++    to_do: Vec<usize>,
++    /// How many of `to_do` the main thread is past.
++    position: AtomicUsize,
++    ahead: usize,
++}
++
++impl<M> UnitsAhead<M> {
++    pub(super) fn new(len: usize, to_do: Vec<usize>, helpers: usize) -> Self {
++        UnitsAhead {
++            units: (0..len).map(|_| (Mutex::new(Unit::Untouched), Condvar::new())).collect(),
++            to_do,
++            position: AtomicUsize::new(0),
++            ahead: helpers * UNITS_PER_HELPER,
++        }
++    }
++
++    /// Generates the `n`th unit to do, unless it is already taken care of. Returns `false` if there is none.
++    pub(super) fn help(&self, n: usize, generate: impl FnOnce(usize) -> M) -> bool {
++        let Some(&index) = self.to_do.get(n) else { return false };
++        while n > self.position.load(Ordering::Relaxed) + self.ahead {
++            if speculation::is_over() || speculation::is_stopped() {
++                return false;
++            }
++            std::thread::sleep(Duration::from_micros(200));
++        }
++
++        let (unit, changed) = &self.units[index];
++        {
++            let mut unit = unit.lock().unwrap();
++            if !matches!(*unit, Unit::Untouched) {
++                return true;
++            }
++            *unit = Unit::InProgress;
++        }
++        // If this unwinds, the main thread does it.
++        let guard = defer(|| {
++            *unit.lock().unwrap() = Unit::Left;
++            changed.notify_all();
++        });
++        let module = generate(index);
++        guard.disable();
++        *unit.lock().unwrap() = Unit::Done(IntoDynSyncSend(module));
++        changed.notify_all();
++        true
++    }
++
++    /// What a helper has generated for a unit, if one has. Otherwise it is up to the caller.
++    pub(super) fn take(&self, index: usize) -> Option<M> {
++        self.position.store(self.to_do.partition_point(|&i| i <= index), Ordering::Relaxed);
++        let (unit, changed) = &self.units[index];
++        let unit = unit.lock().unwrap();
++        let mut unit = changed.wait_while(unit, |unit| matches!(unit, Unit::InProgress)).unwrap();
++        match std::mem::replace(&mut *unit, Unit::Left) {
++            Unit::Done(module) => Some(module.0),
++            Unit::Untouched | Unit::InProgress | Unit::Left => None,
++        }
++    }
++}
+diff --git a/compiler/rustc_data_structures/src/steal.rs b/compiler/rustc_data_structures/src/steal.rs
+index 6af6107..c9a2cdd 100644
+--- a/compiler/rustc_data_structures/src/steal.rs
++++ b/compiler/rustc_data_structures/src/steal.rs
+@@ -1,5 +1,7 @@
+ use crate::stable_hash::{StableHash, StableHashCtxt, StableHasher};
+-use crate::sync::{MappedReadGuard, MappedWriteGuard, ReadGuard, RwLock, WriteGuard};
++use crate::sync::{
++    MappedReadGuard, MappedWriteGuard, ReadGuard, RwLock, WriteGuard, speculation,
++};
+ 
+ /// The `Steal` struct is intended to used as the value for a query.
+ /// Specifically, we sometimes have queries (*cough* MIR *cough*)
+@@ -55,11 +57,37 @@ impl<T> Steal<T> {
+ 
+     #[track_caller]
+     pub fn steal(&self) -> T {
++        speculation::no_side_effects();
+         let value_ref = &mut *self.value.try_write().expect("stealing value which is locked");
+         let value = value_ref.take();
+         value.expect("attempt to steal from stolen value")
+     }
+ 
++    /// Like [`Steal::steal`], for a query that takes the value of another one.
++    ///
++    /// If this is a thread that [runs queries ahead of time](speculation), it may give up afterwards, and the query be run
++    /// again. So it works on a copy, and the value is only gone once the query is complete.
++    #[track_caller]
++    pub fn steal_for_query(&self) -> T
++    where
++        T: Clone,
++    {
++        if !speculation::is_helper() {
++            return self.steal();
++        }
++        let value = self.borrow().clone();
++        // SAFETY: The values of queries live longer than queries run.
++        unsafe {
++            speculation::when_query_succeeds(|| {
++                // Someone who is still reading it is not a reason to fail, this only saves memory.
++                if let Ok(mut value) = self.value.try_write() {
++                    *value = None;
++                }
++            })
++        }
++        value
++    }
++
+     /// Writers of rustc drivers often encounter stealing issues. This function makes it possible to
+     /// handle these errors gracefully.
+     ///
+diff --git a/compiler/rustc_data_structures/src/sync.rs b/compiler/rustc_data_structures/src/sync.rs
+index 85e030c..4d5d457 100644
+--- a/compiler/rustc_data_structures/src/sync.rs
++++ b/compiler/rustc_data_structures/src/sync.rs
+@@ -48,6 +48,7 @@ pub use crate::marker::*;
+ mod freeze;
+ mod lock;
+ mod parallel;
++pub mod speculation;
+ mod vec;
+ mod worker_local;
+ 
+diff --git a/compiler/rustc_data_structures/src/sync/parallel.rs b/compiler/rustc_data_structures/src/sync/parallel.rs
+index f8ddde4..3cf5163 100644
+--- a/compiler/rustc_data_structures/src/sync/parallel.rs
++++ b/compiler/rustc_data_structures/src/sync/parallel.rs
+@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+ use parking_lot::Mutex;
+ 
+ use crate::FatalErrorMarker;
+-use crate::sync::{DynSend, DynSync, FromDyn, IntoDynSyncSend, mode};
++use crate::sync::{DynSend, DynSync, FromDyn, IntoDynSyncSend, mode, speculation};
+ 
+ /// A guard used to hold panics that occur during a parallel section to later by unwound.
+ /// This is used for the parallel compiler to prevent fatal errors from non-deterministically
+@@ -43,6 +43,13 @@ pub fn parallel_guard<R>(f: impl FnOnce(&ParallelGuard) -> R) -> R {
+     ret
+ }
+ 
++/// The proof that values can be sent to other threads, if this compiler shares its work between several of them.
++#[inline]
++fn parallel_proof() -> Option<FromDyn<()>> {
++    // See `speculation`: the order matters in all of these, and there is only one thread to do it.
++    if speculation::is_enabled() { None } else { mode::check_dyn_thread_safe() }
++}
++
+ fn serial_join<A, B, RA, RB>(oper_a: A, oper_b: B) -> (RA, RB)
+ where
+     A: FnOnce() -> RA,
+@@ -57,7 +64,7 @@ where
+ }
+ 
+ pub fn spawn(func: impl FnOnce() + DynSend + 'static) {
+-    if let Some(proof) = mode::check_dyn_thread_safe() {
++    if let Some(proof) = parallel_proof() {
+         let func = proof.derive(func);
+         rustc_thread_pool::spawn(|| {
+             (func.into_inner())();
+@@ -73,7 +80,7 @@ pub fn spawn(func: impl FnOnce() + DynSend + 'static) {
+ /// Use that for the longest running function for better scheduling.
+ pub fn par_fns(funcs: &mut [&mut (dyn FnMut() + DynSend)]) {
+     parallel_guard(|guard: &ParallelGuard| {
+-        if let Some(proof) = mode::check_dyn_thread_safe() {
++        if let Some(proof) = parallel_proof() {
+             let funcs = proof.derive(funcs);
+             rustc_thread_pool::scope(|s| {
+                 let Some((first, rest)) = funcs.into_inner().split_at_mut_checked(1) else {
+@@ -108,7 +115,7 @@ where
+     A: FnOnce() -> RA + DynSend,
+     B: FnOnce() -> RB + DynSend,
+ {
+-    if let Some(proof) = mode::check_dyn_thread_safe() {
++    if let Some(proof) = parallel_proof() {
+         let oper_a = proof.derive(oper_a);
+         let oper_b = proof.derive(oper_b);
+         let (a, b) = parallel_guard(|guard| {
+@@ -174,7 +181,7 @@ pub fn par_for_each_in<I: DynSend, T: IntoIterator<Item = I>>(
+     for_each: impl Fn(&I) + DynSync + DynSend,
+ ) {
+     parallel_guard(|guard| {
+-        if let Some(proof) = mode::check_dyn_thread_safe() {
++        if let Some(proof) = parallel_proof() {
+             let mut items: Vec<_> = t.into_iter().collect();
+             par_slice(&mut items, guard, |i| for_each(&*i), proof)
+         } else {
+@@ -206,7 +213,7 @@ where
+     <T as IntoIterator>::Item: DynSend,
+ {
+     parallel_guard(|guard| {
+-        if let Some(proof) = mode::check_dyn_thread_safe() {
++        if let Some(proof) = parallel_proof() {
+             let mut items: Vec<_> = t.into_iter().collect();
+ 
+             let error = Mutex::new(None);
+@@ -234,7 +241,7 @@ pub fn par_map<I: DynSend, T: IntoIterator<Item = I>, R: DynSend, C: FromIterato
+     map: impl Fn(I) -> R + DynSync + DynSend,
+ ) -> C {
+     parallel_guard(|guard| {
+-        if let Some(proof) = mode::check_dyn_thread_safe() {
++        if let Some(proof) = parallel_proof() {
+             let map = proof.derive(map);
+ 
+             let mut items: Vec<(Option<I>, Option<R>)> =
+@@ -257,7 +264,7 @@ pub fn par_map<I: DynSend, T: IntoIterator<Item = I>, R: DynSend, C: FromIterato
+ }
+ 
+ pub fn broadcast<R: DynSend>(op: impl Fn(usize) -> R + DynSync) -> Vec<R> {
+-    if let Some(proof) = mode::check_dyn_thread_safe() {
++    if let Some(proof) = parallel_proof() {
+         let op = proof.derive(op);
+         let results = rustc_thread_pool::broadcast(|context| op.derive(op(context.index())));
+         results.into_iter().map(|r| r.into_inner()).collect()
+diff --git a/compiler/rustc_data_structures/src/sync/speculation.rs b/compiler/rustc_data_structures/src/sync/speculation.rs
+new file mode 100644
+index 0000000..cfd981e
+--- /dev/null
++++ b/compiler/rustc_data_structures/src/sync/speculation.rs
+@@ -0,0 +1,165 @@
++//! Threads that run queries ahead of the one that compiles the crate.
++//!
++//! With several threads, the usual way is to share the loops of the compiler between them. Then what comes first depends on
++//! the scheduler: the order of the messages, and that of the definitions created on the way, so the same command does not
++//! always write the same bytes.
++//!
++//! Here the main thread does everything that a compiler with one thread does, in the same order. The other ones, the
++//! *helpers*, only run queries that it is going to need, and it finds the results in the cache. A query is a function of its
++//! key, so this changes nothing but the time it takes, as long as a helper leaves no other trace. Whenever it is about to,
++//! by reporting something or by creating a definition, it stops there and forgets the queries that it was running: the main
++//! thread runs them when their turn comes, and does it itself. This is [`no_side_effects`].
++//!
++//! Once the main thread has reported an error, what queries see changes with time. So nothing that a helper finishes after
++//! that is kept: see [`stop`].
++
++use std::cell::{Cell, RefCell};
++use std::mem;
++use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
++use std::ptr::NonNull;
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++
++use super::{DynSend, DynSync, check_dyn_thread_safe};
++
++static ENABLED: AtomicBool = AtomicBool::new(false);
++static STOPPED: AtomicBool = AtomicBool::new(false);
++
++thread_local! {
++    /// In a helper, whether the main thread has got to the end of what this one is helping with.
++    static HELPING_UNTIL: Cell<Option<NonNull<AtomicBool>>> = const { Cell::new(None) };
++
++    /// See [`when_query_succeeds`].
++    static ON_SUCCESS: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
++}
++
++/// What a helper unwinds with. Nobody gets to see it.
++struct Cancelled;
++
++/// Turns the mode on for the whole process, before there is more than one thread.
++pub fn enable() {
++    ENABLED.store(true, Ordering::Relaxed);
++}
++
++/// Whether the additional threads are helpers. The loops that would be parallel otherwise are not.
++#[inline]
++pub fn is_enabled() -> bool {
++    ENABLED.load(Ordering::Relaxed)
++}
++
++/// Whether this is a thread whose work can be thrown away.
++#[inline]
++pub fn is_helper() -> bool {
++    HELPING_UNTIL.get().is_some()
++}
++
++/// Whether this is a helper that nobody is waiting for anymore.
++#[inline]
++pub fn is_over() -> bool {
++    // SAFETY: `with_helpers` does not return, nor drop the flag, before all of the helpers are done.
++    HELPING_UNTIL.get().is_some_and(|done| unsafe { done.as_ref() }.load(Ordering::Relaxed))
++}
++
++/// Does a part of the work of a helper. If that has to be given up, the helper goes on with the next one.
++pub fn attempt<R>(f: impl FnOnce() -> R) -> Option<R> {
++    let before = pending();
++    // Whatever goes wrong is no reason to fail: if it is one, the main thread is going to find out.
++    let result = catch_unwind(AssertUnwindSafe(f)).ok();
++    if result.is_none() {
++        // None of the queries that these are for is going to be done here.
++        ON_SUCCESS.with_borrow_mut(|actions| actions.truncate(before));
++    }
++    result
++}
++
++/// Has something done once the query that this helper is running is complete, and not at all if it gives up before that.
++///
++/// # Safety
++///
++/// What `action` refers to must stay valid until then.
++pub unsafe fn when_query_succeeds<'a>(action: impl FnOnce() + 'a) {
++    assert!(is_helper());
++    let action: Box<dyn FnOnce() + 'a> = Box::new(action);
++    // SAFETY: It is dropped with the query at the latest, as required from the caller.
++    let action: Box<dyn FnOnce() + 'static> = unsafe { mem::transmute(action) };
++    ON_SUCCESS.with_borrow_mut(|actions| actions.push(action));
++}
++
++/// How many actions are waiting for the queries that this helper is running.
++pub fn pending() -> usize {
++    ON_SUCCESS.with_borrow(Vec::len)
++}
++
++/// A query is complete. `before` is how many actions were [`pending`] when it started.
++pub fn query_succeeded(before: usize) {
++    let actions = ON_SUCCESS.with_borrow_mut(|actions| actions.split_off(before));
++    for action in actions {
++        action();
++    }
++}
++
++/// Gives up what this helper is doing.
++#[cold]
++#[inline(never)]
++pub fn cancel() -> ! {
++    assert!(is_helper());
++    // This does not run the panic hook.
++    resume_unwind(Box::new(Cancelled))
++}
++
++/// To be called before doing anything that can be observed other than through the result of a query.
++#[inline]
++pub fn no_side_effects() {
++    if is_helper() {
++        cancel()
++    }
++}
++
++/// From now on, nothing new that comes from a helper is to be kept.
++#[inline]
++pub fn stop() {
++    if is_enabled() {
++        STOPPED.store(true, Ordering::Release);
++    }
++}
++
++#[inline]
++pub fn is_stopped() -> bool {
++    STOPPED.load(Ordering::Acquire)
++}
++
++/// Runs `main` on this thread, and `help` on up to `helpers` other ones as long as it has not returned.
++///
++/// `help` is called again and again, with a number that is different each time, until it returns `false`. It must do so once
++/// the numbers are too big, whatever happens.
++pub fn with_helpers<R>(
++    helpers: usize,
++    help: impl Fn(usize) -> bool + DynSync + DynSend,
++    main: impl FnOnce() -> R,
++) -> R {
++    if !is_enabled() || helpers == 0 || is_stopped() {
++        return main();
++    }
++    let help = check_dyn_thread_safe().expect("helpers need locks that work").derive(help);
++    let done = AtomicBool::new(false);
++    let next = AtomicUsize::new(0);
++    let helper = || {
++        let _guard = crate::defer({
++            // The main thread itself can get here, while it waits at the end for one that has not started.
++            let before = HELPING_UNTIL.replace(Some(NonNull::from_ref(&done)));
++            move || HELPING_UNTIL.set(before)
++        });
++        while !is_over() && !is_stopped() {
++            if attempt(|| help(next.fetch_add(1, Ordering::Relaxed))) == Some(false) {
++                break;
++            }
++        }
++    };
++    rustc_thread_pool::in_place_scope(|scope| {
++        for _ in 0..helpers {
++            scope.spawn(|_| helper());
++        }
++        // Also if this unwinds.
++        let _guard = crate::defer(|| done.store(true, Ordering::Relaxed));
++        main()
++    })
++}
+diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
+index b67a4ca..7e6106a 100644
+--- a/compiler/rustc_driver_impl/src/lib.rs
++++ b/compiler/rustc_driver_impl/src/lib.rs
+@@ -318,9 +318,13 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+                 return None;
+             }
+ 
+-            let early_metadata = passes::early_metadata(tcx);
++            let early_metadata = passes::analyze_with_helpers(tcx, || {
++                let early_metadata = passes::early_metadata(tcx);
+ 
+-            tcx.ensure_ok().analysis(());
++                tcx.ensure_ok().analysis(());
++
++                early_metadata
++            });
+ 
+             if callbacks.after_analysis(compiler, tcx) == Compilation::Stop {
+                 return None;
+@@ -1471,6 +1475,14 @@ pub fn install_ice_hook(bug_report_url: &'static str, extra_info: fn(DiagCtxtHan
+     panic::update_hook(Box::new(
+         move |default_hook: &(dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static),
+               info: &PanicHookInfo<'_>| {
++            // What this thread was doing is going to be done again by the main one, if it is needed.
++            if rustc_data_structures::sync::speculation::is_helper() {
++                if env::var_os("RUSTC_SHOW_HELPER_PANICS").is_some() {
++                    default_hook(info);
++                }
++                return;
++            }
++
+             // Lock stderr to prevent interleaving of concurrent panics.
+             let _guard = io::stderr().lock();
+             // If the error was caused by a broken pipe then this is not a bug.
+diff --git a/compiler/rustc_errors/src/lib.rs b/compiler/rustc_errors/src/lib.rs
+index 4cc5d5c..d499a91 100644
+--- a/compiler/rustc_errors/src/lib.rs
++++ b/compiler/rustc_errors/src/lib.rs
+@@ -45,7 +45,7 @@ use rustc_ast::attr::version::RustcVersion;
+ use rustc_data_structures::AtomicRef;
+ use rustc_data_structures::fx::{FxHashSet, FxIndexMap, FxIndexSet};
+ use rustc_data_structures::stable_hash::StableHasher;
+-use rustc_data_structures::sync::{DynSend, Lock};
++use rustc_data_structures::sync::{DynSend, Lock, speculation};
+ pub use rustc_error_messages::{
+     DiagArg, DiagArgFromDisplay, DiagArgMap, DiagArgName, DiagArgValue, DiagMessage, IntoDiagArg,
+     LanguageIdentifier, MultiSpan, SpanLabel, fluent_bundle, into_diag_arg_using_display,
+@@ -597,6 +597,8 @@ impl<'a> DiagCtxtHandle<'a> {
+         key: StashKey,
+         diag: DiagInner,
+     ) -> Option<ErrorGuaranteed> {
++        speculation::no_side_effects();
++        speculation::stop();
+         let guar = match diag.level {
+             Bug | Fatal => {
+                 self.span_bug(
+@@ -632,6 +634,9 @@ impl<'a> DiagCtxtHandle<'a> {
+     /// and [`StashKey`] as the key. Panics if the found diagnostic is an
+     /// error.
+     pub fn steal_non_err(self, span: Span, key: StashKey) -> Option<Diag<'a>> {
++        if self.nothing_for_helper() {
++            return None;
++        }
+         // FIXME(#120456) - is `swap_remove` correct?
+         let (diag, guar, _) =
+             self.dcx.inner.borrow_mut().stashed_diagnostics.get_mut(&key).and_then(
+@@ -655,6 +660,9 @@ impl<'a> DiagCtxtHandle<'a> {
+     where
+         F: FnMut(&mut Diag<'_>),
+     {
++        if self.nothing_for_helper() {
++            return None;
++        }
+         // FIXME(#120456) - is `swap_remove` correct?
+         let err = self.dcx.inner.borrow_mut().stashed_diagnostics.get_mut(&key).and_then(
+             |stashed_diagnostics| stashed_diagnostics.swap_remove(&span.with_parent(None)),
+@@ -678,6 +686,7 @@ impl<'a> DiagCtxtHandle<'a> {
+         key: StashKey,
+         new_err: Diag<'_>,
+     ) -> ErrorGuaranteed {
++        speculation::no_side_effects();
+         // FIXME(#120456) - is `swap_remove` correct?
+         let old_err = self.dcx.inner.borrow_mut().stashed_diagnostics.get_mut(&key).and_then(
+             |stashed_diagnostics| stashed_diagnostics.swap_remove(&span.with_parent(None)),
+@@ -695,7 +704,22 @@ impl<'a> DiagCtxtHandle<'a> {
+         new_err.emit_err()
+     }
+ 
++    /// Whether this is a thread that must not take what is stashed, and that nothing is. If something is, it depends on
++    /// what the main thread has done so far, so the result would not be the same each time: see [`speculation`].
++    fn nothing_for_helper(&self) -> bool {
++        if !speculation::is_helper() {
++            return false;
++        }
++        if self.dcx.inner.borrow().stashed_diagnostics.values().any(|stashed| !stashed.is_empty()) {
++            speculation::cancel();
++        }
++        true
++    }
++
+     pub fn has_stashed_diagnostic(&self, span: Span, key: StashKey) -> bool {
++        if self.nothing_for_helper() {
++            return false;
++        }
+         let inner = self.dcx.inner.borrow();
+         if let Some(stashed_diagnostics) = inner.stashed_diagnostics.get(&key)
+             && !stashed_diagnostics.is_empty()
+@@ -864,6 +888,18 @@ impl<'a> DiagCtxtHandle<'a> {
+     }
+ 
+     pub fn emit_diagnostic(&self, diagnostic: DiagInner) -> Option<ErrorGuaranteed> {
++        if speculation::is_helper() {
++            if std::thread::panicking() {
++                // A destructor, while a helper is giving up. This is not going anywhere.
++                #[allow(deprecated)]
++                return Some(ErrorGuaranteed::unchecked_error_guaranteed());
++            }
++            speculation::cancel();
++        }
++        if matches!(diagnostic.level, Bug | Fatal | Error | DelayedBug) {
++            // From here on, a query can see that there was an error.
++            speculation::stop();
++        }
+         self.dcx.inner.borrow_mut().emit_diagnostic(diagnostic, self.tainted_with_errors)
+     }
+ 
+diff --git a/compiler/rustc_interface/src/interface.rs b/compiler/rustc_interface/src/interface.rs
+index 7532c94..c420e1d 100644
+--- a/compiler/rustc_interface/src/interface.rs
++++ b/compiler/rustc_interface/src/interface.rs
+@@ -381,6 +381,9 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
+ 
+     // Set parallel mode before thread pool creation, which will create `Lock`s.
+     rustc_data_structures::sync::set_dyn_thread_safe_mode(config.opts.jobs.frontend.is_some());
++    if config.opts.jobs.speculative {
++        rustc_data_structures::sync::speculation::enable();
++    }
+ 
+     // Initialize jobserver as early as possible.
+     let early_dcx = EarlyDiagCtxt::new(config.opts.error_format);
+diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
+index bda0713..edad840 100644
+--- a/compiler/rustc_interface/src/passes.rs
++++ b/compiler/rustc_interface/src/passes.rs
+@@ -13,7 +13,7 @@ use rustc_crate_store::Untracked;
+ use rustc_data_structures::indexmap::IndexMap;
+ use rustc_data_structures::steal::Steal;
+ use rustc_data_structures::sync::{
+-    AppendOnlyIndexVec, DynSend, DynSync, FreezeLock, WorkerLocal, par_fns,
++    AppendOnlyIndexVec, DynSend, DynSync, FreezeLock, WorkerLocal, par_fns, speculation,
+ };
+ use rustc_data_structures::thousands;
+ use rustc_errors::timings::TimingSection;
+@@ -22,7 +22,7 @@ use rustc_expand::base::{ExtCtxt, LintStoreExpand};
+ use rustc_feature::Features;
+ use rustc_fs_util::try_canonicalize;
+ use rustc_hir::attrs::AttributeKind;
+-use rustc_hir::def_id::{LOCAL_CRATE, StableCrateId, StableCrateIdMap};
++use rustc_hir::def_id::{LOCAL_CRATE, LocalDefId, StableCrateId, StableCrateIdMap};
+ use rustc_hir::definitions::Definitions;
+ use rustc_hir::{Attribute, find_attr};
+ use rustc_incremental::setup_dep_graph;
+@@ -31,7 +31,7 @@ use rustc_metadata::EncodedMetadata;
+ use rustc_metadata::creader::CStore;
+ use rustc_middle::arena::Arena;
+ use rustc_middle::middle::resolve::{ResolverAstLowering, ResolverGlobalCtxt};
+-use rustc_middle::ty::{self, RegisteredTools, TyCtxt};
++use rustc_middle::ty::{self, RegisteredTools, TyCtxt, tls};
+ use rustc_middle::util::Providers;
+ use rustc_parse::lexer::StripTokens;
+ use rustc_parse::{new_parser_from_file, new_parser_from_source_str, unwrap_or_emit_fatal};
+@@ -1090,6 +1090,62 @@ pub fn emit_delayed_lints(tcx: TyCtxt<'_>) {
+     }
+ }
+ 
++/// Runs `main`, which analyzes the crate, while the other threads if there are some do the same ahead of it, from the last
++/// body to the first one. See [`speculation`].
++pub fn analyze_with_helpers<R>(tcx: TyCtxt<'_>, main: impl FnOnce() -> R) -> R {
++    let Some(helpers) = helpers(tcx) else { return main() };
++
++    // This lowers the crate, which creates definitions, and is one of the first things to be done anyway.
++    let bodies: Vec<LocalDefId> = tcx.hir_body_owners().collect();
++    let mut modules = vec![];
++    tcx.hir_for_each_module(|module| modules.push(module));
++
++    let help = |n: usize| {
++        let icx = tls::ImplicitCtxt::new(*tcx);
++        tls::enter_context(&icx, || {
++            if let Some(&def_id) = bodies.iter().rev().nth(n) {
++                analyze_body(tcx, def_id);
++            } else if let Some(&module) = modules.iter().rev().nth(n - bodies.len()) {
++                tcx.ensure_ok().lint_mod(module);
++            } else {
++                return false;
++            }
++            true
++        })
++    };
++    speculation::with_helpers(helpers, help, main)
++}
++
++/// How many threads there are to help the main one.
++fn helpers(tcx: TyCtxt<'_>) -> Option<usize> {
++    let jobs = tcx.sess.opts.jobs;
++    let helpers = jobs.frontend?.get() - 1;
++    (jobs.speculative && helpers > 0 && tcx.dcx().has_errors_or_delayed_bugs().is_none())
++        .then_some(helpers)
++}
++
++/// What [`run_required_analyses`] does for a body, for the helpers.
++fn analyze_body(tcx: TyCtxt<'_>, def_id: LocalDefId) {
++    let is_child = tcx.is_typeck_child(def_id.to_def_id());
++    if !is_child {
++        tcx.ensure_ok().check_well_formed(def_id);
++        tcx.ensure_ok().typeck(def_id);
++        tcx.ensure_ok().check_unsafety(def_id);
++    }
++    if tcx.is_trivial_const(def_id) {
++        return;
++    }
++    if !is_child {
++        tcx.ensure_ok().mir_borrowck(def_id);
++        tcx.ensure_ok().check_transmutes(def_id);
++    }
++    tcx.ensure_ok().has_ffi_unwind_calls(def_id);
++    tcx.ensure_ok().check_liveness(def_id);
++    if tcx.sess.opts.output_types.should_codegen() || tcx.hir_body_const_context(def_id).is_some() {
++        tcx.ensure_ok().mir_drops_elaborated_and_const_checked(def_id);
++    }
++}
++
+ /// Runs all analyses that we guarantee to run, even if errors were reported in earlier analyses.
+ /// This function never fails.
+ fn run_required_analyses(tcx: TyCtxt<'_>) {
+@@ -1351,6 +1407,20 @@ pub(crate) fn start_codegen<'tcx>(
+ 
+     info!("Pre-codegen\n{:?}", tcx.debug_stats());
+ 
++    let ahead = rustc_monomorphize::CollectAhead::default();
++    let helpers = helpers(tcx).filter(|_| tcx.sess.opts.output_types.should_codegen());
++    speculation::with_helpers(
++        helpers.unwrap_or(0),
++        |n| tls::enter_context(&tls::ImplicitCtxt::new(*tcx), || ahead.help(tcx, n)),
++        || generate_code(codegen_backend, tcx, early_metadata),
++    )
++}
++
++fn generate_code<'tcx>(
++    codegen_backend: &dyn CodegenBackend,
++    tcx: TyCtxt<'tcx>,
++    early_metadata: Option<EncodedMetadata>,
++) -> (Box<dyn Any>, CrateInfo, EncodedMetadata) {
+     let metadata = match early_metadata {
+         Some(metadata) => metadata,
+         None => match rustc_metadata::fs::encode_and_write_metadata(tcx) {
+diff --git a/compiler/rustc_metadata/src/rmeta/encoder.rs b/compiler/rustc_metadata/src/rmeta/encoder.rs
+index 21c954a..8af14cf 100644
+--- a/compiler/rustc_metadata/src/rmeta/encoder.rs
++++ b/compiler/rustc_metadata/src/rmeta/encoder.rs
+@@ -2982,7 +2982,7 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, path: &Path, ref_path: Option<&Path>) {
+         return;
+     };
+ 
+-    if tcx.sess.opts.jobs.frontend.is_some() {
++    if tcx.sess.opts.jobs.frontend.is_some() && !tcx.sess.opts.jobs.speculative {
+         // Prefetch some queries used by metadata encoding.
+         // This is not necessary for correctness, but is only done for performance reasons.
+         // It can be removed if it turns out to cause trouble or be detrimental to performance.
+diff --git a/compiler/rustc_middle/src/query/job.rs b/compiler/rustc_middle/src/query/job.rs
+index 99ae3ca..b8b5787 100644
+--- a/compiler/rustc_middle/src/query/job.rs
++++ b/compiler/rustc_middle/src/query/job.rs
+@@ -2,6 +2,7 @@ use std::fmt::Debug;
+ use std::hash::Hash;
+ use std::num::NonZero;
+ use std::sync::Arc;
++use std::sync::atomic::AtomicBool;
+ 
+ use parking_lot::{Condvar, Mutex};
+ use rustc_data_structures::hash_table::HashTable;
+@@ -27,13 +28,17 @@ pub struct QueryJob<'tcx> {
+ 
+     /// The latch that is used to wait on this job.
+     pub latch: Option<QueryLatch<'tcx>>,
++
++    /// The thread that runs the job, for the compilers that have several.
++    pub thread: Option<usize>,
+ }
+ 
+ impl<'tcx> QueryJob<'tcx> {
+     /// Creates a new query job.
+     #[inline]
+     pub fn new(id: QueryJobId, span: Span, parent: Option<QueryJobId>) -> Self {
+-        QueryJob { id, span, parent, latch: None }
++        let thread = rustc_thread_pool::current_thread_index();
++        QueryJob { id, span, parent, latch: None, thread }
+     }
+ }
+ 
+@@ -98,6 +103,10 @@ pub struct QueryWaiter<'tcx> {
+     pub condvar: Condvar,
+     pub span: Span,
+     pub cycle: Mutex<Option<QueryCycle<'tcx>>>,
++    /// Whether the thread that waits is a helper: see [`rustc_data_structures::sync::speculation`].
++    pub helper: bool,
++    /// Whether that helper has to give up instead of getting the result.
++    pub cancelled: AtomicBool,
+ }
+ 
+ #[derive(Clone, Debug)]
+diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
+index 6fab35e..601daac 100644
+--- a/compiler/rustc_middle/src/ty/context.rs
++++ b/compiler/rustc_middle/src/ty/context.rs
+@@ -29,7 +29,7 @@ use rustc_data_structures::sharded::IntoPointer;
+ use rustc_data_structures::stable_hash::StableHash;
+ use rustc_data_structures::steal::Steal;
+ use rustc_data_structures::sync::{
+-    self, DynSend, DynSync, FreezeReadGuard, Lock, RwLock, WorkerLocal,
++    self, DynSend, DynSync, FreezeReadGuard, Lock, RwLock, WorkerLocal, speculation,
+ };
+ use rustc_errors::{Applicability, Diag, DiagCtxtHandle, Diagnostic, MultiSpan};
+ use rustc_hir::def::DefKind;
+@@ -1325,6 +1325,8 @@ impl<'tcx> TyCtxt<'tcx> {
+         override_def_path_data: Option<DefPathData>,
+         disambiguator: &mut PerParentDisambiguatorState,
+     ) -> TyCtxtFeed<'tcx, LocalDefId> {
++        // The index of the definition is that of its creation.
++        speculation::no_side_effects();
+         let data = override_def_path_data.unwrap_or_else(|| def_kind.def_path_data(name));
+         // The following call has the side effect of modifying the tables inside `definitions`.
+         // These very tables are relied on by the incr. comp. engine to decode DepNodes and to
+@@ -1361,6 +1363,7 @@ impl<'tcx> TyCtxt<'tcx> {
+         self,
+         stable_crate_id: StableCrateId,
+     ) -> Result<TyCtxtFeed<'tcx, CrateNum>, CrateNum> {
++        speculation::no_side_effects();
+         let mut lock = self.untracked().stable_crate_ids.write();
+         if let Some(&existing) = lock.get(&stable_crate_id) {
+             return Err(existing);
+diff --git a/compiler/rustc_mir_build/src/check_unsafety.rs b/compiler/rustc_mir_build/src/check_unsafety.rs
+index e8cc5dc..d3a2f5b 100644
+--- a/compiler/rustc_mir_build/src/check_unsafety.rs
++++ b/compiler/rustc_mir_build/src/check_unsafety.rs
+@@ -185,7 +185,7 @@ impl<'tcx> UnsafetyVisitor<'_, 'tcx> {
+                 &inner_thir.borrow()
+             } else {
+                 // We don't have other use for the THIR. Steal it to reduce memory usage.
+-                &inner_thir.steal()
++                &inner_thir.steal_for_query()
+             };
+             let hir_context = self.tcx.local_def_id_to_hir_id(def);
+             let safety_context = mem::replace(&mut self.safety_context, SafetyContext::Safe);
+@@ -1064,7 +1064,7 @@ pub(crate) fn check_unsafety(tcx: TyCtxt<'_>, def: LocalDefId) {
+         &thir.borrow()
+     } else {
+         // We don't have other use for the THIR. Steal it to reduce memory usage.
+-        &thir.steal()
++        &thir.steal_for_query()
+     };
+ 
+     let hir_id = tcx.local_def_id_to_hir_id(def);
+diff --git a/compiler/rustc_mir_transform/src/lib.rs b/compiler/rustc_mir_transform/src/lib.rs
+index 95a708f..6c30aa3 100644
+--- a/compiler/rustc_mir_transform/src/lib.rs
++++ b/compiler/rustc_mir_transform/src/lib.rs
+@@ -464,7 +464,7 @@ fn mir_promoted(
+     // the `trivial_const` query uses mir_built, so make sure it is run.
+     tcx.ensure_done().trivial_const(def);
+ 
+-    let mut body = tcx.mir_built(def).steal();
++    let mut body = tcx.mir_built(def).steal_for_query();
+     if let Some(error_reported) = const_qualifs.tainted_by_errors {
+         body.tainted_by_errors = Some(error_reported);
+     }
+@@ -508,7 +508,7 @@ fn inner_mir_for_ctfe(tcx: TyCtxt<'_>, def: LocalDefId) -> Body<'_> {
+         // consts and statics do not have `optimized_mir`, so we can steal the body instead of
+         // cloning it.
+         Some(hir::ConstContext::Const { .. } | hir::ConstContext::Static(_)) => {
+-            (body.steal(), true)
++            (body.steal_for_query(), true)
+         }
+         Some(hir::ConstContext::ConstFn) => (body.borrow().clone(), false),
+         None => bug!("`mir_for_ctfe` called on non-const {def:?}"),
+@@ -559,7 +559,7 @@ fn mir_drops_elaborated_and_const_checked(tcx: TyCtxt<'_>, def: LocalDefId) -> &
+     tcx.ensure_done().check_liveness(def);
+ 
+     let (body, _) = tcx.mir_promoted(def);
+-    let mut body = body.steal();
++    let mut body = body.steal_for_query();
+ 
+     if let Some(error_reported) = tainted_by_errors {
+         body.tainted_by_errors = Some(error_reported);
+@@ -796,7 +796,7 @@ fn inner_optimized_mir(tcx: TyCtxt<'_>, did: LocalDefId) -> Body<'_> {
+         Some(other) => panic!("do not use `optimized_mir` for constants: {other:?}"),
+     }
+     debug!("about to call mir_drops_elaborated...");
+-    let body = tcx.mir_drops_elaborated_and_const_checked(did).steal();
++    let body = tcx.mir_drops_elaborated_and_const_checked(did).steal_for_query();
+     let mut body = remap_mir_for_const_eval_select(tcx, body, hir::Constness::NotConst);
+ 
+     if body.tainted_by_errors.is_some() {
+@@ -832,7 +832,7 @@ fn promoted_mir(tcx: TyCtxt<'_>, def: LocalDefId) -> &IndexVec<Promoted, Body<'_
+     if !tcx.is_synthetic_mir(def) {
+         tcx.ensure_done().mir_borrowck(tcx.typeck_root_def_id_local(def));
+     }
+-    let mut promoted = tcx.mir_promoted(def).1.steal();
++    let mut promoted = tcx.mir_promoted(def).1.steal_for_query();
+ 
+     for body in &mut promoted {
+         run_analysis_to_runtime_passes(tcx, body);
+diff --git a/compiler/rustc_monomorphize/src/collector.rs b/compiler/rustc_monomorphize/src/collector.rs
+index 1325b96..f75184d 100644
+--- a/compiler/rustc_monomorphize/src/collector.rs
++++ b/compiler/rustc_monomorphize/src/collector.rs
+@@ -207,11 +207,13 @@
+ 
+ use std::cell::OnceCell;
+ use std::ops::ControlFlow;
++use std::sync::OnceLock;
++use std::sync::atomic::{AtomicUsize, Ordering};
+ 
+ use rustc_attr_ir::InlineAttr;
+ use rustc_attr_ir::lang_items::LangItem;
+ use rustc_data_structures::fx::FxIndexMap;
+-use rustc_data_structures::sync::{Lock, par_for_each_in};
++use rustc_data_structures::sync::{Lock, par_for_each_in, speculation};
+ use rustc_data_structures::unord::{UnordMap, UnordSet};
+ use rustc_hir as hir;
+ use rustc_hir::def::DefKind;
+@@ -1944,6 +1946,51 @@ pub(crate) fn collect_crate_mono_items<'tcx>(
+     (mono_items, state.usage_map.into_inner())
+ }
+ 
++/// The part of the collection that is worth doing ahead of time: see [`speculation`].
++///
++/// It is only about queries, so it does not matter in which order the items are found, nor if some are not.
++#[derive(Default)]
++pub struct CollectAhead<'tcx> {
++    roots: OnceLock<Vec<MonoItem<'tcx>>>,
++    failures: AtomicUsize,
++    visited: Lock<UnordSet<MonoItem<'tcx>>>,
++}
++
++impl<'tcx> CollectAhead<'tcx> {
++    /// Goes through the `n`th root from the end, and everything it uses. Returns `false` if there is no such root.
++    pub fn help(&self, tcx: TyCtxt<'tcx>, n: usize) -> bool {
++        if self.failures.load(Ordering::Relaxed) > 4 || tcx.sess.link_dead_code() {
++            return false;
++        }
++        let Some(roots) = speculation::attempt(|| {
++            self.roots.get_or_init(|| collect_roots(tcx, MonoItemCollectionStrategy::Lazy))
++        }) else {
++            self.failures.fetch_add(1, Ordering::Relaxed);
++            return true;
++        };
++        let Some(&root) = roots.iter().rev().nth(n) else { return false };
++
++        let mut stack = vec![root];
++        while let Some(item) = stack.pop()
++            && !speculation::is_over()
++        {
++            let MonoItem::Fn(instance) = item else { continue };
++            if !self.visited.lock().insert(item) {
++                continue;
++            }
++            speculation::attempt(|| {
++                if let Ok((used, _)) = tcx.items_of_instance((instance, CollectionMode::UsedItems)) {
++                    stack.extend(used.iter().rev().map(|used| used.item));
++                }
++                // For the partitioning.
++                tcx.ensure_ok().size_estimate(instance);
++                tcx.ensure_ok().symbol_name(instance);
++            });
++        }
++        true
++    }
++}
++
+ pub(crate) fn provide(providers: &mut Providers) {
+     providers.hooks.should_codegen_locally = should_codegen_locally;
+     providers.queries.items_of_instance = items_of_instance;
+diff --git a/compiler/rustc_monomorphize/src/lib.rs b/compiler/rustc_monomorphize/src/lib.rs
+index ec52a83..01285a3 100644
+--- a/compiler/rustc_monomorphize/src/lib.rs
++++ b/compiler/rustc_monomorphize/src/lib.rs
+@@ -22,6 +22,7 @@ mod util;
+ 
+ // Exposed so `rustc_codegen_ssa::base::codegen_crate` can trigger the
+ // host-metadata manifest write.
++pub use collector::CollectAhead;
+ pub use offload::manifest::write_host_metadata_offload_manifest;
+ 
+ fn custom_coerce_unsize_info<'tcx>(
+diff --git a/compiler/rustc_query_impl/src/execution.rs b/compiler/rustc_query_impl/src/execution.rs
+index bcad663..f55af90 100644
+--- a/compiler/rustc_query_impl/src/execution.rs
++++ b/compiler/rustc_query_impl/src/execution.rs
+@@ -2,9 +2,11 @@ use std::hash::Hash;
+ use std::mem::ManuallyDrop;
+ use std::num::NonZero;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, Ordering};
+ 
+ use parking_lot::{Condvar, Mutex};
+ use rustc_data_structures::hash_table::Entry;
++use rustc_data_structures::sync::speculation;
+ use rustc_data_structures::{defer, outline, sharded, sync};
+ use rustc_errors::FatalError;
+ use rustc_middle::dep_graph::{
+@@ -153,8 +155,9 @@ where
+     #[inline(never)]
+     #[cold]
+     fn drop(&mut self) {
+-        // Poison the query so jobs waiting on it panic.
+-        self.drop_and_maybe_poison(/* poison */ true);
++        // Poison the query so jobs waiting on it panic, unless this was only an attempt to run it ahead of time: then the
++        // one that waits for it runs it.
++        self.drop_and_maybe_poison(/* poison */ !speculation::is_helper());
+     }
+ }
+ 
+@@ -169,7 +172,13 @@ fn find_and_handle_cycle<'tcx, C: QueryCache>(
+ ) -> (C::Value, Option<DepNodeIndex>) {
+     // Ensure there were no errors collecting all active jobs.
+     // We need the complete map to ensure we find a cycle to break.
+-    let job_map = collect_active_query_jobs(tcx, CollectActiveJobsKind::FullNoContention);
++    let kind = if speculation::is_enabled() {
++        // The helpers go on.
++        CollectActiveJobsKind::Full
++    } else {
++        CollectActiveJobsKind::FullNoContention
++    };
++    let job_map = collect_active_query_jobs(tcx, kind);
+ 
+     let cycle = find_cycle_in_stack(try_execute, job_map, &current_query_job(), span);
+     (handle_cycle(query, tcx, key, cycle), None)
+@@ -191,6 +200,8 @@ fn latch_wait_on<'tcx>(
+         span,
+         cycle: Mutex::new(None),
+         condvar: Condvar::new(),
++        helper: speculation::is_helper(),
++        cancelled: AtomicBool::new(false),
+     });
+ 
+     // We push the waiter on to the `waiters` list. It can be accessed inside the `wait` call
+@@ -207,6 +218,10 @@ fn latch_wait_on<'tcx>(
+         drop(waiters_guard);
+     });
+ 
++    if waiter.cancelled.load(Ordering::Relaxed) {
++        speculation::cancel();
++    }
++
+     // FIXME: Get rid of this lock. We have ownership of the QueryWaiter although another thread
+     // may still have a Arc reference so we cannot use Arc::get_mut.
+     let mut cycle = waiter.cycle.lock();
+@@ -216,6 +231,9 @@ fn latch_wait_on<'tcx>(
+     }
+ }
+ 
++/// Waits for the job that runs a query, and returns the result.
++///
++/// Returns `None` if the job has been abandoned, so that the query has to be run after all.
+ #[inline(always)]
+ fn wait_for_query<'tcx, C: QueryCache>(
+     query: &'tcx QueryVTable<'tcx, C>,
+@@ -225,7 +243,7 @@ fn wait_for_query<'tcx, C: QueryCache>(
+     key_hash: u64,
+     latch: QueryLatch<'tcx>,
+     current: Option<QueryJobId>,
+-) -> (C::Value, Option<DepNodeIndex>) {
++) -> Option<(C::Value, Option<DepNodeIndex>)> {
+     // For parallel queries, we'll block and wait until the query running
+     // in another thread has completed. Record how long we wait in the
+     // self-profiler.
+@@ -237,6 +255,16 @@ fn wait_for_query<'tcx, C: QueryCache>(
+     match result {
+         Ok(()) => {
+             let Some((v, index)) = query.cache.lookup(&key) else {
++                if speculation::is_enabled() {
++                    // It was run by a helper, which has given up.
++                    let shard = query.state.active.lock_shard_by_hash(key_hash);
++                    if !matches!(
++                        shard.find(key_hash, equivalent_key(key)),
++                        Some((_, ActiveKeyStatus::Poisoned))
++                    ) {
++                        return None;
++                    }
++                }
+                 outline(|| {
+                     // We didn't find the query result in the query cache. Check if it was
+                     // poisoned due to a panic instead.
+@@ -255,9 +283,9 @@ fn wait_for_query<'tcx, C: QueryCache>(
+             tcx.prof.query_cache_hit(index.into());
+             query_blocked_prof_timer.finish_with_query_invocation_id(index.into());
+ 
+-            (v, Some(index))
++            Some((v, Some(index)))
+         }
+-        Err(cycle) => (handle_cycle(query, tcx, key, cycle), None),
++        Err(cycle) => Some((handle_cycle(query, tcx, key, cycle), None)),
+     }
+ }
+ 
+@@ -303,6 +331,12 @@ fn try_execute_query<'tcx, C: QueryCache, const INCR: bool>(
+ 
+     match state_lock.entry(key_hash, equivalent_key(key), |(k, _)| sharded::make_hash(k)) {
+         Entry::Vacant(entry) => {
++            if speculation::is_enabled() && speculation::is_over() {
++                drop(entry);
++                drop(state_lock);
++                speculation::cancel();
++            }
++
+             // Nothing has computed or is computing the query, so we start a new job and insert it
+             // in the state map.
+             let id = next_job_id(tcx);
+@@ -316,6 +350,8 @@ fn try_execute_query<'tcx, C: QueryCache, const INCR: bool>(
+             // panic occurs while executing the query (or any intermediate plumbing).
+             let job_guard = ActiveJobGuard { state: &query.state, key, key_hash };
+ 
++            let pending = if speculation::is_helper() { speculation::pending() } else { 0 };
++
+             // Delegate to another function to actually execute the query job.
+             let (value, dep_node_index) = if INCR {
+                 execute_job_incr(query, tcx, key, dep_node.unwrap(), id)
+@@ -327,6 +363,14 @@ fn try_execute_query<'tcx, C: QueryCache, const INCR: bool>(
+                 check_feedable_consistency(tcx, query, key, &value);
+             }
+ 
++            if speculation::is_helper() {
++                if speculation::is_stopped() {
++                    // The main thread may have reported an error in the meantime, and the value depend on that.
++                    speculation::cancel();
++                }
++                speculation::query_succeeded(pending);
++            }
++
+             // Tell the guard to insert `value` in the cache and remove the status entry from
+             // `query.state`.
+             job_guard.complete(&query.cache, value, dep_node_index);
+@@ -336,7 +380,10 @@ fn try_execute_query<'tcx, C: QueryCache, const INCR: bool>(
+         Entry::Occupied(mut entry) => {
+             match &mut entry.get_mut().1 {
+                 ActiveKeyStatus::Started(job) => {
+-                    if sync::is_dyn_thread_safe() {
++                    // When the threads do not share the work, a job of this one is something that it is in the middle of.
++                    let is_cycle = speculation::is_enabled()
++                        && job.thread == rustc_thread_pool::current_thread_index();
++                    if sync::is_dyn_thread_safe() && !is_cycle {
+                         // Get the latch out
+                         let latch = job.latch.get_or_insert_with(QueryLatch::new).clone();
+                         drop(state_lock);
+@@ -344,9 +391,13 @@ fn try_execute_query<'tcx, C: QueryCache, const INCR: bool>(
+                         // Only call `wait_for_query` if we're using a Rayon thread pool
+                         // as it will attempt to mark the worker thread as blocked.
+                         wait_for_query(query, tcx, span, key, key_hash, latch, current_job_id)
++                            .unwrap_or_else(|| {
++                                try_execute_query::<C, INCR>(query, tcx, span, key, dep_node)
++                            })
+                     } else {
+                         let id = job.id;
+                         drop(state_lock);
++                        speculation::no_side_effects();
+ 
+                         // If we are single-threaded we know that we have cycle error,
+                         // so we just return the error.
+diff --git a/compiler/rustc_query_impl/src/job.rs b/compiler/rustc_query_impl/src/job.rs
+index e0eaefa..3f807f8 100644
+--- a/compiler/rustc_query_impl/src/job.rs
++++ b/compiler/rustc_query_impl/src/job.rs
+@@ -1,11 +1,12 @@
+ use std::io::Write;
+ use std::ops::ControlFlow;
+ use std::sync::Arc;
++use std::sync::atomic::Ordering;
+ use std::{iter, mem};
+ 
+ use rustc_data_structures::fx::{FxHashMap, FxHashSet};
+ use rustc_data_structures::hash_table::HashTable;
+-use rustc_data_structures::sync::{DynSend, DynSync};
++use rustc_data_structures::sync::{DynSend, DynSync, speculation};
+ use rustc_middle::queries::TaggedQueryKey;
+ use rustc_middle::query::{
+     ActiveKeyStatus, QueryCache, QueryCycle, QueryJob, QueryJobId, QueryKey, QueryLatch,
+@@ -436,6 +437,27 @@ fn find_and_process_cycle<'tcx>(
+ /// there will be multiple rounds through the deadlock handler if multiple cycles are present.
+ #[allow(rustc::potential_query_instability)]
+ pub fn break_query_cycle<'tcx>(job_map: QueryJobMap<'tcx>, registry: &rustc_thread_pool::Registry) {
++    // If helpers are waiting, they are the ones to give way. When the main thread runs into the cycle on its own, it
++    // reports the same one as if it had always been alone.
++    if speculation::is_enabled() {
++        let mut helpers = vec![];
++        for info in job_map.map.values() {
++            if let Some(latch) = &info.job.latch
++                && let Some(waiters) = &mut *latch.waiters.lock()
++            {
++                helpers.extend(waiters.extract_if(.., |waiter| waiter.helper));
++            }
++        }
++        if !helpers.is_empty() {
++            for waiter in helpers {
++                waiter.cancelled.store(true, Ordering::Relaxed);
++                rustc_thread_pool::mark_unblocked(registry);
++                assert!(waiter.condvar.notify_one(), "unable to wake the waiter");
++            }
++            return;
++        }
++    }
++
+     // Look for a cycle starting at each query job
+     let waiter = job_map
+         .map
+diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
+index 846c1e0..8185098 100644
+--- a/compiler/rustc_session/src/config.rs
++++ b/compiler/rustc_session/src/config.rs
+@@ -1515,7 +1515,12 @@ impl Default for Options {
+             verbose: false,
+             target_modifiers: BTreeMap::default(),
+             mitigation_coverage_map: Default::default(),
+-            jobs: Jobs { frontend: None, backend: None, linker: LinkerJobs::Default },
++            jobs: Jobs {
++                frontend: None,
++                speculative: false,
++                backend: None,
++                linker: LinkerJobs::Default,
++            },
+         }
+     }
+ }
+@@ -1710,6 +1715,9 @@ impl LinkerJobs {
+ #[derive(Clone, Copy)]
+ pub struct Jobs {
+     pub frontend: Option<NonZero<usize>>,
++    /// Whether all but one of the threads of the frontend only prepare the work of that one.
++    /// See `rustc_data_structures::sync::speculation`.
++    pub speculative: bool,
+     pub backend: Option<NonZero<usize>>,
+     pub linker: LinkerJobs,
+ }
+@@ -1735,6 +1743,7 @@ fn parse_jobs_all(
+             early_dcx.early_fatal(format!("`{opt_name}` cannot be larger than `--jobs`"));
+         }
+     };
++    let mut speculative = false;
+     let frontend = match matches.opt_str("jobs-frontend") {
+         Some(jobs_frontend) => {
+             let opt_name = "--jobs-frontend";
+@@ -1754,9 +1763,12 @@ fn parse_jobs_all(
+                 check_upper_limit(frontend, opt_name);
+                 frontend
+             }
+-            None => default_frontend_jobs().filter(|&n| {
+-                jobs.is_none_or(|jobs| n <= jobs.or(NonZero::new(1)).unwrap())
+-            }),
++            None => {
++                let frontend = default_frontend_jobs()
++                    .filter(|&n| jobs.is_none_or(|jobs| n <= jobs.or(NonZero::new(1)).unwrap()));
++                speculative = frontend.is_some();
++                frontend
++            }
+         },
+     };
+     let backend = match matches.opt_str("jobs-backend") {
+@@ -1787,12 +1799,13 @@ fn parse_jobs_all(
+         },
+     };
+ 
+-    Jobs { frontend, backend, linker }
++    Jobs { frontend, speculative, backend, linker }
+ }
+ 
+ /// The number of threads of the frontend when the command line does not say: one, unless `RUSTC_JOBS_FRONTEND` asks for more.
+ ///
+-/// With several, the same command does not always write the same bytes, and a large crate takes twice as much memory.
++/// Those are not the same as with `--jobs-frontend`, where the same command does not always write the same bytes: there is
++/// a main one, which the others help.
+ fn default_frontend_jobs() -> Option<NonZero<usize>> {
+     let n = std::env::var("RUSTC_JOBS_FRONTEND").ok()?.parse::<u8>().ok()?;
+     NonZero::new(n.into()).filter(|n: &NonZero<usize>| n.get() > 1)
