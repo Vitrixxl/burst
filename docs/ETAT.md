@@ -73,7 +73,19 @@ Contre le rustc actuel de l'utilisateur (`tc/base`, sans PGO, allocateur de glib
 
 Le 1.100.1 officiel, optimisé par profil, fait 1,38 fois moins d'instructions que `tc/base` sur `check` : c'est à peu près ce que PGO doit nous apporter en plus.
 
-## Vérifié (`t5`)
+## Vérifié sur la chaîne optimisée (`tout-v3`, PGO et BOLT compris)
+| Essai | Résultat |
+|---|---|
+| `juste.sh` (Cranelift, puis LLVM), `faux.sh` sans et avec suivi | 11 sur 11 deux fois ; 160 sur 160 deux fois |
+| `coupure.py`, et 4 suites au hasard | 87 sur 87 ; 4 sur 4 |
+| `valide.sh` : grosse crate après 6 modifications contre un build à froid | 0 objet différent sur 229 |
+| `tests/ui` (`ui-final.sh`) | 22 129 passés, 2 échecs : le type aligné sur 512 Mo, et `E0152`, où l'essai ne reconnaît pas le dossier de la chaîne |
+| `tests/incremental`, `codegen-units`, `mir-opt` | 179, 46 et 411 passés, 1 échec attendu (`function_interfaces.rs`) |
+| Pas passés sur ce binaire | la suite de Cargo (passée sur `t6`, même code), clippy et rustdoc sur de vrais projets |
+
+`ui-final.sh` lance les suites avec un compilateur figé, et `lit-uif.py` en fait le bilan. Il faut les sources de la std dans la chaîne (`lib/rustlib/src/rust`), sinon 526 essais de messages échouent.
+
+## Vérifié sur la version non optimisée (`t5`)
 | Essai | Résultat |
 |---|---|
 | `juste.sh` (avec LTO), `faux.sh` sans et avec suivi | 11 sur 11 ; 160 sur 160 deux fois |
@@ -97,7 +109,7 @@ converti en `i128` donnait 0 quand la fonction de libgcc était liée à la plac
 
 ## À faire, dans l'ordre
 1. **La RAM à froid** : +18 % en `build`, +44 % en `check` sur `hub`. Chaque rustc prend moins ou autant ; il y en a plus en même temps. Piste : que Cargo tienne compte de la mémoire avant d'en lancer un de plus.
-   Et passer les suites officielles sur `tout-v3`. Durées de `final.sh` : instrumentation 6 min, entraînement 20, rustc et outils 10 à 21, std 2, BOLT 10. BOLT par instrumentation demande plus de 16 Go :
+   Durées de `final.sh` : instrumentation 6 min, entraînement 20, rustc et outils 10 à 21, std 2, BOLT 10. BOLT par instrumentation demande plus de 16 Go :
    il échantillonne donc un entraînement normal avec `perf` et les compteurs de branches (processeur Intel).
 2. Refaire l'entraînement quand le code ne bouge plus : une dizaine de fonctions modifiées depuis n'ont plus de profil, dont `Span::prepare_to_combine`, très chaude.
 3. Regarder la RAM de `--release` sur `hub` : 1800 → 2121 Mo, pour 179 → 137 s et −23 % d'instructions (un passage ; le gain vient sans doute du LLVM officiel, déjà optimisé).
