@@ -25,7 +25,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  10 files changed, 126 insertions(+), 21 deletions(-)
 
 diff --git a/compiler/rustc_codegen_cranelift/src/base.rs b/compiler/rustc_codegen_cranelift/src/base.rs
-index 638463b..fe2291e 100644
+index 638463b..cb2dff7 100644
 --- a/compiler/rustc_codegen_cranelift/src/base.rs
 +++ b/compiler/rustc_codegen_cranelift/src/base.rs
 @@ -196,10 +196,15 @@ pub(crate) fn compile_fn(
@@ -42,7 +42,7 @@ index 638463b..fe2291e 100644
 +                    "this is the backend for unoptimized builds: set `RUSTC_DEV_BACKEND=llvm` in \
 +                     the environment to do without it",
 +                )
-+                .emit();
++                .emit_fatal();
              }
              Err(ModuleError::Compilation(CodegenError::Verifier(err))) => {
                  dcx.err(format!("{err:?}"));
@@ -237,7 +237,7 @@ index 6629cc8..db37f09 100644
          }
      }
 diff --git a/compiler/rustc_codegen_cranelift/src/main_shim.rs b/compiler/rustc_codegen_cranelift/src/main_shim.rs
-index b69db58..58905b2 100644
+index b69db58..8753d20 100644
 --- a/compiler/rustc_codegen_cranelift/src/main_shim.rs
 +++ b/compiler/rustc_codegen_cranelift/src/main_shim.rs
 @@ -1,4 +1,5 @@
@@ -282,7 +282,7 @@ index b69db58..58905b2 100644
 +            "did you use `#[no_mangle]` on `fn main`? Use `#![no_main]` to suppress the usual \
 +             Rust-generated entry point",
 +        )
-+        .emit()
++        .emit_fatal()
 +}
 diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
 index 4e15c97..3224a93 100644
