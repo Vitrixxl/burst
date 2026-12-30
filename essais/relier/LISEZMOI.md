@@ -50,16 +50,21 @@ le même. Cargo relance alors rustc en mode « relier seulement » : ni lecture 
 | à froid (2 fois) | 49,4 → 48,0 s | 404 → 413 s | 842,6 → 842,5 G | 1711 → 1751 Mo |
 | Cargo seul, jusqu'au graphe des unités | 180 → 140 ms | 190 → 160 ms | 0,66 → 0,58 G | 87 → 82 Mo |
 
-Le CPU ne compte pas `mold`, qui se détache ; les instructions, si. Suite officielle de Cargo : 4 236 passés, 8 échecs, tous déjà dans `t6` (qui en a 11 sur `archlinux`).
+Le CPU ne compte pas `mold`, qui se détache ; les instructions, si. Suites officielles de rustc sur `d20198e` : `tests/ui` 22 129 passés et 2 échecs connus ; `incremental`, `codegen-units`, `mir-opt` 636 passés et 1 échec connu ; 272 essais
+unitaires passés, 0 échec. Suite officielle de Cargo : 4 236 passés, 8 échecs, tous déjà dans `t6` (qui en a 11 sur `archlinux`).
 
 ## Réunir avec `magasin`
-`magasin` (d719661) contient déjà `tout`. La réunion est **faite et construite**, dans un commit hors de toute branche : `8bcb88b4b7`, parents `magasin` et
-`relier` (`git merge --ff-only 8bcb88b4b7` depuis `magasin`). Les quatre fichiers résolus sont aussi dans `reunion/`. À la main, il y a :
+`magasin` (d719661) contient déjà `tout`. La réunion est **faite et construite**, dans un commit hors de toute branche : `8bcb88b4ba7e`, parents `magasin` et
+`relier` (`git merge --ff-only 8bcb88b4ba7e` depuis `magasin`). Les quatre fichiers résolus sont aussi dans `reunion/`. À la main, il y a :
 1. `fingerprint/interface.rs` (conflit) : `is_tracked` appelle `can_track`, et `&& build_runner.files().place(unit).is_none()` va **dans `can_track`**. Sinon une
    copie locale rangée au magasin serait suivie et ses objets gardés, donc écrits dans un résultat qui ne doit plus changer.
 2. `fingerprint/mod.rs` (conflit) : garder les deux `use`.
 3. `ops/cargo_compile/mod.rs` (conflit) : garder la boucle de `magasin`, puis les deux `std::mem::forget` **après** elle (la boucle réutilise `bcx`).
 4. `magasin/mod.rs`, dans `job` (**git ne le signale pas**, ça ne compile pas) : `super::rustc(build_runner, unit, exec, None)`.
+
+Essais de la réunion (`tc/mr1`) : `relier.py` 122 sur 122, `coupure.py` 87 sur 87, `hub` relié avec le magasin et identique à l'octet près à une recompilation. Suite de
+Cargo : 4 248 passés, 9 échecs : 8 déjà dans `t6`, et `binary_name::targets_with_relative_path_in_workspace_members`, une course de `check` en pipeline déjà dans `t6` (sous
+forte charge, l'avertissement d'un programme sort avant celui de sa bibliothèque ; l'officiel ne le fait jamais). Pas de temps mesurés : la machine était partagée.
 
 Pourquoi les deux vont ensemble :
 - une unité du magasin n'est jamais « suivie » : si elle change, l'exécutable est recompilé, pas seulement relié ;

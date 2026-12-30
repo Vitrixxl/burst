@@ -1,0 +1,3 @@
+#!/bin/sh
+# un rustc-wrapper qui ne fait rien : sans sccache, mais sans couper le cache d_informations de Cargo comme le ferait un nom vide
+exec "$@"

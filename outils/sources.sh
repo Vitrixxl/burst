@@ -17,4 +17,5 @@ while read -r serie depart; do
   git checkout -q -b "$serie" "origine~0" && for p in $(ls "$ici"/patches/rapide/*.patch | head -n "$depart"); do g am -q "$p"; done
   g am -q "$ici/patches/$serie"/*.patch
 done < "$ici/patches/departs"
-git checkout -q rapide && git branch -v
+git checkout -q -b uni origine && git apply --index "$ici/patches/uni.patch" && g commit -qm "version réunie"
+git branch -v

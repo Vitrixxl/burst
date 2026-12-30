@@ -1,0 +1,17 @@
+[package]
+name = "prog"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+bas = { path = "../bas" }
+milieu = { path = "../milieu" }
+chemin = { path = "../chemin" }
+genere = { path = "../genere" }
+pur = { path = "../pur" }
+sansdecl = { path = "../sansdecl" }
+avecenv = { path = "../avecenv" }
+lit = { path = "../lit" }
+partage = { path = "../../partage" }
+modeles = { path = "../modeles" }
+natif = { path = "../natif" }
+ecrit = { path = "../ecrit" }

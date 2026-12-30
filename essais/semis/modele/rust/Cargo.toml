@@ -1,0 +1,3 @@
+[workspace]
+resolver = "3"
+members = ["bas", "milieu", "chemin", "genere", "pur", "sansdecl", "curieux", "lit", "avecenv", "mac", "prog", "petit", "modeles", "natif", "ecrit"]

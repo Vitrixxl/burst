@@ -1,0 +1,7 @@
+[package]
+name = "milieu"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+bas = { path = "../bas" }
+mac = { path = "../mac" }

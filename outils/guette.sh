@@ -1,0 +1,3 @@
+#!/bin/bash
+# guette.sh <chaîne> <secondes> : signale tout rustc de tc/<chaîne> qui ne consomme plus rien depuis 15 s, avec ses piles
+fin=$((SECONDS+$2)); while [ $SECONDS -lt $fin ]; do for p in $(ps -eo pid,etimes,args | awk -v c="/tc/$1/bin/rustc --crate-name" '$2>20 && index($0,c) && !/awk/ {print $1}'); do a=$(awk '{print $14+$15}' /proc/$p/stat 2>/dev/null); sleep 8; b=$(awk '{print $14+$15}' /proc/$p/stat 2>/dev/null); if [ -n "$b" ] && [ "$a" = "$b" ]; then echo "BLOQUÉ $p $(tr '\0' ' ' < /proc/$p/cmdline | cut -c1-200)"; DEBUGINFOD_URLS= eu-stack -p $p > /tmp/claude-1000/pile-$p.txt 2>&1; exit 1; fi; done; sleep 3; done; echo "aucun blocage"

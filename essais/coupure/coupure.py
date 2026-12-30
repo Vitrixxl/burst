@@ -144,7 +144,7 @@ class Espace:
             m = json.loads(l)
             if m["reason"] == "compiler-artifact" and not m["fresh"]: faites.append(m["target"]["name"])
             if m["reason"] == "compiler-message": mess.append(s.propre(m["message"]["rendered"]))
-        if "internal compiler error" in r.stderr + r.stdout or "panicked at" in r.stderr: raise Exception("ICE\n" + (r.stderr + "".join(mess))[-3000:])
+        if "internal compiler error" in r.stderr + r.stdout or "panicked at" in r.stderr: t = r.stderr + "".join(mess); open(f"/tmp/ice-coupure-{os.getpid()}-{time.time():.0f}.txt", "w").write(t); i = max(t.find("panicked at") - 300, 0); raise Exception("ICE\n" + t[i:i + 3000])
         return dict(code=r.returncode, faites=sorted(faites), mess=sorted(mess), dt=dt, err=r.stderr)
     def lance(s, cible):
         r = subprocess.run([f"{s.d}/{cible}/{SORTIE}/prog"], cwd=s.w, capture_output=True, text=True, env={"RUST_BACKTRACE": "0"})
