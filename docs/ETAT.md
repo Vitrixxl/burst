@@ -4,7 +4,7 @@
 modification dans une grosse crate coûte deux fois moins.
 
 ## En bref
-- La branche **`tout`** réunit `rapide`, `coupure`, `incremental` et `final`. Dernière chaîne vérifiée : **`t5`**, qui passe tout ce qui est ci-dessous.
+- La branche **`tout`** réunit `rapide`, `coupure`, `incremental` et `final`. Dernière chaîne entièrement vérifiée : **`t5`**. `t6` y ajoute le rendu de la mémoire avant l'édition de liens et l'ordre fixe de Cargo ; elle passe les essais courts et `valide.sh`.
 - Les branches se rebasent sur `rapide` puis `tout` se refait : `git reset --hard coupure`, puis `git cherry-pick rapide..incremental rapide..final`. Aucun conflit à ce jour.
 
 | Branche | Contenu | Note |
@@ -36,9 +36,22 @@ Contre le rustc actuel de l'utilisateur (`tc/base`, sans PGO, allocateur de glib
 | `check` à froid | 577 → 550 G | 1040, 1547, 1243 Mo |
 | `check` après une modification | 5,1 → 2,4 G | 136, 134, 113 Mo |
 
-- **La pointe de RAM varie beaucoup d'un passage à l'autre** : ne rien conclure d'un seul. Pour `build`, chaque rustc prend moins qu'avant ; c'est leur nombre en même temps qui augmente.
-- glibc rend sa mémoire plus tôt que jemalloc, mais coûte 3 à 11 % de cycles sur la grosse crate. **Choix pas encore fait.** `glibc.rs` et `reunit.sh` disent comment refaire `t4g` sans tout reconstruire.
+- **Ces pointes de RAM sont fausses pour les builds courts** : `bench.py` regarde 10 fois par seconde. Avec `pointe.py` (100 fois par seconde, médiane de 3 modifications), après une modification :
+  **797 → 550 Mo** (`base` → `t6`). La pointe vient surtout de `ld.mold` ; nos rustc y prennent 16 à 22 Mo chacun, contre 34.
+- `check` à froid, même méthode : 1414 → 1569 Mo (+11 %), parce que 20 rustc tournent en même temps au lieu de 17, pour des tailles comparables. `build` à froid : à refaire avec `pointe.py`.
+- **Allocateur : jemalloc gardé.** À froid sur `hub`, contre jemalloc par défaut : glibc, −8 % de RAM mais **+34 % de CPU** et +23 % de temps ; jemalloc avec `dirty_decay_ms:0`, +52 % de CPU ;
+  glibc avec de gros tampons, +42 %. Un passage chacun, l'un après l'autre. `outils/glibc.rs` dit comment refaire la comparaison sans tout reconstruire.
+- À la place, `t6` rend la mémoire libérée une seule fois, juste avant d'attendre l'éditeur de liens (`RELEASE_FREED_MEMORY`).
 - Temps de `check` après une modification : 1,13 → 0,52 s. Les autres temps viennent de machines trop chargées.
+
+**Un second espace de travail** (`apps`), jamais essayé avant, `base` → `t6`, un passage :
+
+| Scénario | Temps | Instructions | RAM de pointe |
+|---|---|---|---|
+| à froid | 173,6 → 128,1 s | 4407 → 3195 G | 5022 → 4049 Mo |
+| après une modification | 1,10 → 0,85 s | 4,7 → 3,1 G | 299 → 242 Mo |
+| `check` à froid | 73,4 → 61,3 s | 1731 → 1437 G | 2525 → 2285 Mo |
+| `check` après une modification | 0,49 → 0,42 s | 1,0 → 1,1 G | 120 → 116 Mo |
 
 Le 1.100.1 officiel, optimisé par profil, fait 1,38 fois moins d'instructions que `tc/base` sur `check` : c'est à peu près ce que PGO doit nous apporter en plus.
 
@@ -50,8 +63,8 @@ Le 1.100.1 officiel, optimisé par profil, fait 1,38 fois moins d'instructions q
 | `valide.sh` : grosse crate après 6 modifications contre un build à froid | **0 objet différent sur 229**, messages identiques, deux builds à froid identiques |
 | `tests/ui` | 22 129 passés, 2 échecs : un type aligné sur 512 Mo (limite de Cranelift, erreur claire), et `nofile-limit.rs`, dû à mold 3.1.0 (l'officiel plante aussi) |
 | `tests/incremental`, `codegen-units`, `mir-opt` | 636 passés, 1 échec attendu : `function_interfaces.rs` veut qu'une vérification soit refaite, elle ne l'est plus |
-| Suite de Cargo (`t4`) | tout passe sauf 10 : 3 dus à la machine (git en français, SSL), 3 voulus par la coupure, 4 à l'ordre des messages de `check` en pipeline |
-| Essais unitaires de rustc (`t4`) | 138 passés |
+| Suite de Cargo | 4 223 passés, 12 échecs : 3 dus à la machine (git en français, SSL), 3 voulus par la coupure, 4 à l'ordre des messages de `check` en pipeline, 2 à l'ordre des crates de même priorité, tiré au hasard (fixe dans `t6`, où il reste les 10 autres) |
+| Essais unitaires de rustc | 138 passés |
 
 `tests/ui` avait trouvé dans `t4` **deux programmes faux, bugs de Cranelift présents aussi en amont**, corrigés dans `t5` : `static B: &T = A;` pointait vers un autre exemplaire que `A` ; un flottant trop grand
 converti en `i128` donnait 0 quand la fonction de libgcc était liée à la place de celle de Rust.
@@ -65,10 +78,10 @@ converti en `i128` donnait 0 quand la fonction de libgcc était liée à la plac
 - Un `rmeta` incrémental diffère de celui à froid, avec l'officiel aussi. Les chemins des sources et de la cible finissent dans les fichiers : ne comparer que des builds faits au même endroit.
 
 ## À faire, dans l'ordre
-1. **Choisir l'allocateur** : `alterne.sh` avec `t4`, `t4g`, `g-pad` et `t4-d0` (configs sur `workstation2`), plusieurs passages, machine calme. Cycles et RAM.
-2. Finir la suite de Cargo et les essais unitaires sur `t5` (`complet.sh t5`).
-3. **PGO, ThinLTO, BOLT** : `final.sh tout-v2 tout`. L'étape instrumentée marche (6 min) et l'entraînement aussi (environ 20 min, refait par groupes : `entraine.py instr pgo <groupe>`). La suite n'a jamais tourné.
-4. Mesurer `apps` et `natif`, jamais essayés avec `tout`. Clippy et rustdoc aussi.
+1. **PGO, ThinLTO, BOLT** : `final.sh tout-v3 tout`. Marchent : instrumentation (6 min), entraînement (20 min), rustc, cargo, clippy, rustdoc et rustfmt optimisés (21 min). BOLT refusait `librustc_driver.so`
+   faute de noms de fichiers dans ses symboles : `strip` de bootstrap les garde maintenant. Jamais terminés : BOLT, la std des trois cibles, l'assemblage. Aucune mesure.
+2. Refaire l'entraînement quand le code ne bouge plus : une dizaine de fonctions modifiées depuis n'ont plus de profil, dont `Span::prepare_to_combine`, très chaude.
+3. Mesurer `natif` et `--release`.
 5. Ce qui reste dans « une ligne » : HIR refait en entier (77 000 éléments), expansion des macros, métadonnées, 4 300 fonctions regénérées pour leurs numéros de ligne.
 6. Informations de débogage réduites pour les dépendances ; `-Zshare-generics=no`.
 7. Seulement ensuite, proposer une installation : clippy, rustfmt, rustdoc et les std musl et i686 du paquet actuel doivent y être.

@@ -10,7 +10,7 @@ f rapide "$o"; : > "$ici/patches/departs"
 for s in incremental coupure final tout; do git rev-parse -q --verify $s >/dev/null || continue
   b=$(git merge-base rapide $s); [ "$b" = "$(git rev-parse $s)" ] && continue; mkdir -p "$ici/patches/$s"; f $s "$b"; echo "$s $(git rev-list --count "$o..$b")" >> "$ici/patches/departs"; done
 # Les scripts de travail, sans les noms privés
-for x in reunit.sh mesure-fleet.sh agrege.py alterne.sh bench.py compte.c configs-ws2.py critique.py faux.sh enrobe.py fige.sh final.sh inc.py juste.sh minc2.py pareil.py pousse.sh profinc.sh quicpu.py reg.sh suite.sh tableau.py x.sh; do [ -f "$W/$x" ] && cp "$W/$x" "$ici/outils/"; done
+for x in reunit.sh mesure-fleet.sh agrege.py alterne.sh bench.py compte.c configs-ws2.py critique.py faux.sh enrobe.py fige.sh final.sh inc.py juste.sh minc2.py pareil.py pointe.py pousse.sh profinc.sh quicpu.py reg.sh suite.sh tableau.py x.sh; do [ -f "$W/$x" ] && cp "$W/$x" "$ici/outils/"; done
 c() { [ -d "$W/$1" ] && rsync -a --delete --exclude target --exclude '*.log' --exclude __pycache__ --exclude 'rustc-ice-*' "$W/$1/" "$ici/$2/" || true; }
 for x in complet.sh cargo-reprise.sh profligne.sh calme.sh chaine.sh ddmin.py diag2.py essais.sh iface.py installe.sh officiels.sh pousse-svh.sh reduit.py suis.sh; do [ -f "$W/$x" ] && cp "$W/$x" "$ici/outils/coupure/"; done
 c outils-inc outils/incremental; c final outils/pgo; c alloc outils/alloc; c essai/juste essais/juste; c essai/faux essais/faux; c essai/coupure essais/coupure; c essai/lignes essais/lignes

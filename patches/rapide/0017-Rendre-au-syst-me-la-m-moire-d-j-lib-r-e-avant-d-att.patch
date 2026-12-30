@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 07:13:33 +0100
+Subject: [PATCH] =?UTF-8?q?Rendre=20au=20syst=C3=A8me=20la=20m=C3=A9moire?=
+ =?UTF-8?q?=20d=C3=A9j=C3=A0=20lib=C3=A9r=C3=A9e=20avant=20d'attendre=20l'?=
+ =?UTF-8?q?=C3=A9diteur=20de=20liens?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+jemalloc la garde dix secondes, alors que plusieurs exécutables se relient souvent en même temps.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc/src/main.rs                  |  1 +
+ compiler/rustc_driver_impl/src/allocator.rs | 24 +++++++++++++++++++--
+ compiler/rustc_driver_impl/src/lib.rs       |  1 +
+ compiler/rustc_interface/src/lib.rs         |  2 +-
+ compiler/rustc_interface/src/queries.rs     | 19 ++++++++++++++++
+ 5 files changed, 44 insertions(+), 3 deletions(-)
+
+diff --git a/compiler/rustc/src/main.rs b/compiler/rustc/src/main.rs
+index 17f768f..4966db3 100644
+--- a/compiler/rustc/src/main.rs
++++ b/compiler/rustc/src/main.rs
+@@ -36,5 +36,6 @@ use std::process::ExitCode;
+ rustc_driver::override_c_allocator_in_binary!();
+ 
+ fn main() -> ExitCode {
++    let_freed_memory_be_released();
+     rustc_driver::main()
+ }
+diff --git a/compiler/rustc_driver_impl/src/allocator.rs b/compiler/rustc_driver_impl/src/allocator.rs
+index 767f714..b5dc831 100644
+--- a/compiler/rustc_driver_impl/src/allocator.rs
++++ b/compiler/rustc_driver_impl/src/allocator.rs
+@@ -12,7 +12,25 @@ macro_rules! override_c_allocator_in_binary {
+         // FIXME(madsmtm): for the rustc-private tools this is loaded from the sysroot that was
+         // built with the other `rustc` crates, instead of via Cargo as you'd normally do. This is
+         // currently needed for LTO due to <https://github.com/rust-lang/cc-rs/issues/1613>.
+-        extern crate tikv_jemalloc_sys as _;
++        extern crate tikv_jemalloc_sys;
++
++        /// To be called first thing: what the linker waits for should not wait for the memory of `rustc`.
++        fn let_freed_memory_be_released() {
++            $crate::RELEASE_FREED_MEMORY.swap(
++                &((|| {
++                    // SAFETY: This command takes no argument and returns nothing. 4096 is `MALLCTL_ARENAS_ALL`.
++                    unsafe {
++                        tikv_jemalloc_sys::mallctl(
++                            c"arena.4096.purge".as_ptr(),
++                            std::ptr::null_mut(),
++                            std::ptr::null_mut(),
++                            std::ptr::null_mut(),
++                            0,
++                        );
++                    }
++                }) as fn()),
++            );
++        }
+     };
+ }
+ 
+@@ -20,5 +38,7 @@ macro_rules! override_c_allocator_in_binary {
+ #[cfg(not(feature = "jemalloc"))]
+ #[macro_export]
+ macro_rules! override_c_allocator_in_binary {
+-    () => {};
++    () => {
++        fn let_freed_memory_be_released() {}
++    };
+ }
+diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
+index bbb77e8..c6a2664 100644
+--- a/compiler/rustc_driver_impl/src/lib.rs
++++ b/compiler/rustc_driver_impl/src/lib.rs
+@@ -41,6 +41,7 @@ use rustc_feature::find_gated_cfg;
+ // `rust_index` isn't used in this crate's code, but it must be named in the
+ // `Cargo.toml` for the `rustc_randomized_layouts` feature.
+ use rustc_index as _;
++pub use rustc_interface::RELEASE_FREED_MEMORY;
+ use rustc_interface::passes::collect_crate_types;
+ use rustc_interface::util::{self, get_codegen_backend};
+ use rustc_interface::{Linker, create_and_enter_global_ctxt, interface, passes};
+diff --git a/compiler/rustc_interface/src/lib.rs b/compiler/rustc_interface/src/lib.rs
+index dfbd6bd..b1b316d 100644
+--- a/compiler/rustc_interface/src/lib.rs
++++ b/compiler/rustc_interface/src/lib.rs
+@@ -18,7 +18,7 @@ pub mod util;
+ pub use callbacks::setup_callbacks;
+ pub use interface::{Config, run_compiler};
+ pub use passes::{DEFAULT_QUERY_PROVIDERS, create_and_enter_global_ctxt, parse};
+-pub use queries::Linker;
++pub use queries::{Linker, RELEASE_FREED_MEMORY};
+ 
+ #[cfg(test)]
+ mod tests;
+diff --git a/compiler/rustc_interface/src/queries.rs b/compiler/rustc_interface/src/queries.rs
+index 073fe54..016fb95 100644
+--- a/compiler/rustc_interface/src/queries.rs
++++ b/compiler/rustc_interface/src/queries.rs
+@@ -3,6 +3,7 @@ use std::sync::Arc;
+ 
+ use rustc_codegen_ssa::traits::CodegenBackend;
+ use rustc_codegen_ssa::{CompiledModules, CrateInfo};
++use rustc_data_structures::AtomicRef;
+ use rustc_data_structures::svh::Svh;
+ use rustc_errors::timings::TimingSection;
+ use rustc_hir::def_id::LOCAL_CRATE;
+@@ -11,10 +12,16 @@ use rustc_middle::dep_graph::{DepGraph, WorkProduct, WorkProductMap};
+ use rustc_middle::ty::TyCtxt;
+ use rustc_session::config::{self, OutputFilenames, OutputType};
+ use rustc_session::{IncrCompSession, Session};
++use rustc_structures::CrateType;
+ 
+ use crate::diagnostics::FailedWritingFile;
+ use crate::passes;
+ 
++/// Gives the memory that has been freed back to the system, if the allocator of the process keeps it for a while.
++///
++/// This is set by the binary, which is what chooses the allocator.
++pub static RELEASE_FREED_MEMORY: AtomicRef<fn()> = AtomicRef::new(&((|| {}) as fn()));
++
+ pub struct Linker {
+     dep_graph: DepGraph,
+     output_filenames: Arc<OutputFilenames>,
+@@ -168,6 +175,18 @@ impl Linker {
+ 
+         let _timer = sess.prof.verbose_generic_activity("link_crate");
+         let _timing = sess.timings.section_guard(sess.dcx(), TimingSection::Linking);
++
++        // Nearly all of the memory that this process used is free by now, and all that is left to do is to wait for the
++        // linker, which needs some too, often along with those of a few other crates.
++        if self.crate_info.crate_types.iter().any(|&t| {
++            matches!(
++                t,
++                CrateType::Executable | CrateType::Dylib | CrateType::Cdylib | CrateType::ProcMacro
++            )
++        }) {
++            sess.time("release_freed_memory", || (*RELEASE_FREED_MEMORY)());
++        }
++
+         codegen_backend.link(
+             sess,
+             compiled_modules,

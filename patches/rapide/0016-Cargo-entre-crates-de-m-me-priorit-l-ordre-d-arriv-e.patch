@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 07:13:33 +0100
+Subject: [PATCH] =?UTF-8?q?Cargo=20:=20entre=20crates=20de=20m=C3=AAme=20p?=
+ =?UTF-8?q?riorit=C3=A9,=20l'ordre=20d'arriv=C3=A9e,=20et=20non=20celui=20?=
+ =?UTF-8?q?des=20adresses=20en=20m=C3=A9moire?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/tools/cargo/src/util/dependency_queue.rs | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/tools/cargo/src/util/dependency_queue.rs b/src/tools/cargo/src/util/dependency_queue.rs
+index 1f5aebe..e2f9a9a 100644
+--- a/src/tools/cargo/src/util/dependency_queue.rs
++++ b/src/tools/cargo/src/util/dependency_queue.rs
+@@ -36,6 +36,10 @@ pub struct DependencyQueue<N: Hash + Eq, E: Hash + Eq, V> {
+ 
+     /// An expected cost for building this package. Used to determine priority.
+     cost: HashMap<N, usize>,
++
++    /// When each package was queued. It decides between those of the same priority, which otherwise come in an order that
++    /// changes from one run to the next.
++    rank: HashMap<N, usize>,
+ }
+ 
+ impl<N: Hash + Eq, E: Hash + Eq, V> Default for DependencyQueue<N, E, V> {
+@@ -52,6 +56,7 @@ impl<N: Hash + Eq, E: Hash + Eq, V> DependencyQueue<N, E, V> {
+             reverse_dep_map: HashMap::default(),
+             priority: HashMap::default(),
+             cost: HashMap::default(),
++            rank: HashMap::default(),
+         }
+     }
+ }
+@@ -92,6 +97,7 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
+                 .insert(key.clone());
+         }
+         self.dep_map.insert(key.clone(), (my_dependencies, value));
++        self.rank.insert(key.clone(), self.rank.len());
+         self.cost.insert(key, cost);
+     }
+ 
+@@ -155,7 +161,7 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
+             .iter()
+             .filter(|(_, (deps, _))| deps.is_empty())
+             .map(|(key, _)| (key.clone(), self.priority[key]))
+-            .max_by_key(|(_, priority)| *priority)?;
++            .max_by_key(|(key, priority)| (*priority, std::cmp::Reverse(self.rank[key])))?;
+         let (_, data) = self.dep_map.remove(&key).unwrap();
+         Some((key, data, priority))
+     }

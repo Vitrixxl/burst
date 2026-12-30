@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 07:35:25 +0100
+Subject: [PATCH] Bootstrap : garder les noms de fichiers dans la table des
+ symboles, BOLT en a besoin
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/bootstrap/src/core/build_steps/compile.rs | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/bootstrap/src/core/build_steps/compile.rs b/src/bootstrap/src/core/build_steps/compile.rs
+index b1157ef..e5d5414 100644
+--- a/src/bootstrap/src/core/build_steps/compile.rs
++++ b/src/bootstrap/src/core/build_steps/compile.rs
+@@ -2909,7 +2909,12 @@ pub fn strip_debug(builder: &Builder<'_>, target: TargetSelection, path: &Path)
+     // Running strip can be relatively expensive (~1s on librustc_driver.so), so we don't rerun it
+     // if the file is unchanged.
+     if !stamp.is_up_to_date() {
+-        command("strip").arg("--strip-debug").arg(path).run_capture(builder);
++        // BOLT needs the names of the files to tell which function the parts that GCC has split belong to.
++        command("strip")
++            .arg("--strip-debug")
++            .arg("--keep-file-symbols")
++            .arg(path)
++            .run_capture(builder);
+     }
+     t!(stamp.write());
+ 
