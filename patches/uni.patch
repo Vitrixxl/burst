@@ -875,10 +875,82 @@ index ca03be2..48ccd27 100644
  unstable-features = ["jit", "inline_asm_sym"]
  jit = ["cranelift-jit", "libloading"]
 diff --git a/compiler/rustc_codegen_cranelift/src/abi/mod.rs b/compiler/rustc_codegen_cranelift/src/abi/mod.rs
-index 7f46b19..10c8612 100644
+index 7f46b19..4c96569 100644
 --- a/compiler/rustc_codegen_cranelift/src/abi/mod.rs
 +++ b/compiler/rustc_codegen_cranelift/src/abi/mod.rs
-@@ -721,10 +721,17 @@ pub(crate) fn codegen_terminator_call<'tcx>(
+@@ -28,7 +28,7 @@ use smallvec::{SmallVec, smallvec};
+ use self::pass_mode::*;
+ pub(crate) use self::returning::codegen_return;
+ use crate::base::codegen_unwind_terminate;
+-use crate::debuginfo::EXCEPTION_HANDLER_CLEANUP;
++use crate::debuginfo::{EXCEPTION_HANDLER_CLEANUP, EXCEPTION_HANDLER_TERMINATE};
+ use crate::prelude::*;
+ 
+ struct ArgValue<'tcx> {
+@@ -43,7 +43,7 @@ fn clif_sig_from_fn_abi<'tcx>(
+ ) -> Signature {
+     let call_conv = conv_to_call_conv(tcx.sess, fn_abi.conv, default_call_conv);
+ 
+-    let inputs = fn_abi.args.iter().flat_map(|arg_abi| arg_abi.get_abi_param(tcx).into_iter());
++    let inputs = self::pass_mode::abi_params(tcx, fn_abi).into_iter().map(|(_, param)| param);
+ 
+     let (return_ptr, returns) = fn_abi.ret.get_abi_return(tcx);
+     // Sometimes the first param is a pointer to the place where the return value needs to be stored.
+@@ -285,6 +285,10 @@ pub(crate) fn codegen_fn_prelude<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, start_
+         );
+     }
+ 
++    let mut block_params = block_params_iter.collect();
++    self::pass_mode::undo_adjust_call_args(fx, &mut block_params);
++    let mut block_params_iter = block_params.into_iter();
++
+     let mut arg_abis_iter = fx.fn_abi.args.iter();
+ 
+     let func_params = fx
+@@ -607,9 +611,8 @@ pub(crate) fn codegen_terminator_call<'tcx>(
+     };
+ 
+     self::returning::codegen_with_call_return_arg(fx, &fn_abi.ret, ret_place, |fx, return_ptr| {
+-        let mut call_args = return_ptr
++        let mut call_args = first_arg_override
+             .into_iter()
+-            .chain(first_arg_override)
+             .chain(
+                 args.into_iter()
+                     .enumerate()
+@@ -619,6 +622,8 @@ pub(crate) fn codegen_terminator_call<'tcx>(
+                     }),
+             )
+             .collect::<Vec<Value>>();
++        self::pass_mode::adjust_call_args(fx, fn_abi, &mut call_args);
++        call_args.splice(0..0, return_ptr);
+ 
+         // FIXME: Find a cleaner way to support varargs.
+         if fn_abi.c_variadic {
+@@ -665,18 +670,12 @@ pub(crate) fn codegen_terminator_call<'tcx>(
+         // Drop everything except the return argument (if there is one).
+         abi_params.truncate(if has_return_arg { 1 } else { 0 });
+         // Add the fixed arguments.
+-        abi_params.extend(
+-            fn_abi.args[..fn_abi.fixed_count as usize]
+-                .iter()
+-                .flat_map(|arg_abi| arg_abi.get_abi_param(fx.tcx).into_iter()),
+-        );
++        let params = self::pass_mode::abi_params(fx.tcx, fn_abi);
++        let is_fixed = |&&(index, _): &&(usize, _)| index < fn_abi.fixed_count as usize;
++        abi_params.extend(params.iter().take_while(is_fixed).map(|&(_, param)| param));
+         let fixed_arg_count = abi_params.len();
+         // Add the variadic arguments.
+-        abi_params.extend(
+-            fn_abi.args[fn_abi.fixed_count as usize..]
+-                .iter()
+-                .flat_map(|arg_abi| arg_abi.get_abi_param(fx.tcx).into_iter()),
+-        );
++        abi_params.extend(params.iter().skip_while(is_fixed).map(|&(_, param)| param));
+ 
+         if fx.tcx.sess.target.is_like_darwin && fx.tcx.sess.target.arch == Arch::AArch64 {
+             // Add any padding arguments needed for Apple AArch64.
+@@ -721,10 +720,17 @@ pub(crate) fn codegen_terminator_call<'tcx>(
          for param in abi_params.iter() {
              if !param.value_type.is_int() {
                  // FIXME: Set %al to upperbound on float args once floats are supported.
@@ -900,11 +972,239 @@ index 7f46b19..10c8612 100644
              }
          }
  
+@@ -903,11 +909,15 @@ pub(crate) fn codegen_call_with_unwind_action(
+             let pre_cleanup_block = fx.bcx.create_block();
+             let pre_cleanup_block_call =
+                 fx.bcx.func.dfg.block_call(pre_cleanup_block, &[BlockArg::TryCallExn(0)]);
++            let handler = match unwind {
++                UnwindAction::Terminate(_) => EXCEPTION_HANDLER_TERMINATE,
++                _ => EXCEPTION_HANDLER_CLEANUP,
++            };
+             let exception_table = fx.bcx.func.dfg.exception_tables.push(ExceptionTableData::new(
+                 sig_ref,
+                 fallthrough_block_call,
+                 [ExceptionTableItem::Tag(
+-                    ExceptionTag::with_number(EXCEPTION_HANDLER_CLEANUP).unwrap(),
++                    ExceptionTag::with_number(handler).unwrap(),
+                     pre_cleanup_block_call,
+                 )],
+             ));
+diff --git a/compiler/rustc_codegen_cranelift/src/abi/pass_mode.rs b/compiler/rustc_codegen_cranelift/src/abi/pass_mode.rs
+index 48ffc43..ecc42f3 100644
+--- a/compiler/rustc_codegen_cranelift/src/abi/pass_mode.rs
++++ b/compiler/rustc_codegen_cranelift/src/abi/pass_mode.rs
+@@ -1,10 +1,12 @@
+ //! Argument passing
+ 
+ use cranelift_codegen::ir::ArgumentPurpose;
+-use rustc_abi::{Reg, RegKind};
++use rustc_abi::{CanonAbi, Reg, RegKind, Scalar, X86Call};
+ use rustc_target::callconv::{
+-    ArgAbi, ArgAttributes, ArgExtension as RustcArgExtension, CastTarget, IndirectMode, PassMode,
++    ArgAbi, ArgAttributes, ArgExtension as RustcArgExtension, CastTarget, FnAbi, IndirectMode,
++    PassMode,
+ };
++use rustc_target::spec::Arch;
+ use smallvec::{SmallVec, smallvec};
+ 
+ use super::ArgValue;
+@@ -96,6 +98,165 @@ fn cast_target_to_abi_params(cast: &CastTarget) -> SmallVec<[(Size, AbiParam); 2
+     res
+ }
+ 
++/// How to change one parameter so that Cranelift puts it, and those after it, where the System V ABI and LLVM do.
++struct StackAdjustment {
++    /// Which one, in the list of the parameters without the return pointer and before any adjustment.
++    position: usize,
++    /// How many bytes to leave free on the stack before it, with one more parameter that nobody reads.
++    padding: u32,
++    /// Whether it is an `i128` that has to be written on the stack like a structure.
++    is_spilled_int128: bool,
++}
++
++/// This counts the registers and the stack as Cranelift does, to find the two cases where it does not follow the ABI:
++///
++/// - It puts a structure that is passed on the stack right after the argument before it, at a multiple of 8. It has to be at a
++///   multiple of its alignment, which can be 16.
++/// - When a single register is left for an `i128`, it puts the `i128` on the stack and loses the register, which is for the next
++///   argument.
++fn stack_adjustments<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    fn_abi: &FnAbi<'tcx, Ty<'tcx>>,
++) -> SmallVec<[StackAdjustment; 1]> {
++    const INTEGER_REGISTERS: u32 = 6;
++    const FLOAT_REGISTERS: u32 = 8;
++
++    let is_int128 = |scalar: Scalar| scalar.size(&tcx).bytes() == 16;
++    let is_large_integer = |reg: Reg| reg.kind == RegKind::Integer && reg.size.bytes() > 8;
++    let needs_care = |arg: &ArgAbi<'tcx, Ty<'tcx>>| match arg.mode {
++        PassMode::Ignore => false,
++        PassMode::Direct(_) | PassMode::Pair(_, _) => match arg.layout.backend_repr {
++            BackendRepr::Scalar(scalar) => is_int128(scalar),
++            BackendRepr::ScalarPair { a, b, b_offset: _ } => is_int128(a) || is_int128(b),
++            _ => false,
++        },
++        PassMode::Cast { ref cast, .. } => {
++            is_large_integer(cast.rest.unit) || cast.prefix.iter().any(|&reg| is_large_integer(reg))
++        }
++        PassMode::Indirect { mode, .. } => {
++            mode == IndirectMode::OnStack && arg.layout.align.abi.bytes() > 8
++        }
++    };
++    let mut adjustments = SmallVec::new();
++    if tcx.sess.target.arch != Arch::X86_64
++        || tcx.sess.target.is_like_windows
++        || fn_abi.conv == CanonAbi::X86(X86Call::Win64)
++        || !fn_abi.args.iter().any(needs_care)
++    {
++        return adjustments;
++    }
++
++    let mut integers = u32::from(matches!(fn_abi.ret.mode, PassMode::Indirect { .. }));
++    let mut floats = 0;
++    let mut stack = 0u32;
++    let params = fn_abi.args.iter().flat_map(|arg| {
++        arg.get_abi_param(tcx).into_iter().map(move |param| (arg, param))
++    });
++    for (position, (arg, param)) in params.enumerate() {
++        if let ArgumentPurpose::StructArgument(size) = param.purpose {
++            let align = arg.layout.align.abi.bytes();
++            if align > 16 {
++                // The stack itself is only aligned to 16 bytes.
++                tcx.dcx().fatal(format!(
++                    "Cranelift cannot pass `{}` by value to a function with a C ABI, because its alignment is {align}: \
++                     set `RUSTC_DEV_BACKEND=llvm` to compile this crate with LLVM",
++                    arg.layout.ty,
++                ));
++            }
++            let padding = stack.next_multiple_of(align.max(8) as u32) - stack;
++            if padding > 0 {
++                adjustments.push(StackAdjustment { position, padding, is_spilled_int128: false });
++            }
++            stack += padding + size;
++        } else if param.value_type == types::I128 {
++            if integers + 2 <= INTEGER_REGISTERS {
++                integers += 2;
++            } else {
++                let padding = stack.next_multiple_of(16) - stack;
++                // Without any register left, Cranelift does the right thing.
++                if integers < INTEGER_REGISTERS {
++                    adjustments.push(StackAdjustment { position, padding, is_spilled_int128: true });
++                }
++                stack += padding + 16;
++            }
++        } else {
++            let (used, registers) = if param.value_type.is_int() {
++                (&mut integers, INTEGER_REGISTERS)
++            } else {
++                (&mut floats, FLOAT_REGISTERS)
++            };
++            if *used < registers {
++                *used += 1;
++            } else {
++                let size = param.value_type.bytes().max(8);
++                stack = stack.next_multiple_of(size) + size;
++            }
++        }
++    }
++    adjustments
++}
++
++/// The parameters of a function without the return pointer, each with the index of the argument that it is for.
++pub(super) fn abi_params<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    fn_abi: &FnAbi<'tcx, Ty<'tcx>>,
++) -> Vec<(usize, AbiParam)> {
++    let struct_argument =
++        |size| AbiParam::special(pointer_ty(tcx), ArgumentPurpose::StructArgument(size));
++    let mut params = Vec::with_capacity(fn_abi.args.len());
++    for (index, arg_abi) in fn_abi.args.iter().enumerate() {
++        params.extend(arg_abi.get_abi_param(tcx).into_iter().map(|param| (index, param)));
++    }
++    // From the last one, so that the positions stay right.
++    for adjustment in stack_adjustments(tcx, fn_abi).into_iter().rev() {
++        let (index, param) = &mut params[adjustment.position];
++        let index = *index;
++        if adjustment.is_spilled_int128 {
++            *param = struct_argument(16);
++        }
++        if adjustment.padding > 0 {
++            params.insert(adjustment.position, (index, struct_argument(adjustment.padding)));
++        }
++    }
++    params
++}
++
++/// Makes the values for [`abi_params`] from those of the arguments.
++pub(super) fn adjust_call_args<'tcx>(
++    fx: &mut FunctionCx<'_, '_, 'tcx>,
++    fn_abi: &FnAbi<'tcx, Ty<'tcx>>,
++    args: &mut Vec<Value>,
++) {
++    for adjustment in stack_adjustments(fx.tcx, fn_abi).into_iter().rev() {
++        if adjustment.is_spilled_int128 {
++            let slot = fx.create_stack_slot(16, 16);
++            slot.store(fx, args[adjustment.position], MemFlagsData::trusted());
++            args[adjustment.position] = slot.get_addr(fx);
++        }
++        if adjustment.padding > 0 {
++            let room = fx.create_stack_slot(adjustment.padding, 8).get_addr(fx);
++            args.insert(adjustment.position, room);
++        }
++    }
++}
++
++/// The opposite of [`adjust_call_args`], for the function that is called.
++pub(super) fn undo_adjust_call_args<'tcx>(
++    fx: &mut FunctionCx<'_, '_, 'tcx>,
++    params: &mut Vec<Value>,
++) {
++    // From the first one: once it is done, the positions are right up to the next one.
++    for adjustment in stack_adjustments(fx.tcx, fx.fn_abi) {
++        if adjustment.padding > 0 {
++            params.remove(adjustment.position);
++        }
++        if adjustment.is_spilled_int128 {
++            let param = &mut params[adjustment.position];
++            *param = Pointer::new(*param).load(fx, types::I128, MemFlagsData::trusted());
++        }
++    }
++}
++
+ impl<'tcx> ArgAbiExt<'tcx> for ArgAbi<'tcx, Ty<'tcx>> {
+     fn get_abi_param(&self, tcx: TyCtxt<'tcx>) -> SmallVec<[AbiParam; 2]> {
+         match self.mode {
 diff --git a/compiler/rustc_codegen_cranelift/src/base.rs b/compiler/rustc_codegen_cranelift/src/base.rs
-index 638463b..cb2dff7 100644
+index 638463b..46faa5f 100644
 --- a/compiler/rustc_codegen_cranelift/src/base.rs
 +++ b/compiler/rustc_codegen_cranelift/src/base.rs
-@@ -196,10 +196,15 @@ pub(crate) fn compile_fn(
+@@ -40,6 +40,7 @@ pub(crate) fn codegen_fn<'tcx>(
+     type_dbg: &mut TypeDebugContext<'tcx>,
+     cached_func: Function,
+     module: &mut dyn Module,
++    constants_cx: &mut ConstantCx,
+     instance: Instance<'tcx>,
+ ) -> CodegenedFunction {
+     debug_assert!(!instance.args.has_infer());
+@@ -100,7 +101,7 @@ pub(crate) fn codegen_fn<'tcx>(
+         tcx,
+         target_config,
+         pointer_type,
+-        constants_cx: ConstantCx::new(),
++        constants_cx: std::mem::take(constants_cx),
+         func_debug_cx,
+ 
+         cgu_name,
+@@ -130,7 +131,7 @@ pub(crate) fn codegen_fn<'tcx>(
+     let func_debug_cx = fx.func_debug_cx;
+     let inline_asm = fx.inline_asm;
+ 
+-    fx.constants_cx.finalize(fx.tcx, &mut *fx.module);
++    *constants_cx = fx.constants_cx;
+ 
+     if crate::pretty_clif::should_write_ir(tcx.sess) {
+         crate::pretty_clif::write_clif_file(
+@@ -196,10 +197,15 @@ pub(crate) fn compile_fn(
          match module.define_function(codegened_func.func_id, context) {
              Ok(()) => {}
              Err(ModuleError::Compilation(CodegenError::ImplLimitExceeded)) => {
@@ -922,6 +1222,44 @@ index 638463b..cb2dff7 100644
              }
              Err(ModuleError::Compilation(CodegenError::Verifier(err))) => {
                  dcx.err(format!("{err:?}"));
+@@ -337,7 +343,11 @@ fn codegen_fn_body(fx: &mut FunctionCx<'_, '_, '_>, start_block: Block) {
+         }
+ 
+         let source_info = bb_data.terminator().source_info;
+-        fx.set_debug_loc(source_info);
++        fx.set_debug_loc(match bb_data.terminator().kind {
++            // Like LLVM: the method and not the start of the chain, which can be on another line.
++            TerminatorKind::Call { fn_span, .. } => mir::SourceInfo { span: fn_span, ..source_info },
++            _ => source_info,
++        });
+ 
+         let _print_guard =
+             crate::PrintOnPanic(|| format!("terminator {:?}", bb_data.terminator().kind));
+@@ -498,6 +508,24 @@ fn codegen_fn_body(fx: &mut FunctionCx<'_, '_, '_>, start_block: Block) {
+                             fx.bcx.ins().brif(discr, then_block, &[], else_block, &[]);
+                         }
+                     }
++                } else if fx.bcx.func.dfg.value_type(discr) == types::I128
++                    && targets
++                        .iter()
++                        .any(|(value, _)| value > i64::MAX as u128 && value <= u128::from(u64::MAX))
++                {
++                    // `Switch` is wrong with such values: it takes them for negative ones.
++                    for (value, block) in targets.iter() {
++                        let block = fx.get_block(block);
++                        let next = fx.bcx.create_block();
++                        let low = fx.bcx.ins().iconst(types::I64, value as u64 as i64);
++                        let high = fx.bcx.ins().iconst(types::I64, (value >> 64) as i64);
++                        let value = fx.bcx.ins().iconcat(low, high);
++                        let is_equal = fx.bcx.ins().icmp(IntCC::Equal, discr, value);
++                        fx.bcx.ins().brif(is_equal, block, &[], next, &[]);
++                        fx.bcx.switch_to_block(next);
++                    }
++                    let otherwise_block = fx.get_block(targets.otherwise());
++                    fx.bcx.ins().jump(otherwise_block, &[]);
+                 } else {
+                     let mut switch = ::cranelift_frontend::Switch::new();
+                     for (value, block) in targets.iter() {
 diff --git a/compiler/rustc_codegen_cranelift/src/cast.rs b/compiler/rustc_codegen_cranelift/src/cast.rs
 index abf4326..20f9bb7 100644
 --- a/compiler/rustc_codegen_cranelift/src/cast.rs
@@ -991,32 +1329,49 @@ index 30bd2f2..067938b 100644
      }
  }
 diff --git a/compiler/rustc_codegen_cranelift/src/constant.rs b/compiler/rustc_codegen_cranelift/src/constant.rs
-index e2b0035..7eca9dd 100644
+index e2b0035..25736dc 100644
 --- a/compiler/rustc_codegen_cranelift/src/constant.rs
 +++ b/compiler/rustc_codegen_cranelift/src/constant.rs
-@@ -16,6 +16,8 @@ use crate::prelude::*;
+@@ -1,21 +1,28 @@
+ //! Handling of `static`s, `const`s and promoted allocations
+ 
+ use std::cmp::Ordering;
++use std::ptr;
+ 
+ use cranelift_module::*;
+ use rustc_const_eval::interpret::CTFE_ALLOC_SALT;
+ use rustc_data_structures::fx::FxHashSet;
+ use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
+ use rustc_middle::mir::interpret::{
+-    AllocId, GlobalAlloc, PointerArithmetic, Scalar, read_target_uint,
++    AllocId, ConstAllocation, GlobalAlloc, PointerArithmetic, Scalar, read_target_uint,
+ };
+ use rustc_middle::ty::{ExistentialTraitRef, ScalarInt};
+ 
+ use crate::prelude::*;
+ 
++/// What a module has of constants without a name. There is one for the whole module, so that a constant is not there several times.
++#[derive(Default)]
  pub(crate) struct ConstantCx {
      todo: Vec<TodoItem>,
++    /// The first allocation seen with each content, by the address of the content, which is interned.
++    first_allocs: FxHashMap<usize, AllocId>,
      anon_allocs: FxHashMap<AllocId, DataId>,
 +    /// Those of `anon_allocs` that have been defined.
 +    defined_allocs: FxHashSet<AllocId>,
  }
  
  #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
-@@ -26,7 +28,11 @@ enum TodoItem {
+@@ -26,7 +33,7 @@ enum TodoItem {
  
  impl ConstantCx {
      pub(crate) fn new() -> Self {
 -        ConstantCx { todo: vec![], anon_allocs: FxHashMap::default() }
-+        ConstantCx {
-+            todo: vec![],
-+            anon_allocs: FxHashMap::default(),
-+            defined_allocs: FxHashSet::default(),
-+        }
++        ConstantCx::default()
      }
  
      pub(crate) fn finalize(mut self, tcx: TyCtxt<'_>, module: &mut dyn Module) {
-@@ -34,10 +40,16 @@ impl ConstantCx {
+@@ -34,10 +41,16 @@ impl ConstantCx {
      }
  }
  
@@ -1036,7 +1391,60 @@ index e2b0035..7eca9dd 100644
  
      data_id_for_static(
          tcx, module, def_id, false,
-@@ -390,6 +402,9 @@ fn define_all_allocs(tcx: TyCtxt<'_>, module: &mut dyn Module, cx: &mut Constant
+@@ -147,7 +160,7 @@ pub(crate) fn codegen_const_value<'tcx>(
+                                 &mut fx.constants_cx,
+                                 fx.module,
+                                 alloc_id,
+-                                alloc.inner().mutability,
++                                alloc,
+                             );
+                             let local_data_id =
+                                 fx.module.declare_data_in_func(data_id, fx.bcx.func);
+@@ -231,8 +244,7 @@ pub(crate) fn codegen_const_value<'tcx>(
+ 
+ fn pointer_for_allocation<'tcx>(fx: &mut FunctionCx<'_, '_, 'tcx>, alloc_id: AllocId) -> Value {
+     let alloc = fx.tcx.global_alloc(alloc_id).unwrap_memory();
+-    let data_id =
+-        data_id_for_alloc_id(&mut fx.constants_cx, fx.module, alloc_id, alloc.inner().mutability);
++    let data_id = data_id_for_alloc_id(&mut fx.constants_cx, fx.module, alloc_id, alloc);
+ 
+     let local_data_id = fx.module.declare_data_in_func(data_id, fx.bcx.func);
+     if fx.clif_comments.enabled() {
+@@ -245,12 +257,18 @@ pub(crate) fn data_id_for_alloc_id(
+     cx: &mut ConstantCx,
+     module: &mut dyn Module,
+     alloc_id: AllocId,
+-    mutability: rustc_hir::Mutability,
++    alloc: ConstAllocation<'_>,
+ ) -> DataId {
+-    cx.todo.push(TodoItem::Alloc(alloc_id));
+-    *cx.anon_allocs
+-        .entry(alloc_id)
+-        .or_insert_with(|| module.declare_anonymous_data(mutability.is_mut(), false).unwrap())
++    let is_mut = alloc.inner().mutability.is_mut();
++    let alloc_id = if is_mut {
++        alloc_id
++    } else {
++        *cx.first_allocs.entry(ptr::from_ref(alloc.inner()).addr()).or_insert(alloc_id)
++    };
++    *cx.anon_allocs.entry(alloc_id).or_insert_with(|| {
++        cx.todo.push(TodoItem::Alloc(alloc_id));
++        module.declare_anonymous_data(is_mut, false).unwrap()
++    })
+ }
+ 
+ pub(crate) fn data_id_for_vtable<'tcx>(
+@@ -261,7 +279,8 @@ pub(crate) fn data_id_for_vtable<'tcx>(
+     trait_ref: Option<ExistentialTraitRef<'tcx>>,
+ ) -> DataId {
+     let alloc_id = tcx.vtable_allocation((ty, trait_ref));
+-    data_id_for_alloc_id(cx, module, alloc_id, Mutability::Not)
++    let alloc = tcx.global_alloc(alloc_id).unwrap_memory();
++    data_id_for_alloc_id(cx, module, alloc_id, alloc)
+ }
+ 
+ pub(crate) fn pointer_for_anonymous_str(fx: &mut FunctionCx<'_, '_, '_>, msg: &str) -> Value {
+@@ -390,6 +409,9 @@ fn define_all_allocs(tcx: TyCtxt<'_>, module: &mut dyn Module, cx: &mut Constant
                  let data_id = *cx.anon_allocs.entry(alloc_id).or_insert_with(|| {
                      module.declare_anonymous_data(alloc.inner().mutability.is_mut(), false).unwrap()
                  });
@@ -1046,6 +1454,72 @@ index e2b0035..7eca9dd 100644
                  (data_id, alloc, None)
              }
              TodoItem::Static(def_id) => {
+@@ -443,7 +465,7 @@ fn define_all_allocs(tcx: TyCtxt<'_>, module: &mut dyn Module, cx: &mut Constant
+                     continue;
+                 }
+                 GlobalAlloc::Memory(target_alloc) => {
+-                    data_id_for_alloc_id(cx, module, alloc_id, target_alloc.inner().mutability)
++                    data_id_for_alloc_id(cx, module, alloc_id, target_alloc)
+                 }
+                 GlobalAlloc::VTable(ty, dyn_ty) => data_id_for_vtable(
+                     tcx,
+@@ -535,19 +557,13 @@ pub(crate) fn mir_operand_get_const_val<'tcx>(
+                                     let scalar_int =
+                                         match fx.layout_of(*ty).size.cmp(&scalar_int.size()) {
+                                             Ordering::Equal => scalar_int,
+-                                            Ordering::Less => match ty.kind() {
+-                                                ty::Uint(_) => ScalarInt::try_from_uint(
+-                                                    scalar_int.to_uint(scalar_int.size()),
+-                                                    fx.layout_of(*ty).size,
+-                                                )
+-                                                .unwrap(),
+-                                                ty::Int(_) => ScalarInt::try_from_int(
+-                                                    scalar_int.to_int(scalar_int.size()),
++                                            Ordering::Less => {
++                                                ScalarInt::truncate_from_uint(
++                                                    scalar_int.to_bits(scalar_int.size()),
+                                                     fx.layout_of(*ty).size,
+                                                 )
+-                                                .unwrap(),
+-                                                _ => unreachable!(),
+-                                            },
++                                                .0
++                                            }
+                                             Ordering::Greater => return None,
+                                         };
+                                     computed_scalar_int = Some(scalar_int);
+diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/gcc_except_table.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/gcc_except_table.rs
+index ff1c6aa..a915fbd 100644
+--- a/compiler/rustc_codegen_cranelift/src/debuginfo/gcc_except_table.rs
++++ b/compiler/rustc_codegen_cranelift/src/debuginfo/gcc_except_table.rs
+@@ -78,7 +78,8 @@ impl GccExceptTable {
+         // type_info
+         self.type_info.write(w, encoding)?;
+ 
+-        // exception specs (unused for rust)
++        // exception specs: only the empty one, for `ActionKind::Filter`
++        w.write_uleb128(0)?;
+ 
+         // align to 4 bytes
+         while !w.len().is_multiple_of(4) {
+@@ -192,6 +193,7 @@ impl Action {
+         // ttypeIndex
+         let ttype_index = match self.kind {
+             ActionKind::Catch(type_info_id) => type_info_id.0 as i64 + 1,
++            ActionKind::Filter => -1,
+         };
+         w.write_sleb128(ttype_index)?;
+         // actionOffset
+@@ -210,6 +212,9 @@ impl Action {
+ #[derive(Copy, Clone)]
+ pub(super) enum ActionKind {
+     Catch(TypeInfoId),
++    /// No exception is allowed past this one. The personality function of Rust still lets a forced unwind go through, such as
++    /// that of `pthread_exit`.
++    Filter,
+ }
+ 
+ pub(super) struct TypeInfoTable {
 diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
 index f35aba7..cb2906a 100644
 --- a/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
@@ -1067,10 +1541,10 @@ index f35aba7..cb2906a 100644
                      let file_name = osstr_as_utf8_bytes(file_name);
  
 diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
-index 6ab5c50..2f502b6 100644
+index 6ab5c50..2abec92 100644
 --- a/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
 +++ b/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
-@@ -22,7 +22,9 @@ use rustc_hir::def_id::DefIdMap;
+@@ -22,12 +22,16 @@ use rustc_hir::def_id::DefIdMap;
  use rustc_middle::ty::Unnormalized;
  use rustc_session::Session;
  use rustc_session::config::DebugInfo;
@@ -1081,7 +1555,15 @@ index 6ab5c50..2f502b6 100644
  use rustc_target::callconv::FnAbi;
  
  pub(crate) use self::emit::{DebugReloc, DebugRelocName};
-@@ -103,17 +105,13 @@ impl DebugContext {
+ pub(crate) use self::types::TypeDebugContext;
+-pub(crate) use self::unwind::{EXCEPTION_HANDLER_CATCH, EXCEPTION_HANDLER_CLEANUP, UnwindContext};
++pub(crate) use self::unwind::{
++    EXCEPTION_HANDLER_CATCH, EXCEPTION_HANDLER_CLEANUP, EXCEPTION_HANDLER_TERMINATE, UnwindContext,
++};
+ use crate::debuginfo::emit::{address_for_data, address_for_func};
+ use crate::prelude::*;
+ 
+@@ -103,17 +107,13 @@ impl DebugContext {
          let mut dwarf = DwarfUnit::new(encoding);
  
          let producer = producer(tcx.sess);
@@ -1103,11 +1585,63 @@ index 6ab5c50..2f502b6 100644
                  (name, None)
              }
              None => (tcx.crate_name(LOCAL_CRATE).to_string(), None),
+diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/unwind.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/unwind.rs
+index ad0a15b..381b2aa 100644
+--- a/compiler/rustc_codegen_cranelift/src/debuginfo/unwind.rs
++++ b/compiler/rustc_codegen_cranelift/src/debuginfo/unwind.rs
+@@ -17,6 +17,7 @@ use crate::prelude::*;
+ 
+ pub(crate) const EXCEPTION_HANDLER_CLEANUP: u32 = 0;
+ pub(crate) const EXCEPTION_HANDLER_CATCH: u32 = 1;
++pub(crate) const EXCEPTION_HANDLER_TERMINATE: u32 = 2;
+ 
+ pub(crate) struct UnwindContext {
+     endian: RunTimeEndian,
+@@ -160,6 +161,9 @@ impl UnwindContext {
+                     let catch_action = gcc_except_table_data
+                         .actions
+                         .add(Action { kind: ActionKind::Catch(catch_type), next_action: None });
++                    let filter_action = gcc_except_table_data
++                        .actions
++                        .add(Action { kind: ActionKind::Filter, next_action: None });
+ 
+                     for call_site in context.compiled_code().unwrap().buffer.call_sites() {
+                         if call_site.exception_handlers.is_empty() {
+@@ -190,6 +194,14 @@ impl UnwindContext {
+                                                 action_entry: Some(catch_action),
+                                             })
+                                         }
++                                        EXCEPTION_HANDLER_TERMINATE => {
++                                            gcc_except_table_data.call_sites.0.push(CallSite {
++                                                start: u64::from(call_site.ret_addr - 1),
++                                                length: 1,
++                                                landing_pad: u64::from(landingpad),
++                                                action_entry: Some(filter_action),
++                                            })
++                                        }
+                                         _ => unreachable!(),
+                                     }
+                                 }
 diff --git a/compiler/rustc_codegen_cranelift/src/driver/aot.rs b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
-index 73d4adf..43bd45b 100644
+index 73d4adf..6db649d 100644
 --- a/compiler/rustc_codegen_cranelift/src/driver/aot.rs
 +++ b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
-@@ -152,6 +152,7 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
+@@ -58,9 +58,11 @@ fn make_module(tcx: TyCtxt<'_>, cgu_name: &str) -> AotModule {
+     // been on MinGW.
+     let default_function_sections =
+         tcx.sess.target.function_sections && !tcx.sess.target.is_like_windows;
+-    builder.per_function_section(
+-        tcx.sess.opts.unstable_opts.function_sections.unwrap_or(default_function_sections),
+-    );
++    let function_sections =
++        tcx.sess.opts.unstable_opts.function_sections.unwrap_or(default_function_sections);
++    builder.per_function_section(function_sections);
++    // Like LLVM. Without this, the linker keeps everything that a constant in use nowhere refers to.
++    builder.per_data_object_section(function_sections);
+ 
+     let module = UnwindModule::new(ObjectModule::new(builder), true);
+ 
+@@ -152,6 +154,7 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
      let mut module = make_module(tcx, cgu_name.as_str());
      let mut type_dbg = TypeDebugContext::default();
      super::predefine_mono_items(tcx, &mut module.module, &mono_items);
@@ -1115,7 +1649,13 @@ index 73d4adf..43bd45b 100644
      for (mono_item, item_data) in mono_items {
          match mono_item {
              MonoItem::Fn(instance) => {
-@@ -184,7 +185,12 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
+@@ -179,12 +182,18 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
+                     &mut type_dbg,
+                     Function::new(),
+                     &mut module.module,
++                    &mut constants_cx,
+                     instance,
+                 );
                  module.codegened_functions.push(codegened_function);
              }
              MonoItem::Static(def_id) => {
@@ -1129,8 +1669,16 @@ index 73d4adf..43bd45b 100644
                  if let Some(debug_context) = module.debug_context.as_mut() {
                      debug_context.define_static(tcx, &mut type_dbg, def_id, data_id);
                  }
+@@ -197,6 +206,7 @@ fn codegen_cgu(tcx: TyCtxt<'_>, cgu_name: Symbol) -> AotModule {
+             }
+         }
+     }
++    constants_cx.finalize(tcx, &mut module.module);
+     crate::main_shim::maybe_create_entry_wrapper(tcx, &mut module.module, false, cgu.is_primary());
+ 
+     module
 diff --git a/compiler/rustc_codegen_cranelift/src/driver/jit.rs b/compiler/rustc_codegen_cranelift/src/driver/jit.rs
-index 8bf1cd9..071ebad 100644
+index 8bf1cd9..57a7dc6 100644
 --- a/compiler/rustc_codegen_cranelift/src/driver/jit.rs
 +++ b/compiler/rustc_codegen_cranelift/src/driver/jit.rs
 @@ -58,6 +58,7 @@ pub(crate) fn run_jit(tcx: TyCtxt<'_>, target_cpu: String, jit_args: Vec<String>
@@ -1155,6 +1703,25 @@ index 8bf1cd9..071ebad 100644
                  }
                  MonoItem::GlobalAsm(item_id) => {
                      let item = tcx.hir_item(item_id);
+@@ -144,6 +150,7 @@ fn codegen_and_compile_fn<'tcx>(
+             crate::PrintOnPanic(|| format!("{:?} {}", instance, tcx.symbol_name(instance).name));
+ 
+         let cached_func = std::mem::replace(&mut cached_context.func, Function::new());
++        let mut constants_cx = crate::constant::ConstantCx::new();
+         let codegened_func = crate::base::codegen_fn(
+             tcx,
+             sym::dummy_cgu_name,
+@@ -151,8 +158,10 @@ fn codegen_and_compile_fn<'tcx>(
+             &mut TypeDebugContext::default(),
+             cached_func,
+             module,
++            &mut constants_cx,
+             instance,
+         );
++        constants_cx.finalize(tcx, module);
+ 
+         let mut global_asm = String::new();
+         crate::base::compile_fn(
 diff --git a/compiler/rustc_codegen_cranelift/src/global_asm.rs b/compiler/rustc_codegen_cranelift/src/global_asm.rs
 index c5b164b..cbc8d3e 100644
 --- a/compiler/rustc_codegen_cranelift/src/global_asm.rs
@@ -1169,6 +1736,125 @@ index c5b164b..cbc8d3e 100644
              .arg("--target")
              .arg(&config.target)
              .arg("--crate-type")
+diff --git a/compiler/rustc_codegen_cranelift/src/inline_asm.rs b/compiler/rustc_codegen_cranelift/src/inline_asm.rs
+index cd2b06c..10504d8 100644
+--- a/compiler/rustc_codegen_cranelift/src/inline_asm.rs
++++ b/compiler/rustc_codegen_cranelift/src/inline_asm.rs
+@@ -139,7 +139,7 @@ pub(crate) fn codegen_inline_asm_terminator<'tcx>(
+                                     &mut fx.constants_cx,
+                                     fx.module,
+                                     alloc_id,
+-                                    alloc.inner().mutability,
++                                    alloc,
+                                 );
+                                 fx.module
+                                     .declarations()
+diff --git a/compiler/rustc_codegen_cranelift/src/intrinsics/llvm_x86.rs b/compiler/rustc_codegen_cranelift/src/intrinsics/llvm_x86.rs
+index 136e989..9be1cb9 100644
+--- a/compiler/rustc_codegen_cranelift/src/intrinsics/llvm_x86.rs
++++ b/compiler/rustc_codegen_cranelift/src/intrinsics/llvm_x86.rs
+@@ -182,7 +182,11 @@ pub(super) fn codegen_x86_llvm_intrinsic_call<'tcx>(
+                 a,
+                 b,
+                 ret,
+-                &|fx, _lane_ty, _res_lane_ty, a_lane, b_lane| fx.bcx.ins().fmax(a_lane, b_lane),
++                &|fx, _lane_ty, _res_lane_ty, a_lane, b_lane| {
++                    // The second one if one of them is NaN or if both are zeros. `fmax` is not like that.
++                    let is_first = fx.bcx.ins().fcmp(FloatCC::GreaterThan, a_lane, b_lane);
++                    fx.bcx.ins().select(is_first, a_lane, b_lane)
++                },
+             );
+         }
+ 
+@@ -195,7 +199,11 @@ pub(super) fn codegen_x86_llvm_intrinsic_call<'tcx>(
+                 a,
+                 b,
+                 ret,
+-                &|fx, _lane_ty, _res_lane_ty, a_lane, b_lane| fx.bcx.ins().fmin(a_lane, b_lane),
++                &|fx, _lane_ty, _res_lane_ty, a_lane, b_lane| {
++                    // The second one if one of them is NaN or if both are zeros. `fmin` is not like that.
++                    let is_first = fx.bcx.ins().fcmp(FloatCC::LessThan, a_lane, b_lane);
++                    fx.bcx.ins().select(is_first, a_lane, b_lane)
++                },
+             );
+         }
+ 
+@@ -212,28 +220,29 @@ pub(super) fn codegen_x86_llvm_intrinsic_call<'tcx>(
+                 unreachable!("{kind:?}")
+             };
+ 
++            // Or the result, when it does not depend on the values.
+             let flt_cc = match kind
+                 .try_to_bits(Size::from_bytes(1))
+                 .unwrap_or_else(|| panic!("kind not scalar: {:?}", kind))
+                 .try_into()
+                 .unwrap()
+             {
+-                _CMP_EQ_OQ | _CMP_EQ_OS => FloatCC::Equal,
+-                _CMP_LT_OS | _CMP_LT_OQ => FloatCC::LessThan,
+-                _CMP_LE_OS | _CMP_LE_OQ => FloatCC::LessThanOrEqual,
+-                _CMP_UNORD_Q | _CMP_UNORD_S => FloatCC::Unordered,
+-                _CMP_NEQ_UQ | _CMP_NEQ_US => FloatCC::NotEqual,
+-                _CMP_NLT_US | _CMP_NLT_UQ => FloatCC::UnorderedOrGreaterThanOrEqual,
+-                _CMP_NLE_US | _CMP_NLE_UQ => FloatCC::UnorderedOrGreaterThan,
+-                _CMP_ORD_Q | _CMP_ORD_S => FloatCC::Ordered,
+-                _CMP_EQ_UQ | _CMP_EQ_US => FloatCC::UnorderedOrEqual,
+-                _CMP_NGE_US | _CMP_NGE_UQ => FloatCC::UnorderedOrLessThan,
+-                _CMP_NGT_US | _CMP_NGT_UQ => FloatCC::UnorderedOrLessThanOrEqual,
+-                _CMP_FALSE_OQ | _CMP_FALSE_OS => todo!(),
+-                _CMP_NEQ_OQ | _CMP_NEQ_OS => FloatCC::OrderedNotEqual,
+-                _CMP_GE_OS | _CMP_GE_OQ => FloatCC::GreaterThanOrEqual,
+-                _CMP_GT_OS | _CMP_GT_OQ => FloatCC::GreaterThan,
+-                _CMP_TRUE_UQ | _CMP_TRUE_US => todo!(),
++                _CMP_EQ_OQ | _CMP_EQ_OS => Ok(FloatCC::Equal),
++                _CMP_LT_OS | _CMP_LT_OQ => Ok(FloatCC::LessThan),
++                _CMP_LE_OS | _CMP_LE_OQ => Ok(FloatCC::LessThanOrEqual),
++                _CMP_UNORD_Q | _CMP_UNORD_S => Ok(FloatCC::Unordered),
++                _CMP_NEQ_UQ | _CMP_NEQ_US => Ok(FloatCC::NotEqual),
++                _CMP_NLT_US | _CMP_NLT_UQ => Ok(FloatCC::UnorderedOrGreaterThanOrEqual),
++                _CMP_NLE_US | _CMP_NLE_UQ => Ok(FloatCC::UnorderedOrGreaterThan),
++                _CMP_ORD_Q | _CMP_ORD_S => Ok(FloatCC::Ordered),
++                _CMP_EQ_UQ | _CMP_EQ_US => Ok(FloatCC::UnorderedOrEqual),
++                _CMP_NGE_US | _CMP_NGE_UQ => Ok(FloatCC::UnorderedOrLessThan),
++                _CMP_NGT_US | _CMP_NGT_UQ => Ok(FloatCC::UnorderedOrLessThanOrEqual),
++                _CMP_FALSE_OQ | _CMP_FALSE_OS => Err(false),
++                _CMP_NEQ_OQ | _CMP_NEQ_OS => Ok(FloatCC::OrderedNotEqual),
++                _CMP_GE_OS | _CMP_GE_OQ => Ok(FloatCC::GreaterThanOrEqual),
++                _CMP_GT_OS | _CMP_GT_OQ => Ok(FloatCC::GreaterThan),
++                _CMP_TRUE_UQ | _CMP_TRUE_US => Err(true),
+ 
+                 kind => unreachable!("kind {:?}", kind),
+             };
+@@ -305,8 +314,9 @@ pub(super) fn codegen_x86_llvm_intrinsic_call<'tcx>(
+             const _CMP_TRUE_US: i32 = 0x1f;
+ 
+             simd_pair_for_each_lane(fx, x, y, ret, &|fx, lane_ty, res_lane_ty, x_lane, y_lane| {
+-                let res_lane = match lane_ty.kind() {
+-                    ty::Float(_) => fx.bcx.ins().fcmp(flt_cc, x_lane, y_lane),
++                let res_lane = match (lane_ty.kind(), flt_cc) {
++                    (ty::Float(_), Ok(flt_cc)) => fx.bcx.ins().fcmp(flt_cc, x_lane, y_lane),
++                    (ty::Float(_), Err(res)) => fx.bcx.ins().iconst(types::I8, i64::from(res)),
+                     _ => unreachable!("{:?}", lane_ty),
+                 };
+                 bool_to_zero_or_max_uint(fx, res_lane_ty, res_lane)
+@@ -351,6 +361,8 @@ pub(super) fn codegen_x86_llvm_intrinsic_call<'tcx>(
+ 
+             for j in 0..=7 {
+                 let index = idx.value_typed_lane(fx, fx.tcx.types.u32, j).load_scalar(fx);
++                // The other bits are ignored.
++                let index = fx.bcx.ins().band_imm_u(index, 7);
+                 let index = fx.bcx.ins().uextend(fx.pointer_type, index);
+                 let value = a.value_lane_dyn(fx, index).load_scalar(fx);
+                 ret.place_typed_lane(fx, fx.tcx.types.u32, j).to_ptr().store(
+@@ -1385,6 +1397,8 @@ fn llvm_add_sub<'tcx>(
+ 
+     // c + carry -> c + second intermediate carry or borrow respectively
+     let clif_ty = fx.clif_type(a.layout().ty).unwrap();
++    // Anything but zero is a carry.
++    let cb_in = fx.bcx.ins().icmp_imm_u(IntCC::NotEqual, cb_in, 0);
+     let cb_in_as_int = fx.bcx.ins().uextend(clif_ty, cb_in);
+     let cb_in_as_int = CValue::by_val(cb_in_as_int, fx.layout_of(a.layout().ty));
+     let int1 = crate::num::codegen_checked_int_binop(fx, bin_op, c, cb_in_as_int);
 diff --git a/compiler/rustc_codegen_cranelift/src/lib.rs b/compiler/rustc_codegen_cranelift/src/lib.rs
 index 6629cc8..db37f09 100644
 --- a/compiler/rustc_codegen_cranelift/src/lib.rs
@@ -4604,20 +5290,32 @@ index 3f89658..698a3b2 100644
  where
      I: Iterator<Item = PathBuf>,
 diff --git a/compiler/rustc_incremental/src/persist/load.rs b/compiler/rustc_incremental/src/persist/load.rs
-index 76e0bf9..b9983b5 100644
+index 76e0bf9..0b1e626 100644
 --- a/compiler/rustc_incremental/src/persist/load.rs
 +++ b/compiler/rustc_incremental/src/persist/load.rs
-@@ -1,8 +1,8 @@
+@@ -1,9 +1,11 @@
  //! Code to load the dep-graph from files.
  
 -use std::io;
++use std::hash::Hash;
  use std::path::PathBuf;
  use std::sync::Arc;
 +use std::{fs, io};
  
++use rustc_data_structures::stable_hash::StableHasher;
  use rustc_data_structures::unord::UnordMap;
  use rustc_hashes::Hash64;
-@@ -106,9 +106,14 @@ fn load_dep_graph(sess: &Session, incr_comp_session: &IncrCompSession) -> LoadRe
+ use rustc_middle::dep_graph::{DepGraph, SerializedDepGraph, WorkProductMap};
+@@ -42,7 +44,7 @@ fn load_dep_graph(sess: &Session, incr_comp_session: &IncrCompSession) -> LoadRe
+     let Some(path) = old_dep_graph_path(incr_comp_session) else {
+         return LoadResult::DataOutOfDate;
+     };
+-    let expected_hash = sess.opts.dep_tracking_hash(false);
++    let expected_hash = options_hash(sess);
+ 
+     let mut prev_work_products = UnordMap::default();
+ 
+@@ -106,9 +108,14 @@ fn load_dep_graph(sess: &Session, incr_comp_session: &IncrCompSession) -> LoadRe
                  return LoadResult::DataOutOfDate;
              }
  
@@ -4635,7 +5333,7 @@ index 76e0bf9..b9983b5 100644
          }
      }
  }
-@@ -134,7 +139,13 @@ pub fn load_query_result_cache(
+@@ -134,7 +141,13 @@ pub fn load_query_result_cache(
      };
      match file_format::open_incremental_file(sess, &path) {
          Ok(OpenFile { mmap, start_pos }) => {
@@ -4650,11 +5348,13 @@ index 76e0bf9..b9983b5 100644
                  sess.dcx().emit_warn(diagnostics::CorruptFile { path: &path });
                  OnDiskCache::new_empty()
              });
-@@ -230,5 +241,21 @@ pub fn setup_dep_graph(
-     // First encode the commandline arguments hash
-     sess.opts.dep_tracking_hash(false).encode(&mut encoder);
+@@ -228,7 +241,38 @@ pub fn setup_dep_graph(
+     file_format::write_file_header(&mut encoder, sess);
  
--    (DepGraph::new(sess, prev_graph, prev_work_products, encoder), Some(incr_comp_session))
+     // First encode the commandline arguments hash
+-    sess.opts.dep_tracking_hash(false).encode(&mut encoder);
++    options_hash(sess).encode(&mut encoder);
++
 +    // Keep the base of the previous session, or write one if there is none or if it is time for
 +    // another one.
 +    let base_path = dep_graph_base_path(&incr_comp_session);
@@ -4672,6 +5372,22 @@ index 76e0bf9..b9983b5 100644
 +
 +    let dep_graph = DepGraph::new(sess, prev_graph, prev_work_products, encoder, new_base);
 +    (dep_graph, Some(incr_comp_session))
++}
+ 
+-    (DepGraph::new(sess, prev_graph, prev_work_products, encoder), Some(incr_comp_session))
++/// What a change of makes the whole cache useless. Code that was generated by one backend must not be used when another one has
++/// been asked for, so this is also about the variable that chooses it.
++fn options_hash(sess: &Session) -> Hash64 {
++    let hash = sess.opts.dep_tracking_hash(false);
++    match std::env::var("RUSTC_DEV_BACKEND") {
++        Ok(backend) => {
++            let mut hasher = StableHasher::new();
++            hash.hash(&mut hasher);
++            backend.hash(&mut hasher);
++            hasher.finish()
++        }
++        Err(_) => hash,
++    }
  }
 diff --git a/compiler/rustc_incremental/src/persist/mod.rs b/compiler/rustc_incremental/src/persist/mod.rs
 index fb31835..9f793dc 100644
@@ -4786,10 +5502,10 @@ index 267c366..bbc5e7a 100644
  
 diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
 new file mode 100644
-index 0000000..7929a16
+index 0000000..0644e7e
 --- /dev/null
 +++ b/compiler/rustc_interface/src/hybrid.rs
-@@ -0,0 +1,484 @@
+@@ -0,0 +1,500 @@
 +//! The backend used for unoptimized builds: Cranelift where it can, LLVM where it cannot.
 +//!
 +//! Cranelift generates unoptimized code several times faster than LLVM, but it lacks some vector intrinsics, which it
@@ -4818,6 +5534,7 @@ index 0000000..7929a16
 +use rustc_session::{CodegenBackendInit, EarlySession, IncrCompSession, Session};
 +use rustc_span::def_id::{DefId, LOCAL_CRATE};
 +use rustc_span::{Symbol, sym};
++use rustc_target::spec::SplitDebuginfo;
 +use rustc_structures::CrateType;
 +use tracing::info;
 +
@@ -4995,11 +5712,16 @@ index 0000000..7929a16
 +/// The features that send a crate to LLVM.
 +const UNSTABLE_FEATURES: &[Symbol] = &[
 +    sym::core_intrinsics,
++    sym::explicit_tail_calls,
 +    sym::extern_item_impls,
++    sym::fn_align,
 +    sym::intrinsics,
 +    sym::link_llvm_intrinsics,
++    sym::linkage,
 +    sym::portable_simd,
 +    sym::repr_simd,
++    sym::rust_preserve_none_cc,
++    sym::rust_tail_cc,
 +    sym::simd_ffi,
 +];
 +
@@ -5020,6 +5742,8 @@ index 0000000..7929a16
 +    }
 +
 +    /// Whether this session only asks for things that both backends do the same way.
++    // What matters is whether it was asked for.
++    #[allow(rustc::bad_opt_access)]
 +    pub(crate) fn is_eligible(sess: &EarlySession) -> bool {
 +        let opts = &sess.opts;
 +        let cg = &opts.cg;
@@ -5038,6 +5762,9 @@ index 0000000..7929a16
 +            && cg.passes.is_empty()
 +            && cg.relocation_model.is_none()
 +            && cg.code_model.is_none()
++            // Cranelift leaves everything in the executable. This is only a matter of size for the debuggers, unless somebody
++            // counts on the `.dwp` file.
++            && !matches!(cg.split_debuginfo, Some(SplitDebuginfo::Packed))
 +            && unstable.sanitizer.is_empty()
 +            && unstable.offload.is_empty()
 +            && unstable.autodiff.is_empty()
@@ -5065,6 +5792,11 @@ index 0000000..7929a16
 +    // These give a direct access to what backends have of their own. Cranelift lacks a part of it, and does not check that
 +    // the rest is used properly. A stable compiler does not accept them.
 +    if UNSTABLE_FEATURES.iter().any(|&feature| tcx.features().enabled(feature)) {
++        return true;
++    }
++
++    // The attribute of such an item can be used without its feature.
++    if !tcx.externally_implementable_items(LOCAL_CRATE).is_empty() {
 +        return true;
 +    }
 +
@@ -17812,7 +18544,7 @@ index 0000000..2043736
 +        .collect()
 +}
 diff --git a/src/tools/cargo/src/compiler/fingerprint/mod.rs b/src/tools/cargo/src/compiler/fingerprint/mod.rs
-index ebaa5c3..7d7f07a 100644
+index ebaa5c3..38496bb 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/mod.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/mod.rs
 @@ -359,6 +359,23 @@
@@ -18075,10 +18807,10 @@ index ebaa5c3..7d7f07a 100644
                  item.log();
 -                self.fs_status = FsStatus::StaleItem(item);
 +                self.fs_status = stale_dep.unwrap_or(FsStatus::StaleItem(item));
-                 return Ok(());
-             }
-         }
- 
++                return Ok(());
++            }
++        }
++
 +        if let Some(status) = stale_dep {
 +            let Some(check) = interface_check()? else {
 +                self.fs_status = status;
@@ -18091,10 +18823,10 @@ index ebaa5c3..7d7f07a 100644
 +            }
 +            if !check.is_unchanged() {
 +                self.fs_status = status;
-+                return Ok(());
-+            }
-+        }
-+
+                 return Ok(());
+             }
+         }
+ 
 +        let max = |a: &mut Option<(PathBuf, FileTime)>, b: Option<(&PathBuf, &FileTime)>| {
 +            if let Some((path, mtime)) = b
 +                && a.as_ref().is_none_or(|(_, newest)| mtime > newest)
@@ -18227,7 +18959,18 @@ index ebaa5c3..7d7f07a 100644
  /// Calculate a fingerprint for a "normal" unit, or anything that's not a build
  /// script. This is an internal helper of [`calculate`], don't call directly.
  fn calculate_normal(
-@@ -1711,7 +1914,12 @@ fn calculate_normal(
+@@ -1685,6 +1888,10 @@ fn calculate_normal(
+     if let Some(allow_features) = &build_runner.bcx.gctx.cli_unstable().allow_features {
+         allow_features.hash(&mut config);
+     }
++    // LLVM and Cranelift do not write the same debugging information.
++    if let Some(backend) = build_runner.bcx.gctx.get_env_os("RUSTC_DEV_BACKEND") {
++        backend.hash(&mut config);
++    }
+     // -Zpublic-dependency changes how library units pass dependency privacy
+     // to rustc via `--extern`.
+     (unit.target.is_lib()
+@@ -1711,7 +1918,12 @@ fn calculate_normal(
          profile: profile_hash,
          // Note that .0 is hashed here, not .1 which is the cwd. That doesn't
          // actually affect the output artifact so there's no need to hash it.
@@ -18241,7 +18984,7 @@ index ebaa5c3..7d7f07a 100644
          features: format!("{:?}", unit.features),
          declared_features: format!("{declared_features:?}"),
          deps,
-@@ -1723,6 +1931,8 @@ fn calculate_normal(
+@@ -1723,6 +1935,8 @@ fn calculate_normal(
          rustflags: extra_flags,
          fs_status: FsStatus::Stale,
          outputs,
@@ -20381,10 +21124,10 @@ index 0000000..5dbec64
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/mod.rs b/src/tools/cargo/src/compiler/magasin/mod.rs
 new file mode 100644
-index 0000000..190ca32
+index 0000000..d71f8a8
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/mod.rs
-@@ -0,0 +1,1658 @@
+@@ -0,0 +1,1660 @@
 +//! A store of compiled units, common to all the projects of the machine.
 +//!
 +//! What comes from a registry or a Git repository at a given revision never changes: once it has been compiled, there is no
@@ -20648,6 +21391,8 @@ index 0000000..190ca32
 +        && !unstable.section_timings
 +        && !unstable.binary_dep_depinfo
 +        && !bcx.build_config.sbom
++        // The store is for the usual backend.
++        && gctx.get_env_os("RUSTC_DEV_BACKEND").is_none()
 +        // `cargo fix`
 +        && bcx.build_config.rustfix_diagnostic_server.borrow().is_none();
 +    // See the documentation of this module.
@@ -22833,7 +23578,7 @@ index 0000000..c64d85a
 +    std::env::join_paths(dirs).unwrap_or_else(|_| list.to_os_string())
 +}
 diff --git a/src/tools/cargo/src/compiler/mod.rs b/src/tools/cargo/src/compiler/mod.rs
-index a2e6f37..748bc84 100644
+index a2e6f37..79b7c55 100644
 --- a/src/tools/cargo/src/compiler/mod.rs
 +++ b/src/tools/cargo/src/compiler/mod.rs
 @@ -43,9 +43,12 @@ pub(crate) mod layout;
@@ -23166,9 +23911,15 @@ index a2e6f37..748bc84 100644
      let gctx = build_runner.bcx.gctx;
      let is_primary = build_runner.is_primary_package(unit);
      let is_workspace = build_runner.bcx.ws.is_member(&unit.pkg);
-@@ -848,7 +973,12 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -847,8 +972,18 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+         base.arg("-Z").arg("crate-attr=allow(unused_features)");
      }
  
++    if let Some(backend) = gctx.get_env_os("RUSTC_DEV_BACKEND") {
++        // For `sccache`, which only looks at the variables that start with `CARGO_`.
++        base.env("CARGO_RUSTC_DEV_BACKEND", backend);
++    }
++
      base.inherit_jobserver(&build_runner.jobserver);
 -    build_deps_args(&mut base, build_runner, unit)?;
 +    if with_deps {
@@ -23180,7 +23931,7 @@ index a2e6f37..748bc84 100644
      add_cap_lints(build_runner.bcx, unit, &mut base);
      if let Some(args) = build_runner.bcx.extra_args_for(unit) {
          base.args(args);
-@@ -890,6 +1020,10 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -890,6 +1025,10 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
          base.env("CARGO_TARGET_TMPDIR", tmp.display().to_string());
      }
  
@@ -23191,7 +23942,7 @@ index a2e6f37..748bc84 100644
      // Added last to reduce the risk of RUSTFLAGS or `[lints]` from interfering with
      // `unused_dependencies` tracking
      base.arg("--force-warn=unused_crate_dependencies");
-@@ -1113,6 +1247,7 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1113,6 +1252,7 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      }
  
      Ok(Work::new(move |state| {
@@ -23199,7 +23950,7 @@ index a2e6f37..748bc84 100644
          add_custom_flags(
              &mut rustdoc,
              &build_script_outputs.lock().unwrap(),
-@@ -1504,7 +1639,7 @@ fn build_base_args(
+@@ -1504,7 +1644,7 @@ fn build_base_args(
  
      add_codegen_linker(cmd, build_runner, unit, bcx.gctx.target_applies_to_host()?);
  
@@ -23208,7 +23959,7 @@ index a2e6f37..748bc84 100644
          add_codegen_incremental(cmd, build_runner, unit)
      }
  
-@@ -2019,6 +2154,9 @@ struct OutputOptions {
+@@ -2019,6 +2159,9 @@ struct OutputOptions {
      /// of empty files are not created. If this is None, the output will not
      /// be cached (such as when replaying cached messages).
      cache_cell: Option<(PathBuf, OnceCell<File>)>,
@@ -23218,7 +23969,7 @@ index a2e6f37..748bc84 100644
      /// If `true`, display any diagnostics.
      /// Other types of JSON messages are processed regardless
      /// of the value of this flag.
-@@ -2027,6 +2165,8 @@ struct OutputOptions {
+@@ -2027,6 +2170,8 @@ struct OutputOptions {
      /// cache will be filled with diagnostics from dependencies. When the
      /// cache is replayed without `-vv`, we don't want to show them.
      show_diagnostics: bool,
@@ -23227,7 +23978,7 @@ index a2e6f37..748bc84 100644
      /// Tracks the number of warnings we've seen so far.
      warnings_seen: usize,
      /// Tracks the number of errors we've seen so far.
-@@ -2036,8 +2176,6 @@ struct OutputOptions {
+@@ -2036,8 +2181,6 @@ struct OutputOptions {
  impl OutputOptions {
      fn for_dirty(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let path = build_runner.files().message_cache_path(unit);
@@ -23236,7 +23987,7 @@ index a2e6f37..748bc84 100644
          let cache_cell = Some((path, OnceCell::new()));
  
          let show_diagnostics = true;
-@@ -2047,12 +2185,22 @@ impl OutputOptions {
+@@ -2047,12 +2190,22 @@ impl OutputOptions {
          OutputOptions {
              format,
              cache_cell,
@@ -23259,7 +24010,7 @@ index a2e6f37..748bc84 100644
      fn for_fresh(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let cache_cell = None;
  
-@@ -2065,7 +2213,9 @@ impl OutputOptions {
+@@ -2065,7 +2218,9 @@ impl OutputOptions {
          OutputOptions {
              format,
              cache_cell,
@@ -23269,7 +24020,7 @@ index a2e6f37..748bc84 100644
              warnings_seen: 0,
              errors_seen: 0,
          }
-@@ -2122,7 +2272,15 @@ fn on_stderr_line(
+@@ -2122,7 +2277,15 @@ fn on_stderr_line(
          // Check if caching is enabled.
          if let Some((path, cell)) = &mut options.cache_cell {
              // Cache the output, which will be replayed later when Fresh.
@@ -23286,7 +24037,7 @@ index a2e6f37..748bc84 100644
              debug_assert!(!line.contains('\n'));
              f.write_all(line.as_bytes())?;
              f.write_all(&[b'\n'])?;
-@@ -2146,7 +2304,9 @@ fn on_stderr_line_inner(
+@@ -2146,7 +2309,9 @@ fn on_stderr_line_inner(
      // something like that), so skip over everything that doesn't look like a
      // JSON message.
      if !line.starts_with('{') {
@@ -23297,7 +24048,7 @@ index a2e6f37..748bc84 100644
          return Ok(true);
      }
  
-@@ -2175,7 +2335,9 @@ fn on_stderr_line_inner(
+@@ -2175,7 +2340,9 @@ fn on_stderr_line_inner(
          for item in &report.future_incompat_report {
              count_diagnostic(&*item.diagnostic.level, options);
          }
@@ -23308,7 +24059,7 @@ index a2e6f37..748bc84 100644
          return Ok(true);
      }
  
-@@ -2391,7 +2553,9 @@ fn on_stderr_line_inner(
+@@ -2391,7 +2558,9 @@ fn on_stderr_line_inner(
              "obtained unused externs list from rustc: `{:?}`",
              uext.unused_extern_names
          );
@@ -23319,7 +24070,7 @@ index a2e6f37..748bc84 100644
          return Ok(true);
      }
  
-@@ -2585,36 +2749,47 @@ fn replay_output_cache(
+@@ -2585,36 +2754,47 @@ fn replay_output_cache(
  ) -> Work {
      let target = target.clone();
      Work::new(move |state| {
@@ -26926,6 +27677,51 @@ index 0000000..38deb91
 +[WARNING] `foo` (lib) generated 1 warning[..]
 +...
 +[WARNING] `low` (lib) generated 1 warning[..]
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++
++"#]])
++        .run();
++}
+diff --git a/src/tools/cargo/tests/testsuite/freshness.rs b/src/tools/cargo/tests/testsuite/freshness.rs
+index 25906f5..9fce3f4 100644
+--- a/src/tools/cargo/tests/testsuite/freshness.rs
++++ b/src/tools/cargo/tests/testsuite/freshness.rs
+@@ -2043,3 +2043,40 @@ fn changing_linker() {
+ "#]])
+         .run();
+ }
++
++#[cargo_test]
++fn change_of_backend() {
++    Package::new("bar", "1.0.0").publish();
++    let p = project()
++        .file(
++            "Cargo.toml",
++            r#"
++                [package]
++                name = "foo"
++                version = "0.0.1"
++                edition = "2015"
++
++                [dependencies]
++                bar = "1.0"
++            "#,
++        )
++        .file("src/lib.rs", "extern crate bar;")
++        .build();
++    p.cargo("build").run();
++    p.cargo("build")
++        .env("RUSTC_DEV_BACKEND", "llvm")
++        .with_stderr_data(str![[r#"
++[COMPILING] bar v1.0.0
++[COMPILING] foo v0.0.1 ([ROOT]/foo)
++[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
++
++"#]])
++        .run();
++    p.cargo("build")
++        .env("RUSTC_DEV_BACKEND", "llvm")
++        .with_stderr_data(str![[r#"
 +[FINISHED] `dev` profile [unoptimized + debuginfo] target(s) in [ELAPSED]s
 +
 +"#]])

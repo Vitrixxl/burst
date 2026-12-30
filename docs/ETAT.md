@@ -1,10 +1,11 @@
-# Où en est le travail (30 décembre 2026, 22 h 20)
+# Où en est le travail (30 décembre 2026, minuit)
 
 **÷ 4 est atteint pour une ligne de plus dans une grosse crate, et presque à froid (÷ 3,8). Un build à froid de nombreuses crates est à ÷ 2,7, avec moins de CPU et moins de RAM.** Rien n'est installé chez l'utilisateur.
 
 ## En bref
 - Tout est sur la branche **`uni`** : `patches/uni.patch`, un seul correctif sur les sources officielles. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
-- Dernière chaîne optimisée (PGO, ThinLTO, BOLT) mesurée : `uni-v3`. `uni-v5`, en construction, y ajoute un correctif d'affichage et le dernier Cargo (`w11`), mesuré ici avec `uni-v3`.
+- Dernière chaîne optimisée (PGO, ThinLTO, BOLT) mesurée : `uni-v3`. **Elle peut produire des programmes faux** (voir « Cranelift comparé à LLVM ») : ne pas l'installer. `uni-v6`, construite mais pas encore mesurée, a les corrections.
+- `outils/bascule.sh active <chaîne>`, `coupe` ou `etat` : installe une chaîne sans root par des liens dans `~/.local/bin`, et revient en arrière. Pas encore utilisé chez l'utilisateur.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
 
@@ -79,18 +80,47 @@ d'une fonction, qui servait à répartir le code, est arrondi. Avant, les deux f
 | Essai | Version | Résultat |
 |---|---|---|
 | `tests/ui` | **`uni-v3`** | 22 129 passés, 2 échecs connus : un type aligné sur 512 Mo, et `E0152`, où l'essai ne reconnaît pas le dossier de la chaîne |
-| `tests/incremental`, `codegen-units`, `mir-opt` | **`uni-v3`** | 635 passés, 1 échec attendu (`function_interfaces.rs`), 1 dû à la numérotation des allocations, corrigé ensuite (`w9` : 636 passés) |
-| Suite de Cargo | `w11` | 4 276 passés, 5 échecs connus, 1 essai à nous qui dépendait de la vitesse, corrigé |
-| Essais unitaires de rustc | `w8` | 305 passés |
+| `tests/incremental`, `codegen-units`, `mir-opt` | `w15` | 636 passés, 1 échec attendu (`function_interfaces.rs`) |
+| Suite de Cargo | `w15` | 4 278 passés, 5 échecs connus |
+| Essais unitaires de rustc | `w15` | 305 passés |
 | 1 fil contre 4, 18 261 programmes (`essais/fils/fils.py`) | `w8` | **0 différence**, messages et octets |
 | Toutes les crates d'un vrai projet, 1 fil contre 6 (`essais/fils/projet.py`) | `w5`, `w8` | build : 1 462 fichiers identiques sur 1 473, les 11 autres changent aussi avec un seul fil. `check` : 512 sur 512, et 592 sur 592 |
 | Grosse crate après 6 modifications contre un build à froid (`valide.sh`) | `w1` | 0 unité différente sur 199, métadonnées comprises |
-| Code qui bouge (`essais/positions`) | `w4` | 518 modifications, faites puis défaites : 0 différence, débogage compris |
-| `coupure.py`, `semis.py`, `magasin.py`, `relier.py` | `w11` | 87, 61, 46 et 122 cas, 0 échec |
+| Code qui bouge (`essais/positions`) | `w15` | 518 modifications, faites puis défaites : 0 différence, débogage compris |
+| `coupure.py`, `semis.py`, `magasin.py`, `relier.py` | `w15` | 87, 61, 46 et 122 cas, 0 échec |
 | Plantages et blocages (`martele.sh`) | `w4` | 370 constructions à froid : aucun |
 | Clippy et rustdoc sur `hub` (`essais/outils-reels.py`) | `uni-v2` | mêmes messages ; 1 517 pages identiques sur 1 522, les autres citent la version ou l'ordre des crates |
 
-**Pas encore fait** : `tests/run-make`, et les suites sur `uni-v5`.
+## Cranelift comparé à LLVM (30 décembre, soir)
+**Jusque-là, Cranelift n'était presque pas vérifié** : `tests/ui` compile les programmes qu'il exécute avec `-O`, donc avec LLVM. Lancé avec `--set rust.optimize-tests=false`, il a montré 22 échecs jamais vus. Et des programmes
+tirés au hasard ont trouvé des programmes **faux**, présents dans toutes les versions d'avant `w12`, `uni-v3` comprise :
+
+| Défaut, corrigé | Effet |
+|---|---|
+| Un `i128` ou `u128` passé quand il ne reste qu'un registre | arguments suivants faux, en C **et en Rust**, entre le code et la bibliothèque standard |
+| Une structure alignée sur 16 octets passée au C par valeur | arguments faux |
+| `match` sur un `u128` avec des valeurs voisines entre 2^63 et 2^64 (Cranelift 0.135, corrigé dans la 0.139) | mauvaise branche ; une énumération valide refusée |
+| `_mm256_permutevar8x32_epi32` avec un indice au-dessus de 7 | plantage |
+| `_addcarry_u32/u64`, `_subborrow…` avec une retenue autre que 0 ou 1, `_mm_min_ps` et `_mm_max_ps` avec NaN ou −0.0 | résultat faux |
+| `_mm_cmp_ps` toujours vrai ou faux, `_mm_cmpestrm/i` avec une constante au-dessus de 127 | le compilateur plantait |
+| `pthread_exit` à travers une fonction qui ne se déroule pas | le programme continuait |
+| Position d'un appel en chaîne dans une trace | début de la chaîne au lieu de la méthode |
+| `RUSTC_DEV_BACKEND` changé entre deux builds | rien n'était recompilé |
+
+Les constantes sont maintenant partagées dans tout le module et chaque donnée a sa section, comme avec LLVM : programmes 8 % plus petits, et 10 % d'instructions en moins après une modification de `hub`.
+
+Les essais qui comparent les deux moteurs, à repasser après tout changement de Cranelift :
+
+| Essai | Ce qu'il compare | Résultat (`w14`, `w15`) |
+|---|---|---|
+| `essais/abi/abi.py` | fonctions C appelées par Rust et l'inverse, variadiques comprises | 32 000 fonctions, 0 écart (`w11` : 36 programmes faux sur 40) |
+| `essais/abi/melange.py` | une crate de LLVM et une de Cranelift s'appellent en Rust | 32 000 fonctions, 0 écart (`w11` : 40 programmes faux sur 100) |
+| `essais/abi/calculs.py --traces` | sorties, paniques et traces de programmes entiers | 1 500 programmes, 0 écart |
+| `essais/abi/simd.py` | les 863 fonctions de `std::arch` que ce processeur sait exécuter, dont 682 passent par Cranelift | 0 écart, au signe près des NaN, que Rust ne garantit pas |
+| `essais/bibliotheques/biblio.sh` | `coretests` et `alloctests` sans optimisation | 3 405 et 2 388 passés, 0 échec ; 6 essais à longueur maximale sautés, ils n'avaient pas fini après 9 minutes |
+| `essais/bibliotheques/crates.py` | les essais de 96 crates connues ; 11 ne se compilent pas, avec LLVM non plus | 85 crates, 13 375 essais passés, 0 échec propre à Cranelift |
+| `tests/ui` sans optimisation | | 22 127 passés, 4 échecs expliqués plus bas |
+| `tests/run-make` | | 401 passés, 3 échecs : noms de fichiers de `--emit`, énumérateurs sur 128 bits absents du débogage, `split-debuginfo=unpacked` |
 
 ## Bugs trouvés aujourd'hui dans le frontal spéculatif, tous corrigés
 Aucun n'a été installé chez l'utilisateur. Ils disent où regarder la prochaine fois.
@@ -100,13 +130,16 @@ Aucun n'a été installé chez l'utilisateur. Ils disent où regarder la prochai
 - **Octets différents d'une fois à l'autre** : les expansions de `?`, `for` et `await` étaient numérotées dans l'ordre des fils.
 
 ## Limites connues
+- **Un débogueur ne voit pas les variables** du code fait par Cranelift, seulement les fonctions et les lignes. `RUSTC_DEV_BACKEND=llvm cargo build` les rend, et recompile ce qu'il faut. Dans une trace, les fonctions internes de
+  `std` fondues dans une autre manquent.
+- Trois programmes extrêmes sont refusés, avec un message qui dit d'utiliser LLVM ou ce qui est trop grand : une structure alignée sur 32 octets ou plus passée au C par valeur, et plus de 2 Go de variables dans une fonction.
 - Un script de construction qui lit sans le dire un fichier du projet, ou une macro qui parcourt tout l'environnement, peut donner un résultat périmé au magasin ou au semis.
 - Un `.rmeta` incrémental peut garder l'ancienne empreinte d'un fichier source quand seule sa fin a changé. Le rustc officiel fait pareil, plus souvent.
 - Après une modification, une même chaîne de texte peut se trouver deux fois dans un programme. Il se comporte pareil.
 - `check` à froid d'une grosse crate : 4 % de RAM en plus.
 
 ## À faire ensuite
-1. Vérifier `uni-v5`, puis proposer une installation à l'utilisateur.
+1. Vérifier et mesurer `uni-v6`, puis proposer une installation à l'utilisateur.
 2. Ce qui reste sur un seul fil dans une recompilation : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s). Le profil est plat.
 3. Après une modification de `hub`, 0,74 s : 0,08 s de Cargo, 0,32 s pour la crate, 0,30 s pour relier quatre exécutables. Les relier en même temps ne gagne que 0,04 s et triple la RAM.
 
