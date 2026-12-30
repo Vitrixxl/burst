@@ -1548,10 +1548,18 @@ index 0000000..b1ae167
 +    assert!(slot_content(Path::new(&"/x".repeat(WORKSPACE_ROOT_SLOT))).is_none());
 +}
 diff --git a/compiler/rustc_codegen_ssa/src/back/write.rs b/compiler/rustc_codegen_ssa/src/back/write.rs
-index 9f239bb..8adb44b 100644
+index 9f239bb..f5c741a 100644
 --- a/compiler/rustc_codegen_ssa/src/back/write.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/write.rs
-@@ -402,7 +402,8 @@ enum MaybeLtoModules<B: WriteBackendMethods> {
+@@ -3,6 +3,7 @@ use std::num::NonZero;
+ use std::panic::AssertUnwindSafe;
+ use std::path::{Path, PathBuf};
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::sync::mpsc::{Receiver, Sender, channel};
+ use std::{assert_matches, fs, io, mem, str, thread};
+ 
+@@ -402,7 +403,8 @@ enum MaybeLtoModules<B: WriteBackendMethods> {
      ThinLto { cgcx: CodegenContext, needs_thin_lto: Vec<ThinLtoInput<B>> },
  }
  
@@ -1561,8 +1569,57 @@ index 9f239bb..8adb44b 100644
      let sess = tcx.sess;
      sess.opts.cg.embed_bitcode
          && tcx.crate_types().contains(&CrateType::Rlib)
+@@ -432,6 +434,7 @@ pub(crate) fn start_async_codegen<B: WriteBackendMethods>(
+     let (shared_emitter, shared_emitter_main) = SharedEmitter::new();
+     let (codegen_worker_send, codegen_worker_receive) = channel();
+ 
++    let workers_running = Arc::new(AtomicUsize::new(0));
+     let coordinator_thread = start_executing_work(
+         backend.clone(),
+         tcx,
+@@ -442,10 +445,12 @@ pub(crate) fn start_async_codegen<B: WriteBackendMethods>(
+         allocator_config,
+         allocator_module,
+         coordinator_send.clone(),
++        Arc::clone(&workers_running),
+     );
+ 
+     OngoingCodegen {
+         backend,
++        workers_running,
+ 
+         codegen_worker_receive,
+         shared_emitter_main,
+@@ -1233,6 +1238,7 @@ fn start_executing_work<B: WriteBackendMethods>(
+     allocator_config: Arc<ModuleConfig>,
+     mut allocator_module: Option<ModuleCodegen<B::Module>>,
+     coordinator_send: Sender<Message<B>>,
++    workers_running: Arc<AtomicUsize>,
+ ) -> thread::JoinHandle<Result<MaybeLtoModules<B>, ()>> {
+     let sess = tcx.sess;
+     let prof = sess.prof.clone();
+@@ -1612,6 +1618,10 @@ fn start_executing_work<B: WriteBackendMethods>(
+ 
+             // Relinquish accidentally acquired extra tokens.
+             tokens.truncate(running_with_own_token);
++            workers_running.store(
++                running_with_any_token(main_thread_state, running_with_own_token),
++                Ordering::Relaxed,
++            );
+ 
+             match coordinator_receive.recv().unwrap() {
+                 // Save the token locally and the next turn of the loop will use
+@@ -2117,6 +2127,8 @@ impl<B: WriteBackendMethods> Drop for Coordinator<B> {
+ 
+ pub struct OngoingCodegen<B: WriteBackendMethods> {
+     backend: B,
++    /// How many modules are being optimized at this moment.
++    pub(crate) workers_running: Arc<AtomicUsize>,
+     output_filenames: Arc<OutputFilenames>,
+     // Field order below is intended to terminate the coordinator thread before two fields below
+     // drop and prematurely close channels used by coordinator thread. See `Coordinator`'s
 diff --git a/compiler/rustc_codegen_ssa/src/base.rs b/compiler/rustc_codegen_ssa/src/base.rs
-index 8743d70..6303912 100644
+index 8743d70..c7bcad0 100644
 --- a/compiler/rustc_codegen_ssa/src/base.rs
 +++ b/compiler/rustc_codegen_ssa/src/base.rs
 @@ -11,7 +11,8 @@ use rustc_ast::expand::allocator::{
@@ -1614,7 +1671,7 @@ index 8743d70..6303912 100644
          tcx.sess.time("compile_first_CGU_batch", || {
              // Try to find one CGU to compile per thread.
              let cgus: Vec<_> = cgu_reuse
-@@ -846,54 +852,72 @@ pub fn codegen_crate<
+@@ -846,54 +852,73 @@ pub fn codegen_crate<
          FxHashMap::default()
      };
  
@@ -1626,7 +1683,8 @@ index 8743d70..6303912 100644
 +        _ => 0,
 +    };
 +    let to_do = (0..codegen_units.len()).filter(|&i| cgu_reuse[i] == CguReuse::No).collect();
-+    let ahead = UnitsAhead::new(codegen_units.len(), to_do, helpers);
++    let workers_running = Arc::clone(&ongoing_codegen.workers_running);
++    let ahead = UnitsAhead::new(codegen_units.len(), to_do, helpers, workers_running);
 +    let help = |_: &Helpers<'_>, _| {
 +        tls::enter_context(&tls::ImplicitCtxt::new(*tcx), || {
 +            ahead.help(|i| {
@@ -1732,21 +1790,25 @@ index 8743d70..6303912 100644
  
 diff --git a/compiler/rustc_codegen_ssa/src/base/ahead.rs b/compiler/rustc_codegen_ssa/src/base/ahead.rs
 new file mode 100644
-index 0000000..62df51b
+index 0000000..315d6be
 --- /dev/null
 +++ b/compiler/rustc_codegen_ssa/src/base/ahead.rs
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,125 @@
 +//! Codegen units that helpers generate before the main thread gets to them: see [`speculation`].
 +
 +use std::sync::atomic::{AtomicUsize, Ordering};
-+use std::sync::{Condvar, Mutex};
++use std::sync::{Arc, Condvar, Mutex};
 +
 +use rustc_data_structures::defer;
 +use rustc_data_structures::sync::speculation::Helpers;
 +use rustc_data_structures::sync::{IntoDynSyncSend, speculation};
 +
-+/// How far ahead of the main thread the helpers go, for each of them. What they generate stays in memory until its turn comes.
++/// How far ahead of the main thread the helpers go at most, for each of them.
 +const UNITS_PER_HELPER: usize = 3;
++
++/// The same, for each module that is being optimized. What the helpers generate stays in memory until its turn comes. So if
++/// the machine is busy with something else, and few are, there is no use in having more of them ready.
++const UNITS_PER_WORKER: usize = 2;
 +
 +enum Unit<M> {
 +    Untouched,
@@ -1769,23 +1831,33 @@ index 0000000..62df51b
 +    /// How many of `to_do` the main thread is past.
 +    position: AtomicUsize,
 +    ahead: usize,
++    /// How many modules are being optimized.
++    workers_running: Arc<AtomicUsize>,
 +}
 +
 +impl<M> UnitsAhead<M> {
-+    pub(super) fn new(len: usize, to_do: Vec<usize>, helpers: usize) -> Self {
++    pub(super) fn new(
++        len: usize,
++        to_do: Vec<usize>,
++        helpers: usize,
++        workers_running: Arc<AtomicUsize>,
++    ) -> Self {
 +        UnitsAhead {
 +            units: (0..len).map(|_| (Mutex::new(Unit::Untouched), Condvar::new())).collect(),
 +            to_do,
 +            next: AtomicUsize::new(0),
 +            position: AtomicUsize::new(0),
 +            ahead: helpers * UNITS_PER_HELPER,
++            workers_running,
 +        }
 +    }
 +
 +    /// Whether there is something to do that is not too far ahead: if so, which one of `to_do`.
 +    fn next(&self) -> Option<usize> {
 +        let next = self.next.load(Ordering::Relaxed);
-+        let last = self.position.load(Ordering::Relaxed) + self.ahead;
++        let workers = self.workers_running.load(Ordering::Relaxed);
++        let ahead = self.ahead.min(workers.max(1) * UNITS_PER_WORKER);
++        let last = self.position.load(Ordering::Relaxed) + ahead;
 +        (next < self.to_do.len().min(last)).then_some(next)
 +    }
 +
@@ -3447,7 +3519,7 @@ index 767f714..b5dc831 100644
 +    };
  }
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 210f04a..2666ebc 100644
+index 210f04a..fc0e90a 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
 @@ -40,7 +40,9 @@ use rustc_feature::find_gated_cfg;
@@ -3468,7 +3540,21 @@ index 210f04a..2666ebc 100644
  use rustc_middle::ty::TyCtxt;
  use rustc_parse::lexer::StripTokens;
  use rustc_parse::{new_parser_from_file, new_parser_from_source_str, unwrap_or_emit_fatal};
-@@ -264,6 +267,10 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -192,6 +195,13 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+     };
+ 
+     let sopts = config::build_session_options(&mut default_early_dcx, &matches);
++    // This is for error messages. When somebody looks at the MIR, the real IDs are better.
++    let prints_mir = sopts.unstable_opts.dump_mir.is_some()
++        || sopts.unstable_opts.unpretty.is_some()
++        || sopts.output_types.contains_key(&OutputType::Mir);
++    if config::SEVERAL_THREADS_BY_DEFAULT.load(Ordering::Relaxed) && !prints_mir {
++        AllocId::number_when_printed();
++    }
+     // fully initialize ice path static once unstable options are available as context
+     let ice_file = ice_path_with_config(Some(&sopts.unstable_opts)).clone();
+ 
+@@ -264,6 +274,10 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
              return;
          }
  
@@ -3479,7 +3565,7 @@ index 210f04a..2666ebc 100644
          // Parse the crate root source code (doesn't parse submodules yet)
          // Everything else is parsed during macro expansion.
          let mut krate = passes::parse(sess);
-@@ -313,7 +320,13 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -313,7 +327,13 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
                  return None;
              }
  
@@ -3494,7 +3580,7 @@ index 210f04a..2666ebc 100644
  
              if callbacks.after_analysis(compiler, tcx) == Compilation::Stop {
                  return None;
-@@ -325,7 +338,7 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -325,7 +345,7 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
                  }
              }
  
@@ -3503,7 +3589,7 @@ index 210f04a..2666ebc 100644
  
              if let Some(metrics_dir) = &sess.opts.unstable_opts.metrics_dir {
                  dump_feature_usage_metrics(tcx, metrics_dir);
-@@ -1464,6 +1477,14 @@ pub fn install_ice_hook(bug_report_url: &'static str, extra_info: fn(DiagCtxtHan
+@@ -1464,6 +1484,14 @@ pub fn install_ice_hook(bug_report_url: &'static str, extra_info: fn(DiagCtxtHan
      panic::update_hook(Box::new(
          move |default_hook: &(dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static),
                info: &PanicHookInfo<'_>| {
@@ -3518,11 +3604,11 @@ index 210f04a..2666ebc 100644
              // Lock stderr to prevent interleaving of concurrent panics.
              let _guard = io::stderr().lock();
              // If the error was caused by a broken pipe then this is not a bug.
-@@ -1673,6 +1694,7 @@ pub fn main() -> ExitCode {
+@@ -1673,6 +1701,7 @@ pub fn main() -> ExitCode {
      let mut callbacks = TimePassesCallbacks::default();
      install_ice_hook(DEFAULT_BUG_REPORT_URL, |_| ());
      install_ctrlc_handler();
-+    AllocId::number_when_printed();
++    config::SEVERAL_THREADS_BY_DEFAULT.store(true, Ordering::Relaxed);
  
      let exit_code =
          catch_with_exit_code(|| run_compiler(&args::raw_args(&early_dcx), &mut callbacks));
@@ -14829,20 +14915,21 @@ index 4a644d3..6caf672 100644
                      f(buf);
                  }
 diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
-index 753a4ed..3902962 100644
+index 753a4ed..d00b9d7 100644
 --- a/compiler/rustc_session/src/config.rs
 +++ b/compiler/rustc_session/src/config.rs
-@@ -10,7 +10,8 @@ use std::hash::Hash;
+@@ -10,7 +10,9 @@ use std::hash::Hash;
  use std::num::NonZero;
  use std::path::{Path, PathBuf};
  use std::str::{self, FromStr};
 -use std::sync::LazyLock;
++use std::sync::atomic::{AtomicBool, Ordering};
 +use std::sync::{LazyLock, OnceLock};
 +use std::time::SystemTime;
  use std::{cmp, fs, iter, thread};
  
  use externs::{ExternOpt, split_extern_opt};
-@@ -23,9 +24,7 @@ use rustc_hashes::Hash64;
+@@ -23,9 +25,7 @@ use rustc_hashes::Hash64;
  use rustc_macros::{BlobDecodable, Decodable, Encodable, StableHash};
  use rustc_span::edition::{DEFAULT_EDITION, EDITION_NAME_LIST, Edition, LATEST_STABLE_EDITION};
  use rustc_span::source_map::FilePathMapping;
@@ -14853,7 +14940,7 @@ index 753a4ed..3902962 100644
  use rustc_structures::CrateType;
  use rustc_target::spec::{
      FramePointer, LinkSelfContainedComponents, LinkerFeatures, PanicStrategy, SplitDebuginfo,
-@@ -1439,11 +1438,22 @@ pub fn host_tuple() -> &'static str {
+@@ -1439,11 +1439,22 @@ pub fn host_tuple() -> &'static str {
      (option_env!("CFG_COMPILER_HOST_TRIPLE")).expect("CFG_COMPILER_HOST_TRIPLE")
  }
  
@@ -14876,7 +14963,7 @@ index 753a4ed..3902962 100644
      // Apply `-Zremap-cwd-prefix` here rather than in `parse_remap_path_prefix`, so the
      // absolute cwd is never stored in the tracked `remap_path_prefix` option (#132132).
      let cwd_remap = if let Some(to) = remap_cwd_prefix
-@@ -1468,8 +1478,8 @@ impl Default for Options {
+@@ -1468,8 +1479,8 @@ impl Default for Options {
          let working_dir = {
              let working_dir = std::env::current_dir().unwrap();
              let file_mapping =
@@ -14887,7 +14974,7 @@ index 753a4ed..3902962 100644
          };
  
          Options {
-@@ -1511,11 +1521,18 @@ impl Default for Options {
+@@ -1511,11 +1522,18 @@ impl Default for Options {
              json_future_incompat: false,
              pretty: None,
              working_dir,
@@ -14907,7 +14994,7 @@ index 753a4ed..3902962 100644
          }
      }
  }
-@@ -1533,6 +1550,7 @@ impl Options {
+@@ -1533,6 +1551,7 @@ impl Options {
              self.remap_path_prefix.clone(),
              self.unstable_opts.remap_cwd_prefix.as_deref(),
              self.remap_path_scope,
@@ -14915,7 +15002,7 @@ index 753a4ed..3902962 100644
          )
      }
  
-@@ -1710,6 +1728,9 @@ impl LinkerJobs {
+@@ -1710,6 +1729,9 @@ impl LinkerJobs {
  #[derive(Clone, Copy)]
  pub struct Jobs {
      pub frontend: Option<NonZero<usize>>,
@@ -14925,15 +15012,16 @@ index 753a4ed..3902962 100644
      pub backend: Option<NonZero<usize>>,
      pub linker: LinkerJobs,
  }
-@@ -1720,6 +1741,7 @@ fn parse_jobs_all(
+@@ -1720,6 +1742,8 @@ fn parse_jobs_all(
      zthreads: Option<&str>,
      zno_parallel_backend: bool,
      unstable: bool,
-+    previous_build: Option<u64>,
++    previous_build: PreviousBuild,
++    should_codegen: bool,
  ) -> Jobs {
      if zno_parallel_backend {
          early_dcx.early_fatal("`-Zno-parallel-backend` is removed, use `--jobs-backend=1` instead");
-@@ -1735,6 +1757,7 @@ fn parse_jobs_all(
+@@ -1735,6 +1759,7 @@ fn parse_jobs_all(
              early_dcx.early_fatal(format!("`{opt_name}` cannot be larger than `--jobs`"));
          }
      };
@@ -14941,13 +15029,13 @@ index 753a4ed..3902962 100644
      let frontend = match matches.opt_str("jobs-frontend") {
          Some(jobs_frontend) => {
              let opt_name = "--jobs-frontend";
-@@ -1754,7 +1777,12 @@ fn parse_jobs_all(
+@@ -1754,7 +1779,12 @@ fn parse_jobs_all(
                  check_upper_limit(frontend, opt_name);
                  frontend
              }
 -            None => None, // default to 1 thread irrespectively of `jobs` for now
 +            None => {
-+                let frontend = default_frontend_jobs(previous_build)
++                let frontend = default_frontend_jobs(previous_build, should_codegen)
 +                    .filter(|&n| jobs.is_none_or(|jobs| n <= jobs.or(NonZero::new(1)).unwrap()));
 +                speculative = frontend.is_some();
 +                frontend
@@ -14955,7 +15043,7 @@ index 753a4ed..3902962 100644
          },
      };
      let backend = match matches.opt_str("jobs-backend") {
-@@ -1785,7 +1813,67 @@ fn parse_jobs_all(
+@@ -1785,7 +1815,91 @@ fn parse_jobs_all(
          },
      };
  
@@ -14963,41 +15051,64 @@ index 753a4ed..3902962 100644
 +    Jobs { frontend, speculative, backend, linker }
 +}
 +
++/// Whether [`default_frontend_jobs`] can choose more than one thread. This is for `rustc` itself: other drivers, such as Clippy
++/// and Miri, add things to the compiler that may have never been run by several threads.
++pub static SEVERAL_THREADS_BY_DEFAULT: AtomicBool = AtomicBool::new(false);
++
 +/// The number of threads of the frontend when the command line does not say: `RUSTC_JOBS_FRONTEND` if it is there.
 +///
 +/// Those are not the same as with `--jobs-frontend`, where the same command does not always write the same bytes: there is
 +/// a main one, which the others help. The output is that of a single thread, so this only is about time.
 +///
-+/// Without the variable there is only one thread, except for a crate that is being worked on and has to be compiled from
-+/// scratch, or that is so large that there is a lot to do anyway. The dependencies are compiled side by side.
-+///
-+/// `previous_build` is the size of what is left of the last compilation, if there is something.
-+fn default_frontend_jobs(previous_build: Option<u64>) -> Option<NonZero<usize>> {
-+    const THREADS: usize = 4;
++/// Without the variable, a crate that is being worked on and has to be compiled from scratch gets several. They only run while
++/// Cargo has a job to spare, and use half of the machine at most. When it is compiled again there is a single thread, unless it
++/// is so large that there is a lot to do anyway. As for the dependencies, Cargo knows which ones the others are waiting for, and
++/// sets the variable.
++fn default_frontend_jobs(
++    previous_build: PreviousBuild,
++    should_codegen: bool,
++) -> Option<NonZero<usize>> {
 +    // Half a second of work or so, before the first query.
 +    const LARGE: u64 = 32 << 20;
 +
 +    let jobs = match std::env::var("RUSTC_JOBS_FRONTEND") {
 +        Ok(jobs) => jobs.parse::<u8>().ok()?.into(),
-+        Err(_) if previous_build.is_none_or(|size| size >= LARGE) => {
++        Err(_) if !SEVERAL_THREADS_BY_DEFAULT.load(Ordering::Relaxed) => 1,
++        Err(_) => {
++            let wanted = match previous_build {
++                PreviousBuild::None => 6,
++                PreviousBuild::GraphSize(size) if size >= LARGE => 4,
++                PreviousBuild::NotIncremental | PreviousBuild::GraphSize(_) => 1,
++            };
++            // Checking a crate leaves less to do side by side.
++            let wanted = if should_codegen { wanted } else { wanted.min(4) };
 +            let available = std::thread::available_parallelism().map_or(1, |n| n.get());
-+            if available >= THREADS { THREADS } else { 1 }
++            wanted.min(available / 2)
 +        }
-+        Err(_) => 1,
 +    };
 +    NonZero::new(jobs).filter(|jobs: &NonZero<usize>| jobs.get() > 1)
 +}
 +
-+/// The size of the largest dependency graph that is left of a previous compilation of the crate, in the incremental directory
-+/// or in those that `rustc_incremental` can take a first session from, which belong to other worktrees.
-+///
-+/// Returns `None` if there is no previous compilation, and zero if this one is not incremental.
-+fn size_of_previous_build(
++/// What is left of the last time that the crate was compiled.
++#[derive(Copy, Clone)]
++enum PreviousBuild {
++    /// This build is not incremental.
++    NotIncremental,
++    None,
++    /// The size in bytes of the dependency graph.
++    GraphSize(u64),
++}
++
++/// Looks for the largest dependency graph of the crate in the incremental directory, and in those that `rustc_incremental` can
++/// take a first session from, which belong to other worktrees.
++fn previous_build(
 +    incremental: Option<&str>,
 +    crate_name: Option<&str>,
 +    relocatable: bool,
-+) -> Option<u64> {
-+    let (Some(incremental), Some(crate_name)) = (incremental, crate_name) else { return Some(0) };
++) -> PreviousBuild {
++    let (Some(incremental), Some(crate_name)) = (incremental, crate_name) else {
++        return PreviousBuild::NotIncremental;
++    };
 +    // See `rustc_incremental::persist::fs`.
 +    let is_of_crate = |name: &std::ffi::OsStr| {
 +        name.to_str().is_some_and(|name| {
@@ -15021,10 +15132,11 @@ index 753a4ed..3902962 100644
 +            sessions.map(|session| size_of_session(&session.path())).max().unwrap_or(0)
 +        })
 +        .max()
++        .map_or(PreviousBuild::None, PreviousBuild::GraphSize)
  }
  
  // Parse a string passed to one of the `--jobs` options or `-Zthreads`.
-@@ -3005,6 +3093,31 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3005,6 +3119,31 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
              .collect()
      };
  
@@ -15056,7 +15168,7 @@ index 753a4ed..3902962 100644
      // Ideally we would use `SourceMap::working_dir` instead, but we don't have access to it
      // so we manually create the potentially-remapped working directory
      let working_dir = {
-@@ -3016,8 +3129,9 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3016,8 +3155,9 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
              remap_path_prefix.clone(),
              unstable_opts.remap_cwd_prefix.as_deref(),
              remap_path_scope,
@@ -15067,19 +15179,16 @@ index 753a4ed..3902962 100644
      };
  
      let verbose = matches.opt_present("verbose") || unstable_opts.verbose_internals;
-@@ -3028,6 +3142,11 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3028,6 +3168,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
          unstable_opts.threads.as_deref(),
          unstable_opts.no_parallel_backend,
          unstable_opts.unstable_options,
-+        size_of_previous_build(
-+            cg.incremental.as_deref(),
-+            crate_name.as_deref(),
-+            relocatable,
-+        ),
++        previous_build(cg.incremental.as_deref(), crate_name.as_deref(), relocatable),
++        output_types.should_codegen(),
      );
  
      Options {
-@@ -3069,6 +3188,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3069,6 +3211,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
          json_future_incompat,
          pretty,
          working_dir,
@@ -18220,36 +18329,48 @@ index 0c9d302..73b2134 100644
      }
  
 diff --git a/src/tools/cargo/src/compiler/job_queue/job_state.rs b/src/tools/cargo/src/compiler/job_queue/job_state.rs
-index b866821..5d765d0 100644
+index b866821..a753c7b 100644
 --- a/src/tools/cargo/src/compiler/job_queue/job_state.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/job_state.rs
-@@ -55,6 +55,9 @@ pub struct JobState<'a, 'gctx> {
+@@ -55,6 +55,12 @@ pub struct JobState<'a, 'gctx> {
  
      warning_handling: WarningHandling,
  
 +    /// Whether all that this job has to say has already been said.
 +    is_silent: bool,
 +
++    /// Whether the whole build waits for this job, or nearly.
++    is_critical: bool,
++
      // Historical versions of Cargo made use of the `'a` argument here, so to
      // leave the door open to future refactorings keep it here.
      _marker: marker::PhantomData<&'a ()>,
-@@ -68,6 +71,7 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -68,6 +74,8 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
          rmeta_required: bool,
          lock_manager: Arc<LockManager>,
          warning_handling: WarningHandling,
 +        is_silent: bool,
++        is_critical: bool,
      ) -> Self {
          Self {
              id,
-@@ -76,6 +80,7 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -76,30 +84,43 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
              rmeta_required: Cell::new(rmeta_required),
              lock_manager,
              warning_handling,
 +            is_silent,
++            is_critical,
              _marker: marker::PhantomData,
          }
      }
-@@ -85,21 +90,27 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+ 
++    /// Whether the end of the build depends on how long this job takes. Then it is worth giving it more than one thread.
++    pub fn is_critical(&self) -> bool {
++        self.is_critical
++    }
++
+     pub fn running(&self, cmd: &ProcessBuilder) {
+         self.messages.push(Message::Run(self.id, cmd.to_string()));
      }
  
      pub fn stdout(&self, stdout: String) -> CargoResult<()> {
@@ -18279,7 +18400,7 @@ index b866821..5d765d0 100644
          }
          Ok(())
      }
-@@ -112,6 +123,9 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -112,6 +133,9 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
          lint: bool,
          fixable: bool,
      ) -> CargoResult<()> {
@@ -18289,7 +18410,7 @@ index b866821..5d765d0 100644
          if level == "warning" && lint && self.warning_handling == WarningHandling::Allow {
              tracing::warn!("{diag}");
          } else if let Some(dedupe) = self.output {
-@@ -138,6 +152,9 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
+@@ -138,6 +162,9 @@ impl<'a, 'gctx> JobState<'a, 'gctx> {
  
      /// See [`Message::Warning`].
      pub fn warning(&self, warning: String) {
@@ -18366,7 +18487,7 @@ index 0000000..2a3f838
 +    }
 +}
 diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
-index a581e11..16bd746 100644
+index a581e11..c6e1da3 100644
 --- a/src/tools/cargo/src/compiler/job_queue/mod.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
 @@ -112,6 +112,8 @@
@@ -18411,19 +18532,23 @@ index a581e11..16bd746 100644
      documented: HashSet<PackageId>,
      scraped: HashSet<PackageId>,
      counts: HashMap<PackageId, usize>,
-@@ -204,8 +212,11 @@ struct DrainState<'gctx> {
+@@ -204,8 +212,15 @@ struct DrainState<'gctx> {
      /// The list of jobs that we have not yet started executing, but have
      /// retrieved from the `queue`. We eagerly pull jobs off the main queue to
      /// allow us to request jobserver tokens pretty early.
 +    /// Whether the last job that could have started was not, for lack of memory.
 +    waits_for_memory: bool,
++    /// The running jobs that the end of the build depends on, with the number of threads that each of them has.
++    critical: HashMap<JobId, usize>,
++    /// How many tokens have been left to those while there was something else to start.
++    tokens_to_request: usize,
      pending_queue: Vec<(Unit, Job, usize)>,
      print: DiagnosticPrinter<'gctx>,
 +    order: Order,
  
      /// How many jobs we've finished
      finished: usize,
-@@ -263,6 +274,10 @@ pub enum FixableWarnings {
+@@ -263,6 +278,10 @@ pub enum FixableWarnings {
  
  pub struct ErrorsDuringDrain {
      pub count: usize,
@@ -18434,7 +18559,7 @@ index a581e11..16bd746 100644
  }
  
  struct ErrorToHandle {
-@@ -312,9 +327,9 @@ struct DiagDedupe<'gctx> {
+@@ -312,9 +331,9 @@ struct DiagDedupe<'gctx> {
  }
  
  impl<'gctx> DiagDedupe<'gctx> {
@@ -18446,7 +18571,7 @@ index a581e11..16bd746 100644
              gctx,
          }
      }
-@@ -357,8 +372,8 @@ enum Artifact {
+@@ -357,8 +376,8 @@ enum Artifact {
  
  enum Message {
      Run(JobId, String),
@@ -18457,7 +18582,7 @@ index a581e11..16bd746 100644
  
      // This is for general stderr output from subprocesses
      Diagnostic {
-@@ -398,6 +413,7 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -398,6 +417,7 @@ impl<'gctx> JobQueue<'gctx> {
              queue: DependencyQueue::new(),
              counts: HashMap::default(),
              timings: Timings::new(bcx),
@@ -18465,7 +18590,7 @@ index a581e11..16bd746 100644
          }
      }
  
-@@ -453,7 +469,7 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -453,7 +473,7 @@ impl<'gctx> JobQueue<'gctx> {
          // the target as well. This should ensure that edges changed to
          // `Metadata` propagate upwards `All` dependencies to anything that
          // transitively contains the `Metadata` edge.
@@ -18474,7 +18599,7 @@ index a581e11..16bd746 100644
              for dep in dependencies {
                  depend_on_deps_of_deps(build_runner, &mut queue_deps, dep.unit.clone());
              }
-@@ -471,15 +487,53 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -471,15 +491,53 @@ impl<'gctx> JobQueue<'gctx> {
              }
          }
  
@@ -18533,7 +18658,7 @@ index a581e11..16bd746 100644
      /// Executes all jobs necessary to build the dependency graph.
      ///
      /// This function will spawn off `config.jobs()` workers to build all of the
-@@ -489,6 +543,11 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -489,6 +547,11 @@ impl<'gctx> JobQueue<'gctx> {
      pub fn execute(mut self, build_runner: &mut BuildRunner<'_, '_>) -> CargoResult<()> {
          self.queue.queue_finished();
  
@@ -18545,7 +18670,7 @@ index a581e11..16bd746 100644
          let progress =
              Progress::with_style("Building", ProgressStyle::Ratio, build_runner.bcx.gctx);
          let state = DrainState {
-@@ -499,10 +558,11 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -499,10 +562,11 @@ impl<'gctx> JobQueue<'gctx> {
              // typical messages. If you change this, please update the test
              // caching_large_output, too.
              messages: Arc::new(Queue::new(100)),
@@ -18559,11 +18684,13 @@ index a581e11..16bd746 100644
              documented: HashSet::default(),
              scraped: HashSet::default(),
              counts: self.counts,
-@@ -516,11 +576,13 @@ impl<'gctx> JobQueue<'gctx> {
+@@ -516,11 +580,15 @@ impl<'gctx> JobQueue<'gctx> {
                  .map(|(unit, &index)| (index, unit.clone()))
                  .collect(),
              tokens: Vec::new(),
 +            waits_for_memory: false,
++            critical: HashMap::default(),
++            tokens_to_request: 0,
              pending_queue: Vec::new(),
              print: DiagnosticPrinter::new(
                  build_runner.bcx.gctx,
@@ -18573,18 +18700,24 @@ index a581e11..16bd746 100644
              finished: 0,
              per_package_future_incompat_reports: Vec::new(),
          };
-@@ -588,19 +650,32 @@ impl<'gctx> DrainState<'gctx> {
+@@ -588,19 +656,38 @@ impl<'gctx> DrainState<'gctx> {
          // The `pending_queue` is sorted in ascending priority order, and we
          // remove items from its end to schedule the highest priority items
          // sooner.
 +        self.waits_for_memory = false;
++        if self.next_to_start(build_runner).is_some() {
++            for _ in 0..std::mem::take(&mut self.tokens_to_request) {
++                jobserver_helper.request_token();
++            }
++        }
          while self.has_extra_tokens() && !self.pending_queue.is_empty() {
 -            let (unit, job, _) = self.pending_queue.pop().unwrap();
++            let Some(next) = self.next_to_start(build_runner) else { break };
 +            if !memory::allows_another_job(self.active.len()) {
 +                self.waits_for_memory = true;
 +                break;
 +            }
-+            let (unit, mut job, _) = self.pending_queue.pop().unwrap();
++            let (unit, mut job, _) = self.pending_queue.remove(next);
 +            job.settle();
              *self.counts.get_mut(&unit.pkg.package_id()).unwrap() -= 1;
              // Print out some nice progress information.
@@ -18613,7 +18746,30 @@ index a581e11..16bd746 100644
              self.run(&unit, job, build_runner, scope);
          }
  
-@@ -617,20 +692,25 @@ impl<'gctx> DrainState<'gctx> {
+@@ -611,26 +698,48 @@ impl<'gctx> DrainState<'gctx> {
+         self.active.len() < self.tokens.len() + 1
+     }
+ 
++    /// Which job of the pending queue is the next one: the last one, that has the highest priority, unless it would take the
++    /// place of the threads of those that everything else waits for.
++    ///
++    /// There is enough to do besides those at the start of a build, and never enough at the end of it. A quarter of the places
++    /// is kept for them at most: with more, some are empty. This also makes the build need less memory, as fewer crates are
++    /// compiled at the same time.
++    fn next_to_start(&self, build_runner: &BuildRunner<'_, '_>) -> Option<usize> {
++        let jobs = build_runner.bcx.build_config.jobs as usize;
++        let reserved = self.critical.values().map(|threads| threads - 1).sum::<usize>();
++        if self.active.len() + reserved.min(jobs / 4) < jobs {
++            return self.pending_queue.len().checked_sub(1);
++        }
++        self.pending_queue
++            .iter()
++            .rposition(|(unit, job, _)| job.freshness().is_fresh() || self.is_critical(unit))
++    }
++
+     fn handle_event(
+         &mut self,
+         build_runner: &mut BuildRunner<'_, '_>,
          event: Message,
      ) -> Result<(), ErrorToHandle> {
          let warning_handling = build_runner.bcx.gctx.warning_handling()?;
@@ -18646,7 +18802,7 @@ index a581e11..16bd746 100644
                  let mut shell = build_runner.bcx.gctx.shell();
                  shell.print_ansi_stderr(err.as_bytes())?;
                  shell.err().write_all(b"\n")?;
-@@ -680,32 +760,16 @@ impl<'gctx> DrainState<'gctx> {
+@@ -680,32 +789,17 @@ impl<'gctx> DrainState<'gctx> {
                          trace!("end: {:?}", id);
                          self.finished += 1;
                          let unit = self.active.remove(&id).unwrap();
@@ -18676,6 +18832,7 @@ index a581e11..16bd746 100644
 -                                    "warnings are denied by `build.warnings` configuration"
 -                                ))
 -                            }
++                        self.critical.remove(&id);
 +                        let stop_on_warnings = if self.order.is_waiting(id) {
 +                            self.order
 +                                .are_warnings_denied(build_runner, id, warning_handling)
@@ -18689,7 +18846,7 @@ index a581e11..16bd746 100644
                          }
                          unit
                      }
-@@ -727,12 +791,13 @@ impl<'gctx> DrainState<'gctx> {
+@@ -727,12 +821,13 @@ impl<'gctx> DrainState<'gctx> {
                              .insert(build_runner.files().metadata(&unit).unit_id());
                          self.queue.finish(&unit, &artifact);
                      }
@@ -18707,14 +18864,18 @@ index a581e11..16bd746 100644
                              print_always: true,
                          });
                      }
-@@ -779,12 +844,17 @@ impl<'gctx> DrainState<'gctx> {
+@@ -779,12 +874,21 @@ impl<'gctx> DrainState<'gctx> {
          if events.is_empty() {
              loop {
                  self.tick_progress();
 -                self.tokens.truncate(self.active.len() - 1);
 +                // The tokens will be needed as soon as there is memory: they are only asked for once.
 +                if !self.waits_for_memory {
-+                    self.tokens.truncate(self.active.len() - 1);
++                    let used = self.active.len() - 1;
++                    if !self.pending_queue.is_empty() {
++                        self.tokens_to_request += self.tokens.len().saturating_sub(used);
++                    }
++                    self.tokens.truncate(used);
 +                }
                  match self.messages.pop(Duration::from_millis(500)) {
                      Some(message) => {
@@ -18726,7 +18887,7 @@ index a581e11..16bd746 100644
                      None => continue,
                  }
              }
-@@ -817,12 +887,17 @@ impl<'gctx> DrainState<'gctx> {
+@@ -817,12 +921,17 @@ impl<'gctx> DrainState<'gctx> {
          // successful and otherwise wait for pending work to finish if it failed
          // and then immediately return (or keep going, if requested by the build
          // config).
@@ -18746,7 +18907,7 @@ index a581e11..16bd746 100644
                  if let Err(e) = self.spawn_work_if_possible(build_runner, jobserver_helper, scope) {
                      self.handle_error(&mut build_runner.bcx.gctx.shell(), &mut errors, e);
                  }
-@@ -840,13 +915,33 @@ impl<'gctx> DrainState<'gctx> {
+@@ -840,13 +949,33 @@ impl<'gctx> DrainState<'gctx> {
              // don't actually use, and if this happens just relinquish it back
              // to the jobserver itself.
              for event in self.wait_for_events() {
@@ -18780,7 +18941,7 @@ index a581e11..16bd746 100644
          let mut global_stats = GlobalDiagnosticStats::new();
          drop(unused_dependencies::lint_build_results(
              build_runner,
-@@ -924,18 +1019,36 @@ impl<'gctx> DrainState<'gctx> {
+@@ -924,18 +1053,36 @@ impl<'gctx> DrainState<'gctx> {
          new_err: impl Into<ErrorToHandle>,
      ) {
          let new_err = new_err.into();
@@ -18819,19 +18980,24 @@ index a581e11..16bd746 100644
      // This also records CPU usage and marks concurrency; we roughly want to do
      // this as often as we spin on the events receiver (at least every 500ms or
      // so).
-@@ -1010,6 +1123,7 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1010,6 +1157,11 @@ impl<'gctx> DrainState<'gctx> {
          let lock_manager = build_runner.lock_manager.clone();
          let warning_handling = build_runner.bcx.gctx.warning_handling().unwrap_or_default();
  
 +        let is_silent = is_fresh && self.displayed.contains(&displayed_as(build_runner, unit));
++        let is_critical = !is_fresh && self.is_critical(unit);
++        if is_critical && let Some(threads) = super::jobs_if_critical(build_runner, unit) {
++            self.critical.insert(id, threads as usize);
++        }
          let doit = move |diag_dedupe| {
              let state = JobState::new(
                  id,
-@@ -1018,14 +1132,15 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1018,14 +1170,16 @@ impl<'gctx> DrainState<'gctx> {
                  rmeta_required,
                  lock_manager,
                  warning_handling,
 +                is_silent,
++                is_critical,
              );
              state.run_to_finish(job);
          };
@@ -18845,7 +19011,27 @@ index a581e11..16bd746 100644
                  doit(Some(&self.diag_dedupe));
              }
              false => {
-@@ -1078,7 +1193,7 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1034,6 +1188,19 @@ impl<'gctx> DrainState<'gctx> {
+         }
+     }
+ 
++    /// Whether the chain of units that wait for this one is at least half as long as the longest one that is left.
++    ///
++    /// The others can be compiled in any order: a few more seconds for one of them do not make the build any longer.
++    fn is_critical(&self, unit: &Unit) -> bool {
++        let pending = self.pending_queue.iter().map(|(unit, _, _)| unit);
++        let started = pending.chain(self.active.values());
++        let longest = started
++            .map(|unit| self.queue.longest_chain(unit))
++            .fold(self.queue.longest_chain_left(), usize::max);
++        // Costs are only estimates, and the times are not proportional to them.
++        self.queue.longest_chain(unit) * 2 >= longest
++    }
++
+     fn emit_log_messages(
+         &self,
+         unit: &Unit,
+@@ -1078,7 +1245,7 @@ impl<'gctx> DrainState<'gctx> {
          let count = self.warning_count.entry(id).or_default();
          count.total += 1;
          if lint {
@@ -18854,7 +19040,7 @@ index a581e11..16bd746 100644
              // If this is an upstream dep but we *do* want warnings, make sure that they
              // don't fail compilation.
              if unit.is_local() {
-@@ -1102,6 +1217,48 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1102,6 +1269,48 @@ impl<'gctx> DrainState<'gctx> {
          }
      }
  
@@ -18903,7 +19089,7 @@ index a581e11..16bd746 100644
      /// Displays a final report of the warnings emitted by a particular job.
      fn report_warning_count(
          &mut self,
-@@ -1194,7 +1351,11 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1194,7 +1403,11 @@ impl<'gctx> DrainState<'gctx> {
          artifact: Artifact,
          build_runner: &mut BuildRunner<'_, '_>,
      ) -> CargoResult<()> {
@@ -18916,7 +19102,7 @@ index a581e11..16bd746 100644
              self.emit_log_messages(
                  unit,
                  build_runner,
-@@ -1307,6 +1468,15 @@ feature resolver. Try updating to diesel 1.4.8 to fix this error.
+@@ -1307,6 +1520,15 @@ feature resolver. Try updating to diesel 1.4.8 to fix this error.
      }
  }
  
@@ -22647,7 +22833,7 @@ index 0000000..c64d85a
 +    std::env::join_paths(dirs).unwrap_or_else(|_| list.to_os_string())
 +}
 diff --git a/src/tools/cargo/src/compiler/mod.rs b/src/tools/cargo/src/compiler/mod.rs
-index a2e6f37..85871cc 100644
+index a2e6f37..748bc84 100644
 --- a/src/tools/cargo/src/compiler/mod.rs
 +++ b/src/tools/cargo/src/compiler/mod.rs
 @@ -43,9 +43,12 @@ pub(crate) mod layout;
@@ -22738,7 +22924,28 @@ index a2e6f37..85871cc 100644
  /// Generates the warning message used when fallible doc-scrape units fail,
  /// either for rustdoc or rustc.
  fn make_failed_scrape_diagnostic(
-@@ -313,6 +338,7 @@ fn rustc(
+@@ -309,13 +334,33 @@ fn make_failed_scrape_diagnostic(
+ 
+ /// Creates a unit of work invoking `rustc` for building the `unit`.
+ #[tracing::instrument(skip_all)]
++/// How many threads rustc gets for this unit if the rest of the build waits for it, when that is not up to rustc.
++///
++/// It gives the same output with any number of them. The additional ones only run while there is a job to spare.
++fn jobs_if_critical(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> Option<u32> {
++    // Rustc knows by itself what is left to do for the first ones, and the others are not compiled.
++    if unit.profile.incremental
++        || unit.mode.is_run_custom_build()
++        || build_runner.bcx.gctx.get_env_os("RUSTC_JOBS_FRONTEND").is_some()
++    {
++        return None;
++    }
++    let wanted = if unit.mode.is_check() { 4 } else { 6 };
++    let available = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
++    let jobs = wanted.min(available / 2).min(build_runner.bcx.build_config.jobs);
++    (jobs > 1).then_some(jobs)
++}
++
+ fn rustc(
      build_runner: &mut BuildRunner<'_, '_>,
      unit: &Unit,
      exec: &Arc<dyn Executor>,
@@ -22746,7 +22953,12 @@ index a2e6f37..85871cc 100644
  ) -> CargoResult<Work> {
      let mut rustc = prepare_rustc(build_runner, unit)?;
  
-@@ -397,8 +423,39 @@ fn rustc(
++    let critical_jobs = jobs_if_critical(build_runner, unit);
++
+     let name = unit.pkg.name();
+ 
+     let outputs = build_runner.outputs(unit)?;
+@@ -397,8 +442,39 @@ fn rustc(
      if hide_diagnostics_for_scrape_unit {
          output_options.show_diagnostics = false;
      }
@@ -22786,7 +22998,7 @@ index a2e6f37..85871cc 100644
          // Artifacts are in a different location than typical units,
          // hence we must assure the crate- and target-dependent
          // directory is present.
-@@ -455,6 +512,60 @@ fn rustc(
+@@ -455,7 +531,66 @@ fn rustc(
              }
          }
  
@@ -22845,9 +23057,15 @@ index a2e6f37..85871cc 100644
 +        }
 +
          state.running(&rustc);
++        if let Some(jobs) = critical_jobs
++            && state.is_critical()
++        {
++            rustc.env("RUSTC_JOBS_FRONTEND", jobs.to_string());
++        }
          let timestamp = paths::set_invocation_time(&fingerprint_dir)?;
          if let Some(sbom) = sbom {
-@@ -472,50 +583,24 @@ fn rustc(
+             for file in sbom_files {
+@@ -472,50 +607,24 @@ fn rustc(
              }
          }
  
@@ -22916,7 +23134,7 @@ index a2e6f37..85871cc 100644
  
          if let Err(e) = result {
              if let Some(diagnostic) = failed_scrape_diagnostic {
-@@ -806,7 +891,7 @@ where
+@@ -806,7 +915,7 @@ where
      let mut search_path = vec![];
      for dir in paths {
          let dir = get_dynamic_search_path(dir);
@@ -22925,7 +23143,7 @@ index a2e6f37..85871cc 100644
              search_path.push(dir.to_path_buf());
          } else {
              debug!(
-@@ -828,6 +913,22 @@ where
+@@ -828,6 +937,22 @@ where
  /// from build scripts.
  #[tracing::instrument(skip_all)]
  fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<ProcessBuilder> {
@@ -22948,7 +23166,7 @@ index a2e6f37..85871cc 100644
      let gctx = build_runner.bcx.gctx;
      let is_primary = build_runner.is_primary_package(unit);
      let is_workspace = build_runner.bcx.ws.is_member(&unit.pkg);
-@@ -848,7 +949,12 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -848,7 +973,12 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
      }
  
      base.inherit_jobserver(&build_runner.jobserver);
@@ -22962,7 +23180,7 @@ index a2e6f37..85871cc 100644
      add_cap_lints(build_runner.bcx, unit, &mut base);
      if let Some(args) = build_runner.bcx.extra_args_for(unit) {
          base.args(args);
-@@ -890,6 +996,10 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -890,6 +1020,10 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
          base.env("CARGO_TARGET_TMPDIR", tmp.display().to_string());
      }
  
@@ -22973,7 +23191,7 @@ index a2e6f37..85871cc 100644
      // Added last to reduce the risk of RUSTFLAGS or `[lints]` from interfering with
      // `unused_dependencies` tracking
      base.arg("--force-warn=unused_crate_dependencies");
-@@ -1113,6 +1223,7 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1113,6 +1247,7 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      }
  
      Ok(Work::new(move |state| {
@@ -22981,7 +23199,7 @@ index a2e6f37..85871cc 100644
          add_custom_flags(
              &mut rustdoc,
              &build_script_outputs.lock().unwrap(),
-@@ -1504,7 +1615,7 @@ fn build_base_args(
+@@ -1504,7 +1639,7 @@ fn build_base_args(
  
      add_codegen_linker(cmd, build_runner, unit, bcx.gctx.target_applies_to_host()?);
  
@@ -22990,7 +23208,7 @@ index a2e6f37..85871cc 100644
          add_codegen_incremental(cmd, build_runner, unit)
      }
  
-@@ -2019,6 +2130,9 @@ struct OutputOptions {
+@@ -2019,6 +2154,9 @@ struct OutputOptions {
      /// of empty files are not created. If this is None, the output will not
      /// be cached (such as when replaying cached messages).
      cache_cell: Option<(PathBuf, OnceCell<File>)>,
@@ -23000,7 +23218,7 @@ index a2e6f37..85871cc 100644
      /// If `true`, display any diagnostics.
      /// Other types of JSON messages are processed regardless
      /// of the value of this flag.
-@@ -2027,6 +2141,8 @@ struct OutputOptions {
+@@ -2027,6 +2165,8 @@ struct OutputOptions {
      /// cache will be filled with diagnostics from dependencies. When the
      /// cache is replayed without `-vv`, we don't want to show them.
      show_diagnostics: bool,
@@ -23009,7 +23227,7 @@ index a2e6f37..85871cc 100644
      /// Tracks the number of warnings we've seen so far.
      warnings_seen: usize,
      /// Tracks the number of errors we've seen so far.
-@@ -2036,8 +2152,6 @@ struct OutputOptions {
+@@ -2036,8 +2176,6 @@ struct OutputOptions {
  impl OutputOptions {
      fn for_dirty(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let path = build_runner.files().message_cache_path(unit);
@@ -23018,7 +23236,7 @@ index a2e6f37..85871cc 100644
          let cache_cell = Some((path, OnceCell::new()));
  
          let show_diagnostics = true;
-@@ -2047,12 +2161,22 @@ impl OutputOptions {
+@@ -2047,12 +2185,22 @@ impl OutputOptions {
          OutputOptions {
              format,
              cache_cell,
@@ -23041,7 +23259,7 @@ index a2e6f37..85871cc 100644
      fn for_fresh(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let cache_cell = None;
  
-@@ -2065,7 +2189,9 @@ impl OutputOptions {
+@@ -2065,7 +2213,9 @@ impl OutputOptions {
          OutputOptions {
              format,
              cache_cell,
@@ -23051,7 +23269,7 @@ index a2e6f37..85871cc 100644
              warnings_seen: 0,
              errors_seen: 0,
          }
-@@ -2122,7 +2248,15 @@ fn on_stderr_line(
+@@ -2122,7 +2272,15 @@ fn on_stderr_line(
          // Check if caching is enabled.
          if let Some((path, cell)) = &mut options.cache_cell {
              // Cache the output, which will be replayed later when Fresh.
@@ -23068,7 +23286,7 @@ index a2e6f37..85871cc 100644
              debug_assert!(!line.contains('\n'));
              f.write_all(line.as_bytes())?;
              f.write_all(&[b'\n'])?;
-@@ -2146,7 +2280,9 @@ fn on_stderr_line_inner(
+@@ -2146,7 +2304,9 @@ fn on_stderr_line_inner(
      // something like that), so skip over everything that doesn't look like a
      // JSON message.
      if !line.starts_with('{') {
@@ -23079,7 +23297,7 @@ index a2e6f37..85871cc 100644
          return Ok(true);
      }
  
-@@ -2175,7 +2311,9 @@ fn on_stderr_line_inner(
+@@ -2175,7 +2335,9 @@ fn on_stderr_line_inner(
          for item in &report.future_incompat_report {
              count_diagnostic(&*item.diagnostic.level, options);
          }
@@ -23090,7 +23308,7 @@ index a2e6f37..85871cc 100644
          return Ok(true);
      }
  
-@@ -2391,7 +2529,9 @@ fn on_stderr_line_inner(
+@@ -2391,7 +2553,9 @@ fn on_stderr_line_inner(
              "obtained unused externs list from rustc: `{:?}`",
              uext.unused_extern_names
          );
@@ -23101,7 +23319,7 @@ index a2e6f37..85871cc 100644
          return Ok(true);
      }
  
-@@ -2585,36 +2725,47 @@ fn replay_output_cache(
+@@ -2585,36 +2749,47 @@ fn replay_output_cache(
  ) -> Work {
      let target = target.clone();
      Work::new(move |state| {
@@ -25724,13 +25942,17 @@ index 071c3b9..0faa64e 100644
          &self,
          dep: &Dependency,
 diff --git a/src/tools/cargo/src/util/dependency_queue.rs b/src/tools/cargo/src/util/dependency_queue.rs
-index 1f5aebe..e2f9a9a 100644
+index 1f5aebe..1e8c058 100644
 --- a/src/tools/cargo/src/util/dependency_queue.rs
 +++ b/src/tools/cargo/src/util/dependency_queue.rs
-@@ -36,6 +36,10 @@ pub struct DependencyQueue<N: Hash + Eq, E: Hash + Eq, V> {
+@@ -36,6 +36,14 @@ pub struct DependencyQueue<N: Hash + Eq, E: Hash + Eq, V> {
  
      /// An expected cost for building this package. Used to determine priority.
      cost: HashMap<N, usize>,
++
++    /// The cost of the longest chain of packages that starts with this one, each waiting for the one before: whatever is done
++    /// side by side, the build cannot take less than that.
++    longest_chain: HashMap<N, usize>,
 +
 +    /// When each package was queued. It decides between those of the same priority, which otherwise come in an order that
 +    /// changes from one run to the next.
@@ -25738,15 +25960,16 @@ index 1f5aebe..e2f9a9a 100644
  }
  
  impl<N: Hash + Eq, E: Hash + Eq, V> Default for DependencyQueue<N, E, V> {
-@@ -52,6 +56,7 @@ impl<N: Hash + Eq, E: Hash + Eq, V> DependencyQueue<N, E, V> {
+@@ -52,6 +60,8 @@ impl<N: Hash + Eq, E: Hash + Eq, V> DependencyQueue<N, E, V> {
              reverse_dep_map: HashMap::default(),
              priority: HashMap::default(),
              cost: HashMap::default(),
++            longest_chain: HashMap::default(),
 +            rank: HashMap::default(),
          }
      }
  }
-@@ -92,6 +97,7 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
+@@ -92,6 +102,7 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
                  .insert(key.clone());
          }
          self.dep_map.insert(key.clone(), (my_dependencies, value));
@@ -25754,7 +25977,52 @@ index 1f5aebe..e2f9a9a 100644
          self.cost.insert(key, cost);
      }
  
-@@ -155,7 +161,7 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
+@@ -110,6 +121,11 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
+                 (n, total_cost)
+             })
+             .collect();
++        let mut longest_chain = HashMap::default();
++        for key in self.dep_map.keys() {
++            self.find_longest_chain(key, &mut longest_chain);
++        }
++        self.longest_chain = longest_chain;
+ 
+         /// Creates a flattened reverse dependency list. For a given key, finds the
+         /// set of nodes which depend on it, including transitively. This is different
+@@ -145,6 +161,32 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
+         }
+     }
+ 
++    fn find_longest_chain(&self, key: &N, found: &mut HashMap<N, usize>) -> usize {
++        if let Some(&cost) = found.get(key) {
++            return cost;
++        }
++        let dependents = self.reverse_dep_map.get(key).into_iter().flat_map(|it| it.values());
++        let after = dependents
++            .flatten()
++            .map(|dependent| self.find_longest_chain(dependent, found))
++            .max()
++            .unwrap_or(0);
++        let cost = self.cost[key] + after;
++        found.insert(key.clone(), cost);
++        cost
++    }
++
++    /// The cost of all that has to be done one after the other from this package on.
++    pub fn longest_chain(&self, key: &N) -> usize {
++        self.longest_chain[key]
++    }
++
++    /// The same, for the package that has the longest one among those that are not dequeued yet. Zero if there are none.
++    pub fn longest_chain_left(&self) -> usize {
++        let chains = self.dep_map.keys().map(|key| self.longest_chain[key]);
++        chains.max().unwrap_or(0)
++    }
++
+     /// Dequeues a package that is ready to be built.
+     ///
+     /// A package is ready to be built when it has 0 un-built dependencies. If
+@@ -155,7 +197,7 @@ impl<N: Hash + Eq + Clone, E: Eq + Hash + Clone, V> DependencyQueue<N, E, V> {
              .iter()
              .filter(|(_, (deps, _))| deps.is_empty())
              .map(|(key, _)| (key.clone(), self.priority[key]))
@@ -25763,6 +26031,30 @@ index 1f5aebe..e2f9a9a 100644
          let (_, data) = self.dep_map.remove(&key).unwrap();
          Some((key, data, priority))
      }
+@@ -251,4 +293,23 @@ mod test {
+         q.finish(&4, &());
+         assert_eq!(q.dequeue(), None);
+     }
++
++    #[test]
++    fn longest_chain() {
++        let mut q = DependencyQueue::new();
++
++        q.queue(1, (), vec![], 1);
++        q.queue(2, (), vec![(1, ())], 5);
++        q.queue(3, (), vec![(1, ())], 2);
++        q.queue(4, (), vec![(2, ()), (3, ())], 1);
++        q.queue_finished();
++
++        assert_eq!(q.longest_chain(&4), 1);
++        assert_eq!(q.longest_chain(&3), 3);
++        assert_eq!(q.longest_chain(&2), 6);
++        assert_eq!(q.longest_chain(&1), 7);
++        assert_eq!(q.longest_chain_left(), 7);
++        assert_eq!(q.dequeue(), Some((1, (), 10)));
++        assert_eq!(q.longest_chain_left(), 6);
++    }
+ }
 diff --git a/src/tools/cargo/src/util/flock.rs b/src/tools/cargo/src/util/flock.rs
 index 14a2fde..06ce7ce 100644
 --- a/src/tools/cargo/src/util/flock.rs
@@ -26138,10 +26430,10 @@ index 5f59a7f..49d20d9 100644
                  features,
 diff --git a/src/tools/cargo/tests/testsuite/check_order.rs b/src/tools/cargo/tests/testsuite/check_order.rs
 new file mode 100644
-index 0000000..d452087
+index 0000000..38deb91
 --- /dev/null
 +++ b/src/tools/cargo/tests/testsuite/check_order.rs
-@@ -0,0 +1,495 @@
+@@ -0,0 +1,497 @@
 +//! Tests for the order of what `cargo check` displays, although it doesn't wait for the end of a unit to start the next ones.
 +//! See `compiler::job_queue::order`.
 +//!
@@ -26450,7 +26742,8 @@ index 0000000..d452087
 +        .run();
 +}
 +
-+/// The two others were checked in the meantime: this isn't lost, but the reason of the failure comes first.
++/// The two others were checked in the meantime: this isn't lost, but the reason of the failure comes first. Cargo may say that
++/// it is waiting for them.
 +#[cargo_test]
 +fn dependency_fails() {
 +    let slow = Slow::new();
@@ -26464,6 +26757,7 @@ index 0000000..d452087
 +[ERROR] unused `Result` that must be used
 +...
 +[ERROR] could not compile `low` (lib) due to 1 previous error[..]
++...
 +[CHECKING] mid v0.0.1 ([ROOT]/foo/mid)
 +[WARNING] unused variable: `in_mid`
 +...

@@ -1,37 +1,47 @@
-# Où en est le travail (30 décembre 2026, 19 h 45)
+# Où en est le travail (30 décembre 2026, 22 h 20)
 
-**÷ 4 est atteint pour le cas le plus courant sur une grosse crate, une ligne de plus. Le reste est entre ÷ 1,4 et ÷ 3.** Rien n'est installé chez l'utilisateur.
-Ces mesures sont celles d'une version **non optimisée** ; la chaîne optimisée du même code (`uni-v2`, PGO et BOLT) est en construction.
+**÷ 4 est atteint pour une ligne de plus dans une grosse crate, et presque à froid (÷ 3,8). Un build à froid de nombreuses crates est à ÷ 2,7, avec moins de CPU et moins de RAM.** Rien n'est installé chez l'utilisateur.
 
 ## En bref
 - Tout est sur la branche **`uni`** : `patches/uni.patch`, un seul correctif sur les sources officielles. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
+- Dernière chaîne optimisée (PGO, ThinLTO, BOLT) mesurée : `uni-v3`. `uni-v5`, en construction, y ajoute un correctif d'affichage et le dernier Cargo (`w11`), mesuré ici avec `uni-v3`.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
 
-## Mesures (`w5`, contre le rustc de l'utilisateur)
-Sur `ows`, les deux chaînes en alternance. Une grosse crate de 106 000 lignes, rustc seul :
+## Mesures, contre le rustc de l'utilisateur
+Sur `ows` (8 cœurs rapides et 12 lents). Les temps varient de 5 à 10 % d'un passage à l'autre, et la fréquence du processeur de 20 % dans la journée : les deux chaînes sont mesurées l'une après l'autre.
 
-| | Temps | CPU | Instructions | RAM |
+| Grosse crate de 106 000 lignes, rustc seul | Temps | CPU | Instructions | RAM |
 |---|---|---|---|---|
-| à froid | 61,4 → 21,4 s (÷ 2,9) | 90 → 72 s | 481 → 356 G | 3 508 → 3 378 Mo |
-| **une ligne de plus** | 16,4 → 4,1 s (**÷ 4,0**) | 18,7 → 7,1 s | 99 → 36 G | 2 526 → 1 182 Mo |
-| une constante | 7,9 → 3,8 s (÷ 2,1) | 8,0 → 6,3 s | 41 → 30 G | 1 804 → 1 092 Mo |
-| un appel générique de plus | 17,8 → 7,2 s (÷ 2,5) | 26,4 → 17,3 s | 148 → 89 G | 2 752 → 2 077 Mo |
-| rien (lignes vides) | 7,2 → 2,7 s (÷ 2,7) | 7,1 → 4,5 s | 37 → 22 G | 1 686 → 803 Mo |
-| `check` à froid | 31,7 → 14,3 s (÷ 2,2) | 31 → **37 s** | 167 → 165 G | 2 078 → **2 210 Mo** |
-| `check`, une ligne de plus | 9,2 → 3,5 s (÷ 2,6) | 9,2 → 4,9 s | 51 → 25 G | 1 469 → 943 Mo |
+| à froid | 67,0 → 17,8 s (**÷ 3,8**) | 96 → 59 s | 479 → 265 G | 3 419 → 3 272 Mo |
+| **une ligne de plus** | 14,4 → 3,6 s (**÷ 4,0**) | 17,1 → 6,3 s | 99 → 28 G | 2 526 → 1 111 Mo |
+| une constante | 7,8 → 3,2 s (÷ 2,4) | 7,9 → 5,5 s | 41 → 23 G | 1 794 → 1 038 Mo |
+| un appel générique de plus | 17,7 → 6,1 s (÷ 2,9) | 26,6 → 14,6 s | 145 → 69 G | 2 775 → 1 999 Mo |
+| rien (lignes vides) | 6,4 → 2,4 s (÷ 2,7) | 6,4 → 3,8 s | 37 → 18 G | 1 687 → 761 Mo |
+| `check` à froid | 45,2 → 12,6 s (÷ 3,6) | 44 → 30 s | 167 → 120 G | 2 070 → **2 160 Mo** |
+| `check`, une ligne de plus | 9,8 → 3,0 s (÷ 3,3) | 9,8 → 4,1 s | 51 → 19 G | 1 471 → 907 Mo |
 
-`hub`, un projet de nombreuses crates, tous les processus :
-
-| | Temps | CPU | RAM de pointe |
+| `hub`, 300 crates, tous les processus | Temps | CPU | RAM de pointe |
 |---|---|---|---|
-| build à froid | 33,3 → 20,2 s (÷ 1,6) | 297 → 210 s | 1 648 → 1 701 Mo |
-| après une modification | 1,35 → 0,81 s (÷ 1,7) | 2,1 → 0,9 s | 806 → 304 Mo |
-| `check` à froid | 19,8 → 13,7 s (÷ 1,4) | 164 → 142 s | 1 496 → 1 451 Mo |
-| `check` après une modification | 0,69 → 0,36 s (÷ 1,9) | 1,0 → 0,4 s | 135 → 114 Mo |
+| build à froid | 33,6 → 12,6 s (÷ 2,7) | 305 → 190 s | 1 755 → 1 470 Mo |
+| après une modification | 1,35 → 0,74 s (÷ 1,8) | 2,1 → 0,8 s | 890 → 330 Mo |
+| `check` à froid | 17,9 → 8,9 s (÷ 2,0) | 154 → 119 s | 1 400 → 1 290 Mo |
+| `check` après une modification | 0,70 → 0,31 s (÷ 2,3) | 1,0 → 0,3 s | 130 → 98 Mo |
 
-- La RAM à froid est celle de `pointe.py` (100 fois par seconde), en moyenne sur 2 ou 3 passages qui varient de 5 à 9 %. `bench.py`, dix fois moins fin, se trompait de 17 %.
-- **Le premier build d'un worktree neuf** part de ce que son voisin a compilé : `hub` 49 → 0,24 s, et un gros espace de travail 346 → 5 s, les mêmes exécutables à l'octet près (un passage, machine chargée).
+Un second projet, dont une partie en natif, qui occupe tous les cœurs : 154 → 107 s à froid (÷ 1,4), 8 125 → 6 707 Mo.
+
+**Avec la configuration de l'utilisateur** (sccache et mold, `reel.py`), sur `hub` :
+
+| | Aujourd'hui | `uni-v3` |
+|---|---|---|
+| dossier neuf, caches vides | 32,6 s | 14,7 s (÷ 2,2) |
+| **autre dossier, caches pleins** | 21,1 s | 4,0 s (**÷ 5,3**) |
+| après une modification | 1,32 s | 0,73 s (÷ 1,8) |
+| `check` après une modification | 0,67 s | 0,26 s (÷ 2,6) |
+| premier build d'un worktree git neuf (un passage, machine chargée) | 49 s | 0,24 s |
+
+- La RAM de pointe est celle de `pointe.py` (100 fois par seconde), en moyenne sur 2 passages qui varient de 5 à 9 %. `bench.py`, dix fois moins fin, se trompait de 17 %.
+- jemalloc ouvre jusqu'à 80 réserves de mémoire. Limité à 2 (`narenas:2`, dans `final.sh` et `x.sh`), une grosse dépendance passe de 3,5 à 2,1 Go sans être plus lente.
 
 ## Ce que fait chaque partie
 | Partie | Idée | Où |
@@ -49,7 +59,12 @@ Sur `ows`, les deux chaînes en alternance. Une grosse crate de 106 000 lignes, 
 Avec plusieurs fils, le rustc officiel ne donne pas toujours les mêmes octets, ni les messages dans le même ordre. Ici le fil principal fait **tout, dans le même ordre qu'avec un seul fil**. Des fils d'appoint, les
 « aides », exécutent d'avance les requêtes dont il aura besoin. Dès que l'une d'elles va laisser une trace (message, définition, valeur prise à une autre requête), elle abandonne, et le fil principal refait ce travail.
 
-4 fils d'office pour le premier build incrémental d'une crate, et pour la recompilation des grosses (graphe de plus de 32 Mo). `RUSTC_JOBS_FRONTEND=n` force. Ce que font les aides, dans l'ordre :
+Combien de fils, sans rien régler (`RUSTC_JOBS_FRONTEND=n` force) :
+- 6 pour le premier build incrémental d'une crate, 4 pour `check` et pour recompiler une grosse crate (graphe de plus de 32 Mo), un seul sinon ;
+- pour les dépendances, c'est Cargo qui choisit : 6 fils pour celles que tout le reste attend, celles dont la chaîne d'attente fait au moins la moitié de la plus longue. Il leur garde un quart des places. Sinon
+  elles compilaient sur un seul cœur au milieu de vingt autres : `syn` mettait 4 s au lieu de 0,65. C'est aussi ce qui fait baisser la RAM à froid.
+
+Ce que font les aides, dans l'ordre :
 1. Elles lisent et analysent les fichiers des modules : la session précédente a noté lesquels.
 2. Elles abaissent les éléments vers le HIR, en partant de la fin.
 3. Elles vérifient les fonctions, puis calculent le code mort et l'ensemble atteignable.
@@ -63,17 +78,19 @@ d'une fonction, qui servait à répartir le code, est arrondi. Avant, les deux f
 ## Vérifié
 | Essai | Version | Résultat |
 |---|---|---|
-| `tests/ui` | `w1` | 22 129 passés, 2 échecs connus : un type aligné sur 512 Mo, et `nofile-limit.rs`, dû à mold |
-| `tests/incremental`, `codegen-units`, `mir-opt` | `w1` | 636 passés, 1 échec attendu (`function_interfaces.rs`) |
-| Suite de Cargo | `w1` | 4 276 passés, 5 échecs connus |
-| Essais unitaires de rustc | `w1` | 299 passés, 6 échecs : corrigés ensuite, **pas encore repassés** |
-| 1 fil contre 4, 18 259 programmes (`essais/fils/fils.py`) | `w4` | 9 différences, toutes le numéro d'un `allocN` ; corrigées dans `w5`, 0 sur 400 essais ciblés |
+| `tests/ui` | **`uni-v3`** | 22 129 passés, 2 échecs connus : un type aligné sur 512 Mo, et `E0152`, où l'essai ne reconnaît pas le dossier de la chaîne |
+| `tests/incremental`, `codegen-units`, `mir-opt` | **`uni-v3`** | 635 passés, 1 échec attendu (`function_interfaces.rs`), 1 dû à la numérotation des allocations, corrigé ensuite (`w9` : 636 passés) |
+| Suite de Cargo | `w11` | 4 276 passés, 5 échecs connus, 1 essai à nous qui dépendait de la vitesse, corrigé |
+| Essais unitaires de rustc | `w8` | 305 passés |
+| 1 fil contre 4, 18 261 programmes (`essais/fils/fils.py`) | `w8` | **0 différence**, messages et octets |
+| Toutes les crates d'un vrai projet, 1 fil contre 6 (`essais/fils/projet.py`) | `w5`, `w8` | build : 1 462 fichiers identiques sur 1 473, les 11 autres changent aussi avec un seul fil. `check` : 512 sur 512, et 592 sur 592 |
 | Grosse crate après 6 modifications contre un build à froid (`valide.sh`) | `w1` | 0 unité différente sur 199, métadonnées comprises |
 | Code qui bouge (`essais/positions`) | `w4` | 518 modifications, faites puis défaites : 0 différence, débogage compris |
-| `coupure.py`, `semis.py` avec magasin | `w4` | 87 sur 87, 61 sur 61 |
+| `coupure.py`, `semis.py`, `magasin.py`, `relier.py` | `w11` | 87, 61, 46 et 122 cas, 0 échec |
 | Plantages et blocages (`martele.sh`) | `w4` | 370 constructions à froid : aucun |
+| Clippy et rustdoc sur `hub` (`essais/outils-reels.py`) | `uni-v2` | mêmes messages ; 1 517 pages identiques sur 1 522, les autres citent la version ou l'ordre des crates |
 
-**Pas encore fait** : clippy et rustdoc sur de vrais projets, `tests/run-make`, les suites sur la chaîne optimisée.
+**Pas encore fait** : `tests/run-make`, et les suites sur `uni-v5`.
 
 ## Bugs trouvés aujourd'hui dans le frontal spéculatif, tous corrigés
 Aucun n'a été installé chez l'utilisateur. Ils disent où regarder la prochaine fois.
@@ -85,15 +102,17 @@ Aucun n'a été installé chez l'utilisateur. Ils disent où regarder la prochai
 ## Limites connues
 - Un script de construction qui lit sans le dire un fichier du projet, ou une macro qui parcourt tout l'environnement, peut donner un résultat périmé au magasin ou au semis.
 - Un `.rmeta` incrémental peut garder l'ancienne empreinte d'un fichier source quand seule sa fin a changé. Le rustc officiel fait pareil, plus souvent.
-- `check` à froid d'une grosse crate : 18 % de CPU en plus et 6 % de RAM en plus, pour 2,2 fois moins de temps.
+- Après une modification, une même chaîne de texte peut se trouver deux fois dans un programme. Il se comporte pareil.
+- `check` à froid d'une grosse crate : 4 % de RAM en plus.
 
 ## À faire ensuite
-1. Mesurer et vérifier `uni-v2`, puis proposer une installation à l'utilisateur.
-2. Ce qui reste sur un seul fil dans une recompilation, 1,3 s sur 3,8 : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s). Le profil est plat.
-3. À froid, sur `hub` : supprimer du travail entier, aucune crate ne dépasse 4 % du CPU.
+1. Vérifier `uni-v5`, puis proposer une installation à l'utilisateur.
+2. Ce qui reste sur un seul fil dans une recompilation : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s). Le profil est plat.
+3. Après une modification de `hub`, 0,74 s : 0,08 s de Cargo, 0,32 s pour la crate, 0,30 s pour relier quatre exécutables. Les relier en même temps ne gagne que 0,04 s et triple la RAM.
 
 ## Mesurer et chercher
 - `perf-fleet.sh <chaîne> <modif>` puis `frise.py` : ce que fait le fil principal, dixième de seconde par dixième, et si les autres travaillent. `fonctions.py <début> <fin>` détaille un moment. C'est ce qui a trouvé presque tous les gains du jour.
+- `charge.py <config> <projet>` : à froid, les cœurs occupés et les crates en cours à chaque seconde.
 - `abandons.sh <modif>` : pourquoi les aides abandonnent. `essais/fils/ecart.py <chaîne> <programme>` : seulement les lignes de messages qui changent.
 - Toujours alterner les deux chaînes : la fréquence du processeur a varié de 20 % dans l'après-midi.
 

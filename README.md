@@ -3,9 +3,9 @@
 Patches that make `rustc` and `cargo` **1.100.1** compile faster while asking for less CPU and memory, without changing what the language
 accepts or what programs do. The goal is 4 times less waiting on real projects.
 
-> **Status: work in progress, nothing to install yet.** In a crate of 106,000 lines, a build after adding one line takes 4.1 s instead of 16.4 s,
-> with less than half of the CPU time and of the memory. Other cases are between 1.4 and 3 times faster. These are the figures of a build without
-> profile-guided optimization. See [docs/ETAT.md](docs/ETAT.md) (in French) for what is measured, what is not, and what comes next.
+> **Status: work in progress, nothing to install yet.** In a crate of 106,000 lines, a build after adding one line takes 3.6 s instead of 14.4 s,
+> with less than half of the CPU time and of the memory, and one from scratch 17.8 s instead of 67. A project of 300 crates builds in 12.6 s instead
+> of 33.6. Other cases are between 1.4 and 3.6 times faster. See [docs/ETAT.md](docs/ETAT.md) (in French) for what is measured, what is not, and what comes next.
 
 ## What the patches do
 
