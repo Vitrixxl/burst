@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 06:16:20 +0100
+Subject: [PATCH] =?UTF-8?q?Graphe=20de=20d=C3=A9pendances=20:=20la=20table?=
+ =?UTF-8?q?=20ne=20garde=20plus=20les=20places=20des=20n=C5=93uds=20dispar?=
+ =?UTF-8?q?us,=20sinon=20elle=20se=20remplit=20et=20la=20recherche=20ne=20?=
+ =?UTF-8?q?finit=20plus?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_middle/src/dep_graph/store.rs  | 34 ++++++++++-
+ .../rustc_middle/src/dep_graph/store/tests.rs | 61 +++++++++++++++++++
+ 2 files changed, 94 insertions(+), 1 deletion(-)
+ create mode 100644 compiler/rustc_middle/src/dep_graph/store/tests.rs
+
+diff --git a/compiler/rustc_middle/src/dep_graph/store.rs b/compiler/rustc_middle/src/dep_graph/store.rs
+index 9f2c69e..43fec4c 100644
+--- a/compiler/rustc_middle/src/dep_graph/store.rs
++++ b/compiler/rustc_middle/src/dep_graph/store.rs
+@@ -19,6 +19,9 @@ use rustc_data_structures::memmap::MmapMut;
+ use super::serialized::SerializedDepNodeIndex;
+ use super::{DepKind, DepNode};
+ 
++#[cfg(test)]
++mod tests;
++
+ const MAGIC: u64 = u64::from_le_bytes(*b"RSDGbase");
+ 
+ /// The header is that many `u64`s, see [`Layout::header`].
+@@ -200,6 +203,23 @@ impl NodeStore {
+             layout.edges_len = edges_len;
+         }
+ 
++        // The nodes that are gone, and those that moved to the index of another one, have left slots behind. They would
++        // add up from file to file, until the table is full and a search never ends.
++        let clean_table = self.mapped.then(|| {
++            let mut table = vec![0u32; layout.slots];
++            for index in indices() {
++                let kind = self.kind(index);
++                if kind != DepKind::Null && kind != DepKind::SideEffect {
++                    let mut slot = self.first_slot(&self.node(index));
++                    while table[slot] != 0 {
++                        slot = (slot + 1) & (layout.slots - 1);
++                    }
++                    table[slot] = index.as_u32() + 1;
++                }
++            }
++            table
++        });
++
+         let file = File::create(path)?;
+         file.set_len(layout.total() as u64)?;
+         let mut file = BufWriter::with_capacity(256 * 1024, file);
+@@ -211,12 +231,24 @@ impl NodeStore {
+             (layout.kinds(), layout.len * KIND_SIZE),
+             (layout.keys(), layout.len * KEY_SIZE),
+             (layout.values(), layout.len * VALUE_SIZE),
+-            (layout.table(), layout.slots * SLOT_SIZE),
+         ] {
+             file.seek(SeekFrom::Start(start as u64))?;
+             file.write_all(&self.block[start..start + size])?;
+         }
+ 
++        file.seek(SeekFrom::Start(layout.table() as u64))?;
++        match &clean_table {
++            Some(table) => {
++                for slot in table {
++                    file.write_all(&slot.to_ne_bytes())?;
++                }
++            }
++            None => {
++                let start = layout.table();
++                file.write_all(&self.block[start..start + layout.slots * SLOT_SIZE])?;
++            }
++        }
++
+         file.seek(SeekFrom::Start(layout.edge_lists() as u64))?;
+         match &moved_lists {
+             Some((lists, _)) => file.write_all(lists)?,
+diff --git a/compiler/rustc_middle/src/dep_graph/store/tests.rs b/compiler/rustc_middle/src/dep_graph/store/tests.rs
+new file mode 100644
+index 0000000..a31179e
+--- /dev/null
++++ b/compiler/rustc_middle/src/dep_graph/store/tests.rs
+@@ -0,0 +1,61 @@
++use std::fs::{self, File};
++
++use rustc_data_structures::fingerprint::Fingerprint;
++
++use super::{NodeStore, SerializedDepNodeIndex};
++use crate::dep_graph::{DepKind, DepNode};
++
++const NODES: usize = 20_000;
++
++fn node(n: u64) -> DepNode {
++    let key = Fingerprint::new(n.wrapping_mul(0x9E37_79B9_7F4A_7C15), n);
++    DepNode { kind: DepKind::typeck_root, key_fingerprint: key.into() }
++}
++
++fn insert(store: &mut NodeStore, index: usize, n: u64) {
++    let index = SerializedDepNodeIndex::from_usize(index);
++    let edges = [n as u8; 3];
++    store.insert(index, node(n), Fingerprint::new(n, 1), 1, 3, |to| to.copy_from_slice(&edges));
++}
++
++/// A graph whose nodes keep being replaced, at the same indices, by the changes to a base that is then written again: the
++/// table must not fill up with what is gone.
++#[test]
++fn table_does_not_fill_up() {
++    let path = std::env::temp_dir().join(format!("rustc-dep-graph-store-{}", std::process::id()));
++    let mut next = NODES as u64;
++    let mut content: Vec<u64> = (0..next).collect();
++    let mut store = NodeStore::new(NODES, NODES * 3);
++    for (index, &n) in content.iter().enumerate() {
++        insert(&mut store, index, n);
++    }
++    store.finish_inserting(NODES);
++
++    for round in 0..40 {
++        store.write(&path, round).unwrap();
++        store = NodeStore::open(File::open(&path).unwrap(), round).unwrap();
++        let used = (0..store.layout.slots).filter(|&slot| store.slot(slot).is_some()).count();
++        assert_eq!(used, NODES);
++
++        let changed = (round as usize % 8..NODES).step_by(8);
++        for index in changed.clone() {
++            store.remove(SerializedDepNodeIndex::from_usize(index));
++        }
++        store.reserve(NODES, NODES);
++        for index in changed {
++            insert(&mut store, index, next);
++            content[index] = next;
++            next += 1;
++        }
++        store.finish_inserting(NODES);
++
++        for (index, &n) in content.iter().enumerate() {
++            let index = SerializedDepNodeIndex::from_usize(index);
++            assert_eq!(store.find(&node(n)), Some(index));
++            assert_eq!(store.value(index), Fingerprint::new(n, 1));
++            assert_eq!(store.raw_edges(store.edge_list(index)), &[n as u8; 3]);
++        }
++        assert_eq!(store.find(&node(u64::MAX)), None);
++    }
++    fs::remove_file(&path).unwrap();
++}

@@ -33,9 +33,9 @@ Premier jour, arrêté par l'utilisateur : trop de calcul sur ses machines en jo
 Le premier jour, une « régression » de `cargo check` annoncée d'après le CPU n'existait pas : c'était la charge des autres. D'où la règle des instructions.
 
 ## À faire, dans l'ordre
-1. **Corriger le LTO** : une bibliothèque compilée sans optimisation puis liée avec `-Clto` échoue sans doute (« failed to get bitcode »), car Cranelift ne met pas de
-   bitcode dans les rlib. Piste : dans `HybridBackend::is_eligible`, refuser si `cg.embed_bitcode` est vrai (Cargo passe `-C embed-bitcode=no` quand il n'y a pas de LTO).
-   Vérifier avec l'essai officiel `tests/run-make/reproducible-build-2`. Ajouter ce cas à `juste`.
+1. **LTO : correctif écrit (`c4596cf`), en cours d'essai.** Une bibliothèque qui doit contenir du bitcode passe par LLVM (`needs_llvm`, avec la condition même de LLVM,
+   `need_bitcode_in_object`), et non dans `is_eligible` : sans l'option de Cargo `-C embed-bitcode=no`, tout `rustc` lancé à la main aurait quitté Cranelift, donc `faux.sh` ne
+   l'aurait plus essayé. `juste.sh` a deux essais LTO de plus et dit quel moteur a servi. Reste l'essai officiel `tests/run-make/reproducible-build-2`.
 2. **Mesurer `h4`** contre `tc/base` : `alterne.sh v4 1 hub dev,dev-inc,check,check-inc base h4`. Instructions et RAM d'abord.
 3. **Valider puis intégrer** `coupure`, puis `incremental`, chacune avec l'ordre donné dans sa note. Une à la fois, essais entre les deux.
 4. **PGO et BOLT** (`final`) une fois les branches réunies : c'est le gain le plus sûr, partout, en CPU aussi.
