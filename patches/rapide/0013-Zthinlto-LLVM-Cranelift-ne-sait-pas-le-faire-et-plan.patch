@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rustc-rapide <rustc-rapide@localhost>
+Date: Wed, 30 Dec 2026 06:27:13 +0100
+Subject: [PATCH] -Zthinlto : LLVM, Cranelift ne sait pas le faire et plantait
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ compiler/rustc_interface/src/hybrid.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
+index 2a404d3..4e15c97 100644
+--- a/compiler/rustc_interface/src/hybrid.rs
++++ b/compiler/rustc_interface/src/hybrid.rs
+@@ -224,6 +224,7 @@ impl HybridBackend {
+             && opts.optimize == OptLevel::No
+             && matches!(cg.lto, LtoCli::Unspecified | LtoCli::No)
+             && !cg.linker_plugin_lto.enabled()
++            && unstable.thinlto != Some(true)
+             && cg.instrument_coverage() == InstrumentCoverage::No
+             && !cg.profile_generate.enabled()
+             && cg.profile_use.is_none()
