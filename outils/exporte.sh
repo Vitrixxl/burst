@@ -18,6 +18,8 @@ for n in pgo incremental coupure; do [ -f "$W/reprise/$n.md" ] && cp "$W/reprise
 cd "$ici"
 # L'adresse de la machine n'a rien à faire dans la signature
 find patches outils -name '*.patch' -exec sed -i -E 's/^From: .*<[^>]*>$/From: rustc-rapide <rustc-rapide@localhost>/' {} +
-L=$(git ls-files -co --exclude-standard); [ -f local.sed ] && sed -i -f local.sed $(grep -lIE . $L)
-if grep -nIiE -f local.interdit $L; then echo "REFUSÉ : ces lignes ne doivent pas être publiées"; exit 1; fi
+# Un fichier disparu ferait échouer grep, donc passer le contrôle : seulement ceux qui existent, et tout autre code que « rien trouvé » est un refus
+L=$(git ls-files -co --exclude-standard | while read -r x; do [ -f "$x" ] && echo "$x"; done); [ -f local.sed ] && sed -i -f local.sed $(grep -lIE . $L)
+r=0; grep -nIiE -f local.interdit $L || r=$?
+[ $r = 1 ] || { echo "REFUSÉ : ces lignes ne doivent pas être publiées (ou le contrôle a échoué, code $r)"; exit 1; }
 echo "propre : $(wc -l <<< "$L") fichiers, $(du -ch $L | tail -1 | cut -f1)"; cat patches/departs
