@@ -32,7 +32,7 @@ Une crate y démarre dès les métadonnées de ses dépendances, donc parfois av
 - Les messages des crates suivantes sortaient après l'erreur. Le Cargo officiel ne les aurait pas lancées. Elles se taisent maintenant, et la commande suivante affiche ce qu'elles avaient à dire.
 - Cargo attendait la fin de ces crates : avec une petite crate fausse devant une grosse, la main était rendue après 6 à 7 s au lieu de 0,5 s. Leur rustc est maintenant interrompu, et rend d'abord ses jetons : 0,23 s. Vrai aussi avec `--keep-going`, que rust-analyzer utilise, et sous un `make`.
 - Vérifié sur `c12`, qui réunit le générateur, l'ordre de lancement et ces corrections : messages identiques à l'officiel dans 4 modes ; `essais/jetons.py`, 10 builds, tous les jetons rendus ; `coupure` 87 cas, `faux` 160 sur 160, 80 constructions sans plantage.
-  Suite de Cargo : 4 463 essais, les 5 échecs déjà connus, plus un qui vient du nom du dossier de construction (`build-m`). `tests/ui` n'a pas encore été relancé sur cette réunion.
+  Suite de Cargo : 4 278 passés et 6 échecs, les 5 déjà connus et un qui vient du nom du dossier de construction (`build-m`). `tests/ui` n'a pas encore été relancé sur cette réunion.
 
 ## Mesures de `uni-v6`, contre le rustc de l'utilisateur
 Sur `ows`, 31 décembre vers 1 h, en alternance, avec un fil d'un autre programme à côté. Tous les processus du build, liens compris. Meilleur de 2 passages (6 pour les modifications).
