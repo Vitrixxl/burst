@@ -1,4 +1,4 @@
-# Où en est le travail (31 décembre 2026, 2 h)
+# Où en est le travail (31 décembre 2026, 8 h 30)
 
 **÷ 4 est atteint pour rustc seul, quand une ligne est ajoutée dans une grosse crate. Sur un projet entier, c'est ÷ 2,4 à ÷ 3,1 à froid et ÷ 1,9 après une modification, avec moins de CPU partout.** Rien n'est installé chez l'utilisateur.
 
@@ -26,6 +26,18 @@ Sur `ows`, 31 décembre vers 1 h, en alternance, avec un fil d'un autre programm
 - rustc seul sur la grosse crate (`minc2.py`) : une ligne de plus 14,8 → 3,6 s (**÷ 4,1**), une constante 7,9 → 3,2 s (÷ 2,5).
 - Sur `archlinux`, 12 fils tous occupés, le gain à froid est plus faible : `hub` 38,8 → 22 s (÷ 1,8), la grosse crate 70,7 → 35,0 s (÷ 2,0).
 - `uni-v3` donne les mêmes chiffres : les corrections de Cranelift n'ont rien coûté, et demandent même 11 % d'instructions de moins après une modification de `hub`.
+
+## Versions à publier (`--release`) : presque aucun gain
+Première application construite puis mise en ligne avec `uni-v6`, le 31 décembre (`natif`, egui, `lto = "thin"`, une unité par crate). Contre le rustc officiel de `rustup`, à froid, sans sccache, un seul passage de chaque, un entraînement à côté :
+
+| | Temps | CPU | RAM, somme des processus |
+|---|---|---|---|
+| Linux et Windows | 346 → 300 s (÷ 1,15) | 1 620 → 1 555 s | 11,2 → 6,5 Go |
+| WebAssembly | 89 → **91 s** | 212 → **244 s** | 2,9 → 2,9 Go |
+
+- LLVM fait presque tout ce travail et nous n'y avons pas touché. Les 15 % de CPU en plus en WebAssembly ne sont pas expliqués.
+- Vérifié avant l'envoi : 87 écrans au format téléphone et 87 au format ordinateur comparés triangle par triangle à la version officielle, aucun écart propre à `uni-v6` ; même nombre d'instructions par image ; les essais de l'application donnent les mêmes résultats avec les deux compilateurs.
+- `outils/cibles.sh <nom>` ajoute à une chaîne la bibliothèque standard de `wasm32-wasip1-threads` et de `x86_64-pc-windows-gnu`. Il faut aussi y copier `rust-lld` et le `libunwind.a` de `rustup`.
 
 ## Mesures d'avant, avec `uni-v2` et `uni-v3`
 Sur `ows` (8 cœurs rapides et 12 lents). Les temps varient de 5 à 10 % d'un passage à l'autre, et la fréquence du processeur de 20 % dans la journée : les deux chaînes sont mesurées l'une après l'autre.
@@ -160,9 +172,13 @@ Aucun n'a été installé chez l'utilisateur. Ils disent où regarder la prochai
 - `check` à froid d'une grosse crate : 8 % de RAM en plus.
 
 ## À faire ensuite
-1. Proposer l'installation de `uni-v6` à l'utilisateur, puis faire baisser la RAM de `check` à froid (8 % de trop sur la grosse crate).
-2. Ce qui reste sur un seul fil dans une recompilation : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s). Le profil est plat.
-3. Après une modification de `hub`, 0,74 s : 0,08 s de Cargo, 0,32 s pour la crate, 0,30 s pour relier quatre exécutables. Les relier en même temps ne gagne que 0,04 s et triple la RAM.
+L'utilisateur veut des réécritures plus profondes (31 décembre). Dans l'ordre :
+1. **Un compilateur qui garde son état entre deux builds.** Sur la grosse crate, `uni-v6` met 3,3 s pour une ligne de plus, et déjà 2,05 s quand seules des lignes vides ont changé : près des deux tiers du temps servent à tout relire (lecture, macros, noms, abaissement, empreintes). Le serveur
+   avait été écarté parce qu'un démarrage ne coûte que 9 ms, ce qui ne comptait pas ce travail refait. Point dur : la RAM qu'il garderait entre deux builds.
+2. **LLVM en `--release`**, voir plus haut.
+3. Les étapes encore sur un seul fil : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s).
+4. Faire baisser la RAM de `check` à froid (8 % de trop sur la grosse crate), et proposer l'installation de `uni-v6` à l'utilisateur.
+5. Après une modification de `hub`, 0,74 s : 0,08 s de Cargo, 0,32 s pour la crate, 0,30 s pour relier quatre exécutables. Les relier en même temps ne gagne que 0,04 s et triple la RAM.
 
 ## Mesurer et chercher
 - `perf-fleet.sh <chaîne> <modif>` puis `frise.py` : ce que fait le fil principal, dixième de seconde par dixième, et si les autres travaillent. `fonctions.py <début> <fin>` détaille un moment. C'est ce qui a trouvé presque tous les gains du jour.
