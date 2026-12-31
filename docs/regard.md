@@ -3,6 +3,25 @@
 Mené sans avoir participé au projet, pour chercher ce qui manquait. **Rien de caché ne vaut un facteur 2 : à froid, le travail est plat.** Une seule piste dépasse 10 % sans rien changer aux
 programmes : **ne pas lire les corps de fonctions que personne ne demande**. Prototype sur la branche `regard` (470 lignes), éteint par défaut, pas réuni.
 
+## Six PR de rustc essayées, quatre gardées (31 décembre, soir)
+Branche `reports`, un commit par PR, sur `uni7` (`2ad3aaa2`). Chaque PR construite et mesurée à part, un fil par rustc, deux passages : les instructions sont justes à 0,1 % près.
+
+| PR | `hub` à froid | Grosse crate et dépendances à froid | Grosse crate, un corps modifié | |
+|---|---|---|---|---|
+| [#163857](https://github.com/rust-lang/rust/pull/163857), positions compressées autrement | −0,37 % | −0,34 % | **−4,2 %**, `check` −5,4 % | gardée |
+| [#163628](https://github.com/rust-lang/rust/pull/163628), dernière position parente gardée | −0,03 % | −0,08 % | −0,6 %, `check` −0,8 % | gardée |
+| [#164484](https://github.com/rust-lang/rust/pull/164484), tables de métadonnées creuses | +0,10 %, **RAM −4,3 %** | +0,09 %, **RAM −3,8 %** | sans effet : seulement hors incrémental | gardée |
+| [#166384](https://github.com/rust-lang/rust/pull/166384), un cache en moins | −0,23 % | −0,24 % | pas mesurée à part | gardée |
+| [#165396](https://github.com/rust-lang/rust/pull/165396), internement par sorte de type | +0,04 % | +0,07 % | | jetée |
+| [#165112](https://github.com/rust-lang/rust/pull/165112), constantes simples sans MIR | −0,08 % | −0,05 % | | jetée : aucun gain, et elle change le texte des erreurs de cycle |
+
+- **Ensemble** : −0,52 et −0,57 % d'instructions à froid, −5,1 et −4,6 % de RAM moyenne par rustc, 43 Mo de métadonnées en moins par projet (228 → 185, 340 → 297). La plus grosse crate de `hub` : 676 → 638 Mo ; celle de
+  l'autre projet ne bouge pas.
+- La version des métadonnées passe de 112 à 113, dans rustc **et dans Cargo** : un Cargo d'avant avec ce rustc ne reconnaît plus une interface inchangée et recompile une crate de trop.
+- **Messages identiques à l'officiel** : `faux` 160 sur 160, et 32 cas de constantes en cycle ou simples (`essais/corps/cycles`). `juste` passe.
+- `tests/ui` : 22 129 passés. `large-byval-align` échoue comme avant. `nofile-limit` aussi, mais c'est **`mold` 3.1.0** : il relie mal un programme statique non déplaçable (`+crt-static -Crelocation-model=static`), qui plante au
+  démarrage, avec le rustc officiel aussi. `ld` et `lld` le relient bien.
+
 ## Où part le travail
 Profil de tous les processus de `hub`, 300 crates, `build` à froid, version de `uni7` du matin, 640 G d'instructions :
 

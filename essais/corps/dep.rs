@@ -42,3 +42,6 @@ thread_local! { pub static FIL: std::cell::Cell<u32> = std::cell::Cell::new(depa
 pub fn morte(x: u32) -> u32 { if cfg!(windows) { seulement_windows(x) } else { x } } fn seulement_windows(x: u32) -> u32 { x + 9 }
 pub unsafe fn dangereuse(p: *const u32) -> u32 { unsafe { *p } }
 pub fn personne(x: u32) -> u32 { personne2(x) } fn personne2(x: u32) -> u32 { x }
+pub fn regarde(x: u32) -> u32 { #[cfg(debug_assertions)] { let y: u32 = x; return y + 1; } #[cfg(not(debug_assertions))] { x + 2 } }
+pub fn regarde_aussi() -> &'static str { if cfg!(debug_assertions) { "avec" } else { "sans" } }
+#[cfg(debug_assertions)] pub const MODE: u8 = 1; #[cfg(not(debug_assertions))] pub const MODE: u8 = 0;

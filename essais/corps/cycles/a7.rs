@@ -1,0 +1,1 @@
+struct S; impl S { const X: i8 = Self::Y; const Y: i8 = Self::X; } const N: u8 = -1; const M: u8 = 256; const K: i8 = 128; const F: f32 = -1.5; const G: &str = 3; const H: i32 = { let x = 1; x }; const U: () = { fn g() -> u8 { "a" } }; fn main() { println!("{}", S::X); }

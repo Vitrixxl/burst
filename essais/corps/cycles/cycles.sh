@@ -1,0 +1,3 @@
+#!/bin/bash
+# cycles.sh <chaîne a> <chaîne b> : mêmes messages, mêmes sorties, pour des constantes en cycle ou simples
+cd "$(dirname "$0")"; n=0; for f in *.rs; do for x in "--emit=metadata" "" "-Copt-level=2" "-Cincremental=/tmp/cyc-inc"; do for c in "$1" "$2"; do rm -rf /tmp/cyc-inc /tmp/cyc-bin; $c/bin/rustc --edition 2021 $x -o /tmp/cyc-bin $f > /tmp/cyc-$(basename $c) 2>&1; [ -x /tmp/cyc-bin ] && /tmp/cyc-bin >> /tmp/cyc-$(basename $c) 2>&1; done; n=$((n+1)); cmp -s /tmp/cyc-$(basename $1) /tmp/cyc-$(basename $2) || { echo "DIFFÈRE $f $x"; diff /tmp/cyc-$(basename $1) /tmp/cyc-$(basename $2) | head -${D:-6}; }; done; done; echo "$n cas"; rm -rf /tmp/cyc-*
