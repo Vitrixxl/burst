@@ -808,7 +808,7 @@ index 92b3f77c..384b1201 100644
          // lowering the register constraints in this case.
          let asm_arch =
 diff --git a/compiler/rustc_ast_lowering/src/lib.rs b/compiler/rustc_ast_lowering/src/lib.rs
-index 4bc61a22..8847ac04 100644
+index 4bc61a22..885d30de 100644
 --- a/compiler/rustc_ast_lowering/src/lib.rs
 +++ b/compiler/rustc_ast_lowering/src/lib.rs
 @@ -38,6 +38,7 @@
@@ -892,7 +892,7 @@ index 4bc61a22..8847ac04 100644
          });
  
          tcx.hir_arena.alloc(hir::OwnerInfo {
-@@ -278,6 +286,124 @@ impl<'a, 'hir> PerOwnerLoweringState<'a, 'hir> {
+@@ -278,6 +286,305 @@ impl<'a, 'hir> PerOwnerLoweringState<'a, 'hir> {
      }
  }
  
@@ -941,6 +941,187 @@ index 4bc61a22..8847ac04 100644
 +    new.attrs.opt_hash = attrs_hash;
 +    new.opt_hash = hash;
 +    tcx.hir_arena.alloc(new)
++}
++
++/// Puts new items in the module or the implementation that they are written in, for a compiler that comes from an image: the owner of
++/// each of them, and its rank among those that there will be. Also changes where what is in the module starts and ends, if this is
++/// given. Returns the same item with these, hashes included, and `None` if this is neither a module nor an implementation.
++pub fn add_items<'hir>(
++    tcx: TyCtxt<'hir>,
++    info: &'hir hir::OwnerInfo<'hir>,
++    new: &[(usize, LocalDefId)],
++    spans: Option<(Span, Span)>,
++) -> Option<&'hir hir::OwnerInfo<'hir>> {
++    let arena = tcx.hir_arena;
++    let change_module = |module: &hir::Mod<'hir>| {
++        let mut item_ids = module.item_ids.to_vec();
++        for &(rank, def_id) in new {
++            item_ids.insert(rank, hir::ItemId { owner_id: hir::OwnerId { def_id } });
++        }
++        let mut spans_of_module = module.spans;
++        if let Some((inner_span, inject_use_span)) = spans {
++            // The parent is the module, as for all that is in it.
++            let parent = module.spans.inner_span.parent();
++            spans_of_module.inner_span = inner_span.with_parent(parent);
++            spans_of_module.inject_use_span = inject_use_span.with_parent(parent);
++        }
++        &*arena
++            .alloc(hir::Mod { spans: spans_of_module, item_ids: arena.alloc_from_iter(item_ids) })
++    };
++    let node = match info.node() {
++        hir::OwnerNode::Crate(module) => hir::Node::Crate(change_module(module)),
++        hir::OwnerNode::Item(item) => {
++            let kind = match item.kind {
++                hir::ItemKind::Mod(ident, module) => {
++                    hir::ItemKind::Mod(ident, change_module(module))
++                }
++                hir::ItemKind::Impl(i) if spans.is_none() => {
++                    let mut items = i.items.to_vec();
++                    for &(rank, def_id) in new {
++                        items.insert(rank, hir::ImplItemId { owner_id: hir::OwnerId { def_id } });
++                    }
++                    hir::ItemKind::Impl(hir::Impl { items: arena.alloc_from_iter(items), ..i })
++                }
++                _ => return None,
++            };
++            hir::Node::Item(arena.alloc(hir::Item { kind, ..*item }))
++        }
++        _ => return None,
++    };
++    let mut nodes = hir::OwnerNodes {
++        opt_hash: None,
++        nodes: info.nodes.nodes.clone(),
++        bodies: info.nodes.bodies.clone(),
++    };
++    nodes.nodes[hir::ItemLocalId::ZERO].node = node;
++    // SAFETY: As in `hash_owner_again`. The one that is overwritten is not dropped either.
++    let mut new = unsafe { std::ptr::read(info) };
++    unsafe { std::ptr::write(&mut new.nodes, nodes) };
++    Some(hash_owner_again(tcx, arena.alloc(new)))
++}
++
++/// Adds tests to those that the `main` of a test crate runs, for a compiler that comes from an image: the static that describes each of
++/// them. `name_of` gives the name that is in one of these, which they are sorted by. Returns the same function with these, hashes
++/// included, and `None` if this is not what it was expected to be.
++pub fn add_tests<'hir>(
++    tcx: TyCtxt<'hir>,
++    info: &'hir hir::OwnerInfo<'hir>,
++    new: &[(DefId, Span)],
++    name_of: impl std::ops::Fn(DefId) -> Option<Symbol>,
++) -> Option<&'hir hir::OwnerInfo<'hir>> {
++    let hir::OwnerNode::Item(&hir::Item { kind: hir::ItemKind::Fn { body, .. }, .. }) = info.node()
++    else {
++        return None;
++    };
++    // test::test_main_env_args(&[&un, &deux])
++    let body = info.nodes.bodies[&body.hir_id.local_id];
++    let hir::ExprKind::Block(block, label) = body.value.kind else { return None };
++    let call = block.expr?;
++    let hir::ExprKind::Call(runner, [argument]) = call.kind else { return None };
++    let hir::ExprKind::AddrOf(array_kind, array_mutability, array) = argument.kind else {
++        return None;
++    };
++    let hir::ExprKind::Array(tests) = array.kind else { return None };
++    let path_of = |test: &hir::Expr<'hir>| {
++        let hir::ExprKind::AddrOf(kind, mutability, path) = test.kind else { return None };
++        let hir::ExprKind::Path(hir::QPath::Resolved(None, resolved)) = path.kind else {
++            return None;
++        };
++        Some((kind, mutability, path, resolved))
++    };
++    let first = tests.first()?;
++    let (kind, mutability, first_path, first_resolved) = path_of(first)?;
++    let [first_segment] = first_resolved.segments else { return None };
++
++    let arena = tcx.hir_arena;
++    let mut nodes = hir::OwnerNodes {
++        opt_hash: None,
++        nodes: info.nodes.nodes.clone(),
++        bodies: info.nodes.bodies.clone(),
++    };
++    let mut all = Vec::with_capacity(tests.len() + new.len());
++    for test in tests {
++        let (.., resolved) = path_of(test)?;
++        all.push((name_of(resolved.res.opt_def_id()?)?, *test));
++    }
++    for &(def_id, span) in new {
++        let span = span.with_parent(first.span.parent());
++        // Each of them is known once what is in it is.
++        let mut push = |parent| {
++            let node = hir::ParentedNode { parent, node: hir::Node::Err(span) };
++            hir::HirId { local_id: nodes.nodes.push(node), ..first.hir_id }
++        };
++        let test_id = push(array.hir_id.local_id);
++        let path_id = push(test_id.local_id);
++        let segment_id = push(path_id.local_id);
++        let hir::def::Res::Def(def_kind, _) = first_resolved.res else { return None };
++        let res = hir::def::Res::Def(def_kind, def_id);
++        let name = tcx.definitions_untracked().def_key(def_id.expect_local()).get_opt_name()?;
++        let segments = arena.alloc_from_iter([hir::PathSegment {
++            ident: Ident::new(name, span),
++            hir_id: segment_id,
++            res,
++            ..*first_segment
++        }]);
++        let path = arena.alloc(hir::Path { span, res, segments });
++        let kind_of_path = hir::ExprKind::Path(hir::QPath::Resolved(None, path));
++        let path = arena.alloc(hir::Expr { hir_id: path_id, kind: kind_of_path, span, ..*first_path });
++        let test = hir::ExprKind::AddrOf(kind, mutability, path);
++        nodes.nodes[path_id.local_id].node = hir::Node::Expr(path);
++        nodes.nodes[segment_id.local_id].node = hir::Node::PathSegment(&segments[0]);
++        all.push((name_of(def_id)?, hir::Expr { hir_id: test_id, kind: test, span, ..*first }));
++    }
++    // The same sort as the one of the list that is made at first: `test` looks for names in there.
++    all.sort_by(|(a, _), (b, _)| a.as_str().cmp(b.as_str()));
++
++    let mut change = |old: &hir::Expr<'hir>, kind| {
++        let expr: &'hir hir::Expr<'hir> = arena.alloc(hir::Expr { kind, ..*old });
++        nodes.nodes[expr.hir_id.local_id].node = hir::Node::Expr(expr);
++        expr
++    };
++    let all = arena.alloc_from_iter(all.into_iter().map(|(_, test)| test));
++    let new_array = change(array, hir::ExprKind::Array(all));
++    let argument = hir::Expr {
++        kind: hir::ExprKind::AddrOf(array_kind, array_mutability, new_array),
++        ..*argument
++    };
++    let arguments = arena.alloc_from_iter([argument]);
++    let new_call = change(call, hir::ExprKind::Call(runner, arguments));
++    let new_block = arena.alloc(hir::Block { expr: Some(new_call), ..*block });
++    let value = change(body.value, hir::ExprKind::Block(new_block, label));
++    for expr in all.iter().chain(&*arguments) {
++        nodes.nodes[expr.hir_id.local_id].node = hir::Node::Expr(expr);
++    }
++    nodes.nodes[new_block.hir_id.local_id].node = hir::Node::Block(new_block);
++    nodes.bodies.insert(value.hir_id.local_id, arena.alloc(hir::Body { value, ..*body }));
++
++    // SAFETY: As in `hash_owner_again`. The one that is overwritten is not dropped either.
++    let mut new = unsafe { std::ptr::read(info) };
++    unsafe { std::ptr::write(&mut new.nodes, nodes) };
++    Some(hash_owner_again(tcx, arena.alloc(new)))
++}
++
++/// Whether this is the `main` that runs the tests.
++pub fn is_main_of_tests(info: &hir::OwnerInfo<'_>) -> bool {
++    let is_marked = |attribute: &hir::Attribute| {
++        matches!(attribute, hir::Attribute::Parsed(rustc_attr_ir::AttributeKind::RustcMain))
++    };
++    info.attrs.map.get(&hir::ItemLocalId::ZERO).is_some_and(|all| all.iter().any(is_marked))
++}
++
++/// The name that is in the description of a test.
++pub fn name_of_test(info: &hir::OwnerInfo<'_>) -> Option<Symbol> {
++    let hir::OwnerNode::Item(item) = info.node() else { return None };
++    let hir::ItemKind::Static(.., body) = item.kind else { return None };
++    fn field<'a>(expr: &hir::Expr<'a>, name: &str) -> Option<&'a hir::Expr<'a>> {
++        let hir::ExprKind::Struct(_, fields, _) = expr.kind else { return None };
++        fields.iter().find(|field| field.ident.name.as_str() == name).map(|field| field.expr)
++    }
++    let body = info.nodes.bodies[&body.hir_id.local_id];
++    let name = field(field(body.value, "desc")?, "name")?;
++    let hir::ExprKind::Call(_, [name]) = name.kind else { return None };
++    let hir::ExprKind::Lit(literal) = name.kind else { return None };
++    if let LitKind::Str(name, _) = literal.node { Some(name) } else { None }
 +}
 +
 +/// Changes where the function is in the description of a test, for a compiler that comes from an image: `#[test]` writes in the crate
@@ -1017,7 +1198,7 @@ index 4bc61a22..8847ac04 100644
  struct LoweringContext<'a, 'hir> {
      tcx: TyCtxt<'hir>,
      resolver: &'a ResolverAstLowering<'hir>,
-@@ -304,6 +430,9 @@ struct LoweringContext<'a, 'hir> {
+@@ -304,6 +611,9 @@ struct LoweringContext<'a, 'hir> {
      is_in_loop_condition: bool,
      is_in_dyn_type: bool,
  
@@ -1027,7 +1208,7 @@ index 4bc61a22..8847ac04 100644
      /// The `NodeId` space is split in two.
      /// `0..resolver.next_node_id` are created by the resolver on the AST.
      /// The higher part `resolver.next_node_id..next_node_id` are created during lowering.
-@@ -365,6 +494,7 @@ impl<'a, 'hir> LoweringContext<'a, 'hir> {
+@@ -365,6 +675,7 @@ impl<'a, 'hir> LoweringContext<'a, 'hir> {
              loop_scope: None,
              is_in_loop_condition: false,
              is_in_dyn_type: false,
@@ -1035,7 +1216,7 @@ index 4bc61a22..8847ac04 100644
              coroutine_kind: None,
              task_context: None,
              current_item_span: None,
-@@ -393,15 +523,16 @@ impl<'a, 'hir> LoweringContext<'a, 'hir> {
+@@ -393,15 +704,16 @@ impl<'a, 'hir> LoweringContext<'a, 'hir> {
      }
  }
  
@@ -1055,7 +1236,7 @@ index 4bc61a22..8847ac04 100644
          } else {
              // Do not make spans relative when not using incremental compilation.
              span
-@@ -584,6 +715,29 @@ enum TryBlockScope {
+@@ -584,6 +896,29 @@ enum TryBlockScope {
      Heterogeneous(HirId),
  }
  
@@ -1085,7 +1266,7 @@ index 4bc61a22..8847ac04 100644
  fn index_ast<'tcx>(
      tcx: TyCtxt<'tcx>,
      (): (),
-@@ -595,9 +749,53 @@ fn index_ast<'tcx>(
+@@ -595,9 +930,53 @@ fn index_ast<'tcx>(
      tcx.ensure_done().debugger_visualizers(LOCAL_CRATE);
  
      let (resolver, krate) = tcx.resolver_for_lowering();
@@ -1101,7 +1282,7 @@ index 4bc61a22..8847ac04 100644
 +        index.into_iter().map(|owner| Steal::new((Arc::clone(&resolver), owner))),
 +    )
 +}
- 
++
 +/// Lowers some items again, that have been resolved again, for a resident compiler: all of those that are in `krate` and not in
 +/// `containers`, which are there for the others to be in the right place.
 +///
@@ -1131,7 +1312,7 @@ index 4bc61a22..8847ac04 100644
 +    }
 +    lowered
 +}
-+
+ 
 +fn index_crate(
 +    tcx: TyCtxt<'_>,
 +    resolver: &mut ResolverAstLowering<'_>,
@@ -1140,7 +1321,7 @@ index 4bc61a22..8847ac04 100644
      let mut indexer = Indexer {
          owners: &resolver.owners,
          index: IndexVec::new(),
-@@ -608,10 +806,8 @@ fn index_ast<'tcx>(
+@@ -608,10 +987,8 @@ fn index_ast<'tcx>(
      resolver.next_node_id = indexer.next_node_id;
  
      let index = indexer.index;
@@ -1153,7 +1334,7 @@ index 4bc61a22..8847ac04 100644
  
      struct Indexer<'s, 'hir> {
          owners: &'s NodeMap<PerOwnerResolverData<'hir>>,
-@@ -704,8 +900,14 @@ fn index_ast<'tcx>(
+@@ -704,8 +1081,14 @@ fn index_ast<'tcx>(
  fn lower_to_hir(tcx: TyCtxt<'_>, def_id: LocalDefId) -> hir::MaybeOwner<'_> {
      tcx.ensure_done().resolve_type_relative_delegations(());
  
@@ -1169,7 +1350,7 @@ index 4bc61a22..8847ac04 100644
  
      let fallback_to_ancestor = || {
          // The item did not exist in the AST, it was created while lowering another item.
-@@ -723,6 +925,10 @@ fn lower_to_hir(tcx: TyCtxt<'_>, def_id: LocalDefId) -> hir::MaybeOwner<'_> {
+@@ -723,6 +1106,10 @@ fn lower_to_hir(tcx: TyCtxt<'_>, def_id: LocalDefId) -> hir::MaybeOwner<'_> {
  
          let parent_info = parent_info.unwrap();
          *parent_info.children.get(&def_id).unwrap_or_else(|| {
@@ -1180,7 +1361,7 @@ index 4bc61a22..8847ac04 100644
              span_bug!(
                  tcx.source_span(def_id),
                  "{:?} does not appear in children of {:?}",
-@@ -732,13 +938,42 @@ fn lower_to_hir(tcx: TyCtxt<'_>, def_id: LocalDefId) -> hir::MaybeOwner<'_> {
+@@ -732,13 +1119,42 @@ fn lower_to_hir(tcx: TyCtxt<'_>, def_id: LocalDefId) -> hir::MaybeOwner<'_> {
          })
      };
  
@@ -1204,7 +1385,7 @@ index 4bc61a22..8847ac04 100644
 +        stolen = entry.steal();
 +        &stolen
 +    };
-+
+ 
 +    let item = lower_owner(tcx, resolver, node).unwrap_or_else(fallback_to_ancestor);
 +
 +    if speculation::is_helper() {
@@ -1214,7 +1395,7 @@ index 4bc61a22..8847ac04 100644
 +    }
 +    item
 +}
- 
++
 +/// Returns `None` for something that is not lowered on its own.
 +fn lower_owner<'tcx>(
 +    tcx: TyCtxt<'tcx>,
@@ -1224,7 +1405,7 @@ index 4bc61a22..8847ac04 100644
      fn with_lctx<'hir>(
          tcx: TyCtxt<'hir>,
          resolver: &ResolverAstLowering<'hir>,
-@@ -750,34 +985,29 @@ fn lower_to_hir(tcx: TyCtxt<'_>, def_id: LocalDefId) -> hir::MaybeOwner<'_> {
+@@ -750,34 +1166,29 @@ fn lower_to_hir(tcx: TyCtxt<'_>, def_id: LocalDefId) -> hir::MaybeOwner<'_> {
          hir::MaybeOwner::Owner(lctx.curr_owner.into_owner_info(tcx, item))
      }
  
@@ -1267,7 +1448,7 @@ index 4bc61a22..8847ac04 100644
  }
  
  #[derive(Copy, Clone, PartialEq, Debug)]
-@@ -1009,13 +1239,20 @@ impl<'hir> LoweringContext<'_, 'hir> {
+@@ -1009,13 +1420,20 @@ impl<'hir> LoweringContext<'_, 'hir> {
          span: Span,
          allow_internal_unstable: Option<Arc<[Symbol]>>,
      ) -> Span {
@@ -1290,7 +1471,7 @@ index 4bc61a22..8847ac04 100644
              is_incremental: self.tcx.sess.opts.incremental.is_some(),
              def_id: self.curr_owner.owner_id().def_id,
          }
-@@ -1040,15 +1277,6 @@ impl<'hir> LoweringContext<'_, 'hir> {
+@@ -1040,15 +1458,6 @@ impl<'hir> LoweringContext<'_, 'hir> {
          kind: MissingLifetimeKind,
          source: hir::GenericParamSource,
      ) -> hir::GenericParam<'hir> {
@@ -1306,7 +1487,7 @@ index 4bc61a22..8847ac04 100644
          let hir_id = self.lower_node_id(node_id);
          let def_id = self.local_def_id(node_id);
          hir::GenericParam {
-@@ -1914,6 +2142,10 @@ impl<'hir> LoweringContext<'_, 'hir> {
+@@ -1914,6 +2323,10 @@ impl<'hir> LoweringContext<'_, 'hir> {
          coro: Option<CoroutineMarker>,
      ) -> &'hir hir::FnDecl<'hir> {
          let c_variadic = decl.c_variadic();
@@ -18697,7 +18878,7 @@ index 00000000..2fd31b26
 +    }
 +}
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 210f04a1..ad8e165e 100644
+index 210f04a1..fbfa5b4a 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
 @@ -40,7 +40,9 @@ use rustc_feature::find_gated_cfg;
@@ -18718,7 +18899,7 @@ index 210f04a1..ad8e165e 100644
  use rustc_middle::ty::TyCtxt;
  use rustc_parse::lexer::StripTokens;
  use rustc_parse::{new_parser_from_file, new_parser_from_source_str, unwrap_or_emit_fatal};
-@@ -90,6 +93,10 @@ pub mod pretty;
+@@ -90,6 +93,12 @@ pub mod pretty;
  mod print;
  mod diagnostics;
  pub mod highlighter;
@@ -18726,10 +18907,12 @@ index 210f04a1..ad8e165e 100644
 +pub mod image;
 +#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 +mod resident;
++#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
++mod room;
  
  // Keep the OS parts of this `cfg` in sync with the `cfg` on the `libc`
  // dependency in `compiler/rustc_driver/Cargo.toml`, to keep
-@@ -192,6 +199,13 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -192,6 +201,13 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
      };
  
      let sopts = config::build_session_options(&mut default_early_dcx, &matches);
@@ -18743,7 +18926,7 @@ index 210f04a1..ad8e165e 100644
      // fully initialize ice path static once unstable options are available as context
      let ice_file = ice_path_with_config(Some(&sopts.unstable_opts)).clone();
  
-@@ -264,6 +278,10 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -264,6 +280,10 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
              return;
          }
  
@@ -18754,7 +18937,7 @@ index 210f04a1..ad8e165e 100644
          // Parse the crate root source code (doesn't parse submodules yet)
          // Everything else is parsed during macro expansion.
          let mut krate = passes::parse(sess);
-@@ -292,48 +310,45 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -292,48 +312,45 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
          }
  
          let linker = create_and_enter_global_ctxt(compiler, krate, |tcx| {
@@ -18834,7 +19017,7 @@ index 210f04a1..ad8e165e 100644
          });
  
          // Linking is done outside the `compiler.enter()` so that the
-@@ -344,6 +359,43 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
+@@ -344,6 +361,43 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
      })
  }
  
@@ -18878,7 +19061,7 @@ index 210f04a1..ad8e165e 100644
  fn dump_feature_usage_metrics(tcx: TyCtxt<'_>, metrics_dir: &Path) {
      let hash = tcx.crate_hash(LOCAL_CRATE);
      let crate_name = tcx.crate_name(LOCAL_CRATE);
-@@ -1464,6 +1516,14 @@ pub fn install_ice_hook(bug_report_url: &'static str, extra_info: fn(DiagCtxtHan
+@@ -1464,6 +1518,14 @@ pub fn install_ice_hook(bug_report_url: &'static str, extra_info: fn(DiagCtxtHan
      panic::update_hook(Box::new(
          move |default_hook: &(dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static),
                info: &PanicHookInfo<'_>| {
@@ -18893,7 +19076,7 @@ index 210f04a1..ad8e165e 100644
              // Lock stderr to prevent interleaving of concurrent panics.
              let _guard = io::stderr().lock();
              // If the error was caused by a broken pipe then this is not a bug.
-@@ -1651,18 +1711,29 @@ pub fn init_logger_with_additional_layer<F, T>(
+@@ -1651,18 +1713,29 @@ pub fn init_logger_with_additional_layer<F, T>(
  pub fn install_ctrlc_handler() {
      #[cfg(all(not(miri), not(target_family = "wasm")))]
      ctrlc::set_handler(move || {
@@ -18929,7 +19112,7 @@ index 210f04a1..ad8e165e 100644
      let start_time = Instant::now();
      let start_rss = get_resident_set_size();
  
-@@ -1673,6 +1744,7 @@ pub fn main() -> ExitCode {
+@@ -1673,6 +1746,7 @@ pub fn main() -> ExitCode {
      let mut callbacks = TimePassesCallbacks::default();
      install_ice_hook(DEFAULT_BUG_REPORT_URL, |_| ());
      install_ctrlc_handler();
@@ -18939,16 +19122,16 @@ index 210f04a1..ad8e165e 100644
          catch_with_exit_code(|| run_compiler(&args::raw_args(&early_dcx), &mut callbacks));
 diff --git a/compiler/rustc_driver_impl/src/resident.rs b/compiler/rustc_driver_impl/src/resident.rs
 new file mode 100644
-index 00000000..7e34ddab
+index 00000000..c29412e5
 --- /dev/null
 +++ b/compiler/rustc_driver_impl/src/resident.rs
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,608 @@
 +//! A compiler that is written to a file once it knows a crate: see [`rustc_interface::resident`] for what it does with it, and
 +//! [`crate::image`] for how.
 +//!
 +//! This is only for Linux, and only if `RUSTC_IMAGE` is set. Next to the incremental sessions of a crate there is an image for each
 +//! command that compiles it. `rustc` first looks for this image and becomes what it was. If there is none, or if it cannot be used,
-+//! `rustc` compiles the crate as usual, and makes another one on the way.
++//! `rustc` compiles the crate as usual, and makes another one on the way. [`crate::room`] removes those that are too much.
 +
 +use std::ffi::{OsStr, OsString};
 +use std::hash::{DefaultHasher, Hash, Hasher};
@@ -19285,11 +19468,13 @@ index 00000000..7e34ddab
 +    }
 +    say(&format!("ready after {:?}", started.elapsed()));
 +
-+    if !make_room(path) {
++    remove_unfinished(directory);
++    // The new one is about as large as the memory of this process.
++    let Some(place) = crate::room::make_room(path, anonymous_memory()) else {
 +        say("there is not enough room on the disk");
 +        // SAFETY: As above.
 +        unsafe { libc::_exit(1) }
-+    }
++    };
 +    let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
 +    let mut options = std::fs::OpenOptions::new();
 +    let Ok(file) = options.write(true).create_new(true).mode(0o600).open(&temporary) else {
@@ -19304,7 +19489,11 @@ index 00000000..7e34ddab
 +    match image::freeze(&file, key, *record) {
 +        Frozen::Thawed(parcel) => parcel,
 +        Frozen::Written(result) => {
-+            let result = result.and_then(|written| Ok(std::fs::rename(&temporary, path).map(|()| written)?));
++            let result = result.and_then(|written| {
++                std::fs::rename(&temporary, path)?;
++                place.keep_in_mind()?;
++                Ok(written)
++            });
 +            match result {
 +                Ok(written) => say(&format!("written after {:?}: {written:?}", writing.elapsed())),
 +                Err(refusal) => {
@@ -19325,56 +19514,20 @@ index 00000000..7e34ddab
 +    }
 +}
 +
-+/// Removes what there is no reason to keep, and says whether another image can be written.
-+fn make_room(path: &Path) -> bool {
-+    /// For all the images that are next to each other, in megabytes.
-+    const MAX: u64 = 2048;
-+    /// This has to be left on the disk.
-+    const FREE: u64 = 5 << 30;
-+
-+    let directory = path.parent().unwrap();
-+    let mut images = Vec::new();
++/// Removes what has been left by processes that have been killed while they were writing an image.
++fn remove_unfinished(directory: &Path) {
 +    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
 +        let other = entry.path();
-+        let extension = other.extension().unwrap_or_default().as_bytes();
-+        if extension == b"tmp" {
-+            // `{image}.{process}.tmp`. If the process is not there, it has been killed while it was writing.
++        if other.extension().is_some_and(|extension| extension == "tmp") {
++            // `{image}.{process}.tmp`
 +            let process = other.file_stem().and_then(|name| Path::new(name).extension());
 +            let process = process.and_then(OsStr::to_str).and_then(|id| id.parse::<i32>().ok());
 +            // SAFETY: This sends nothing.
 +            if process.is_some_and(|process| unsafe { libc::kill(process, 0) } != 0) {
 +                let _ = std::fs::remove_file(&other);
 +            }
-+        } else if extension == b"image"
-+            && other != path
-+            && let Ok(metadata) = entry.metadata()
-+            && let Ok(date) = metadata.modified()
-+        {
-+            images.push((date, metadata.len(), other));
 +        }
 +    }
-+
-+    // Those that have been used last stay. The new one is about as large as the memory of this process.
-+    let max = std::env::var("RUSTC_IMAGE_MAX").ok().and_then(|max| max.parse().ok()).unwrap_or(MAX);
-+    let mut left = (max << 20).saturating_sub(anonymous_memory());
-+    images.sort();
-+    for (_, len, other) in images.into_iter().rev() {
-+        match left.checked_sub(len) {
-+            Some(rest) => left = rest,
-+            None => drop(std::fs::remove_file(other)),
-+        }
-+    }
-+
-+    let Ok(name) = std::ffi::CString::new(directory.as_os_str().as_bytes()) else { return false };
-+    // SAFETY: This only writes there.
-+    let space = unsafe {
-+        let mut space: libc::statvfs = std::mem::zeroed();
-+        if libc::statvfs(name.as_ptr(), &mut space) != 0 {
-+            return false;
-+        }
-+        space
-+    };
-+    space.f_bavail as u64 * space.f_frsize as u64 >= FREE + anonymous_memory()
 +}
 +
 +fn anonymous_memory() -> u64 {
@@ -19581,6 +19734,151 @@ index 00000000..7e34ddab
 +        }
 +    }
 +}
+diff --git a/compiler/rustc_driver_impl/src/room.rs b/compiler/rustc_driver_impl/src/room.rs
+new file mode 100644
+index 00000000..ecd5b3e5
+--- /dev/null
++++ b/compiler/rustc_driver_impl/src/room.rs
+@@ -0,0 +1,139 @@
++//! How much of the disk the images take, see [`crate::resident`].
++//!
++//! They are next to the incremental sessions of their crate, so nobody would ever find those of a project that is not built anymore.
++//! So there is also a link to each of them in one directory, `~/.cache/rustc-images`. Whoever is about to write an image looks at all of
++//! them, and first removes those that have not been used for the longest time. This is done by the process that writes the image: nobody
++//! waits for it.
++
++use std::hash::{DefaultHasher, Hash, Hasher};
++use std::os::unix::ffi::OsStrExt;
++use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
++use std::path::{Path, PathBuf};
++use std::time::{Duration, SystemTime};
++
++/// For all the images of this user, in megabytes. `RUSTC_IMAGE_MAX` is another value.
++const MAX: u64 = 20 << 10;
++/// This has to be left on the disk, in megabytes. `RUSTC_IMAGE_FREE` is another value.
++const FREE: u64 = 10 << 10;
++/// An image that has not been used for this long is not going to be.
++const FORGOTTEN: Duration = Duration::from_secs(14 * 24 * 3600);
++
++struct Known {
++    /// When it has been written or used for the last time.
++    date: SystemTime,
++    size: u64,
++    device: u64,
++    path: PathBuf,
++    link: PathBuf,
++}
++
++impl Known {
++    fn remove(&self) {
++        // A compiler that is becoming this image has it open already.
++        let _ = std::fs::remove_file(&self.path);
++        let _ = std::fs::remove_file(&self.link);
++    }
++}
++
++/// Where the links are.
++fn index() -> Option<PathBuf> {
++    let not_empty = |name| std::env::var_os(name).filter(|value| !value.is_empty());
++    let cache = not_empty("XDG_CACHE_HOME")
++        .map(PathBuf::from)
++        .or_else(|| Some(PathBuf::from(not_empty("HOME")?).join(".cache")))?;
++    cache.is_absolute().then(|| cache.join("rustc-images"))
++}
++
++fn link_to(index: &Path, path: &Path) -> PathBuf {
++    let mut hasher = DefaultHasher::new();
++    path.as_os_str().as_bytes().hash(&mut hasher);
++    index.join(format!("{:016x}", hasher.finish()))
++}
++
++/// Forgets the images that are not there anymore, and returns the other ones.
++fn known_images(index: &Path) -> Vec<Known> {
++    let mut images = Vec::new();
++    for entry in std::fs::read_dir(index).into_iter().flatten().flatten() {
++        let link = entry.path();
++        // Nothing else is ever removed than what a link of this directory leads to, if it has the name of an image.
++        let Ok(path) = std::fs::read_link(&link) else { continue };
++        if path.extension().is_none_or(|extension| extension != "image") {
++            continue;
++        }
++        match std::fs::symlink_metadata(&path) {
++            Ok(metadata) if metadata.is_file() => images.push(Known {
++                date: metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH),
++                size: metadata.blocks() * 512,
++                device: metadata.dev(),
++                path,
++                link,
++            }),
++            _ => drop(std::fs::remove_file(link)),
++        }
++    }
++    images
++}
++
++fn megabytes(name: &str, default: u64) -> u64 {
++    std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default) << 20
++}
++
++/// How much is left on the disk that a directory is on, and which one this is.
++fn space_left(directory: &Path) -> Option<(u64, u64)> {
++    let device = std::fs::metadata(directory).ok()?.dev();
++    let name = std::ffi::CString::new(directory.as_os_str().as_bytes()).ok()?;
++    // SAFETY: This only writes there.
++    let space = unsafe {
++        let mut space: libc::statvfs = std::mem::zeroed();
++        if libc::statvfs(name.as_ptr(), &mut space) != 0 {
++            return None;
++        }
++        space
++    };
++    Some((space.f_bavail as u64 * space.f_frsize as u64, device))
++}
++
++/// Where an image is going to be, and the link to it.
++pub(crate) struct Place {
++    path: PathBuf,
++    link: PathBuf,
++}
++
++impl Place {
++    /// To be called once the image is there. If this fails nobody would ever remove it, so there is none.
++    pub(crate) fn keep_in_mind(&self) -> std::io::Result<()> {
++        let _ = std::fs::remove_file(&self.link);
++        symlink(&self.path, &self.link).inspect_err(|_| drop(std::fs::remove_file(&self.path)))
++    }
++}
++
++/// Removes what there is no reason to keep. Returns `None` if an image of about this size cannot be written there.
++///
++/// If there is one there already, it is about to be replaced.
++pub(crate) fn make_room(path: &Path, size: u64) -> Option<Place> {
++    let path = std::path::absolute(path).ok()?;
++    let index = index()?;
++    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&index).ok()?;
++    let mut images = known_images(&index);
++    images.sort_by_key(|image| image.date);
++    let mut total: u64 = images.iter().map(|image| image.size).sum();
++    let max = megabytes("RUSTC_IMAGE_MAX", MAX);
++    if size > max {
++        return None;
++    }
++
++    let free = megabytes("RUSTC_IMAGE_FREE", FREE);
++    let directory = path.parent()?;
++    let is_enough = || space_left(directory).is_some_and(|(left, _)| left >= free + size);
++    let device = space_left(directory).map(|(_, device)| device);
++    for image in images {
++        let is_forgotten = image.date.elapsed().is_ok_and(|age| age > FORGOTTEN);
++        let is_too_much = total + size > max;
++        let is_in_the_way = Some(image.device) == device && !is_enough();
++        if is_forgotten || is_too_much || is_in_the_way || image.path == path {
++            total -= image.size;
++            image.remove();
++        }
++    }
++    is_enough().then(|| Place { link: link_to(&index, &path), path })
++}
 diff --git a/compiler/rustc_driver_impl/src/signal_handler.rs b/compiler/rustc_driver_impl/src/signal_handler.rs
 index f1dbb455..f2f461ca 100644
 --- a/compiler/rustc_driver_impl/src/signal_handler.rs
@@ -19596,10 +19894,20 @@ index f1dbb455..f2f461ca 100644
  
      let signame = {
 diff --git a/compiler/rustc_errors/src/annotate_snippet_emitter_writer.rs b/compiler/rustc_errors/src/annotate_snippet_emitter_writer.rs
-index 15a43535..8f1f7bae 100644
+index 15a43535..ba819742 100644
 --- a/compiler/rustc_errors/src/annotate_snippet_emitter_writer.rs
 +++ b/compiler/rustc_errors/src/annotate_snippet_emitter_writer.rs
-@@ -468,7 +468,7 @@ impl AnnotateSnippetEmitter {
+@@ -456,7 +456,8 @@ impl AnnotateSnippetEmitter {
+                                     // LL |     extern "custom" fn negate(a: i64) -> i64 {
+                                     //    |
+                                     if !b.is_empty() && !snippet.ends_with(b) {
+-                                        snippet.insert_str(0, b);
++                                        let file = sm.lookup_source_file(p.lo());
++                                        snippet.insert_str(0, &file.real_text(b));
+                                         let offset = BytePos(b.len() as u32);
+                                         *p = p.with_lo(p.lo() - offset).shrink_to_lo();
+                                     }
+@@ -468,7 +469,7 @@ impl AnnotateSnippetEmitter {
                                  if let Some((bounding_span, source, line_offset)) =
                                      shrink_file(spans.as_slice(), &file.name, sm)
                                  {
@@ -19608,7 +19916,7 @@ index 15a43535..8f1f7bae 100644
                                      Some(
                                          Snippet::source(source)
                                              .line_start(line_offset)
-@@ -476,10 +476,10 @@ impl AnnotateSnippetEmitter {
+@@ -476,10 +477,10 @@ impl AnnotateSnippetEmitter {
                                              .fold(fold)
                                              .patches(parts.into_iter().map(
                                                  |(span, replacement)| {
@@ -19623,7 +19931,7 @@ index 15a43535..8f1f7bae 100644
  
                                                      Patch::new(lo..hi, replacement)
                                                  },
-@@ -523,7 +523,7 @@ impl AnnotateSnippetEmitter {
+@@ -523,7 +524,7 @@ impl AnnotateSnippetEmitter {
      }
  
      fn renderer(&self) -> Renderer {
@@ -19632,7 +19940,7 @@ index 15a43535..8f1f7bae 100644
              width
          } else if self.ui_testing || cfg!(miri) {
              DEFAULT_TERM_WIDTH
-@@ -563,12 +563,13 @@ impl AnnotateSnippetEmitter {
+@@ -563,12 +564,13 @@ impl AnnotateSnippetEmitter {
      ) -> Option<Snippet<'a, annotate_snippets::Annotation<'a>>> {
          let spans = annotations.iter().map(|a| a.span).collect::<Vec<_>>();
          if let Some((bounding_span, source, offset_line)) = shrink_file(&spans, file_name, sm) {
@@ -19649,6 +19957,23 @@ index 15a43535..8f1f7bae 100644
                      let ann = a.kind.span(lo..hi);
                      if let Some(label) = a.label { ann.label(label) } else { ann }
                  }),
+diff --git a/compiler/rustc_errors/src/json.rs b/compiler/rustc_errors/src/json.rs
+index 59d79754..9c7d5aa7 100644
+--- a/compiler/rustc_errors/src/json.rs
++++ b/compiler/rustc_errors/src/json.rs
+@@ -448,9 +448,10 @@ impl DiagnosticSpan {
+             && let Some((suggestion, _)) = suggestion
+             && suggestion.is_empty()
+             && let Ok(after) = sm.span_to_next_source(span)
+-            && after.starts_with('\n')
++            && let room = start.file.room_after(span.hi())
++            && after[room as usize..].starts_with('\n')
+         {
+-            span = span.with_hi(span.hi() + rustc_span::BytePos(1));
++            span = span.with_hi(span.hi() + rustc_span::BytePos(room + 1));
+         }
+         let end = sm.lookup_char_pos(span.hi());
+         let backtrace_step = backtrace.next().map(|bt| {
 diff --git a/compiler/rustc_errors/src/lib.rs b/compiler/rustc_errors/src/lib.rs
 index 4cc5d5c2..e8c9e672 100644
 --- a/compiler/rustc_errors/src/lib.rs
@@ -21154,7 +21479,7 @@ index dbbf0681..b85e2a50 100644
      tcx.par_hir_body_owners(|item_def_id| {
          let def_kind = tcx.def_kind(item_def_id);
 diff --git a/compiler/rustc_hir_id/src/definitions.rs b/compiler/rustc_hir_id/src/definitions.rs
-index 50f7a15b..14f96bab 100644
+index 50f7a15b..0fbd5d7c 100644
 --- a/compiler/rustc_hir_id/src/definitions.rs
 +++ b/compiler/rustc_hir_id/src/definitions.rs
 @@ -7,9 +7,9 @@
@@ -21266,7 +21591,7 @@ index 50f7a15b..14f96bab 100644
          };
  
          // Create the root definition.
-@@ -364,6 +431,25 @@ impl Definitions {
+@@ -364,6 +431,37 @@ impl Definitions {
          data: DefPathData,
          disambiguator: &mut PerParentDisambiguatorState,
      ) -> LocalDefId {
@@ -21282,6 +21607,18 @@ index 50f7a15b..14f96bab 100644
 +        self.replay.take()
 +    }
 +
++    /// The first number that no definition with this path has.
++    pub fn first_free(&self, parent: LocalDefId, data: DefPathData) -> DisambiguatedDefPathData {
++        let parent_hash = self.def_path_hash(parent);
++        let with_number = |disambiguator| DisambiguatedDefPathData { data, disambiguator };
++        let is_free = |&disambiguated_data: &DisambiguatedDefPathData| {
++            let key = DefKey { parent: Some(parent.local_def_index), disambiguated_data };
++            let hash = key.compute_stable_hash(parent_hash);
++            self.def_path_hash_to_index.get(&hash.local_hash()).is_none()
++        };
++        (0..).map(with_number).find(is_free).unwrap()
++    }
++
 +    /// Also returns whether this is a new definition.
 +    pub fn create_def_or_replay(
 +        &mut self,
@@ -21292,7 +21629,7 @@ index 50f7a15b..14f96bab 100644
          // We can't use `Debug` implementation for `LocalDefId` here, since it tries to acquire a
          // reference to `Definitions` and we're already holding a mutable reference.
          debug!(
-@@ -398,8 +484,19 @@ impl Definitions {
+@@ -398,8 +496,19 @@ impl Definitions {
  
          debug!("create_def: after disambiguation, key = {:?}", key);
  
@@ -23693,10 +24030,10 @@ index 759297bc..faf566e3 100644
              compiled_modules,
 diff --git a/compiler/rustc_interface/src/resident.rs b/compiler/rustc_interface/src/resident.rs
 new file mode 100644
-index 00000000..421453d6
+index 00000000..7e267578
 --- /dev/null
 +++ b/compiler/rustc_interface/src/resident.rs
-@@ -0,0 +1,1400 @@
+@@ -0,0 +1,1964 @@
 +//! A compiler that stays there once it knows a crate, and that only looks at what has changed the next time.
 +//!
 +//! When a crate is compiled again after a change, most of what `rustc` does before it gets to the queries is the same thing
@@ -23706,8 +24043,9 @@ index 00000000..421453d6
 +//! So a compiler that has got that far makes a copy of itself, that is written to a file and ends: this is the *image*. The next
 +//! compilation becomes this copy instead of starting from nothing. Then:
 +//!
-+//! 1. [`update`] compares the files with those that have been read. If only bodies of functions have changed, or blanks and
-+//!    comments, it parses, expands, resolves and lowers these functions again, in place of the previous ones.
++//! 1. [`update`] compares the files with those that have been read, item by item. If only bodies of functions have changed, or blanks
++//!    and comments, it parses, expands, resolves and lowers these functions again, in place of the previous ones. Functions, constants,
++//!    type aliases, `use` and tests can also be added, and the signature of a function can change.
 +//! 2. [`start_session`] loads the dependency graph, and the caches of the queries start empty. From there on, this is a
 +//!    compiler like any other, whose providers find the HIR of the crate already made.
 +//!
@@ -23723,8 +24061,12 @@ index 00000000..421453d6
 +//! The result has to be what a compiler that starts from nothing gives, down to the messages. Whenever that is not certain,
 +//! [`update`] fails, nothing has been written nor said yet, and the crate is compiled the usual way:
 +//!
-+//! - anything has changed other than the body of a function that is written in the crate, as opposed to in a macro (except for
-+//!   `#[test]`), and that does not contain other items than constants and functions;
++//! - anything else has changed than what is above, or this is not written in the crate, as opposed to in a macro (except for `#[test]`),
++//!   or it contains other items than constants and functions;
++//! - an item is gone, or a part of a `use`;
++//! - what is new has a name that something has already looked for in the same module: it could have been the answer. This is the same
++//!   for the methods of a trait that is imported;
++//! - an attribute can say something about the whole crate;
 +//! - the function does not have all the definitions that it had (closures, constants…), in the same order;
 +//! - something becomes used or unused, see `rustc_resolve::resident`;
 +//! - there is an error before the queries, or a warning about a function that has changed. The other warnings are repeated;
@@ -23732,36 +24074,40 @@ index 00000000..421453d6
 +//!   looked at is the same, see `rustc_expand::watch`.
 +
 +use std::ffi::OsString;
-+use std::path::{Path, PathBuf};
 +use std::hash::Hash;
-+use std::sync::{Mutex, OnceLock};
++use std::path::{Path, PathBuf};
 +use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
++use std::sync::{Mutex, OnceLock};
 +use std::time::SystemTime;
 +
 +use rustc_ast::visit::{self, AssocCtxt, Visitor};
 +use rustc_ast::{self as ast, AttrVec, NodeId};
 +use rustc_data_structures::fingerprint::Fingerprint;
-+use rustc_data_structures::fx::{FxHashMap, FxHashSet};
++use rustc_data_structures::fx::{FxHashMap, FxHashSet, FxIndexMap};
 +use rustc_data_structures::stable_hash::StableHasher;
 +use rustc_data_structures::sync::WorkerLocal;
++use rustc_errors::DiagInner;
 +use rustc_expand::base::ExtCtxt;
 +use rustc_expand::expand::{AstFragment, ExpansionConfig, STRIPPED_ITEMS};
 +use rustc_expand::module::ABSENT_FILES;
 +use rustc_expand::watch::{self, Asked};
-+use rustc_errors::DiagInner;
 +use rustc_hir as hir;
-+use rustc_hir::def_id::{CrateNum, LOCAL_CRATE, LocalDefId};
++use rustc_hir::def_id::{CrateNum, DefId, LOCAL_CRATE, LocalDefId};
 +use rustc_lint::{EarlyCheckNode, LintStore, unerased_lint_store};
 +use rustc_middle::dep_graph::{DepKind, DepNode};
 +use rustc_middle::middle::resolve::ResolverGlobalCtxt;
 +use rustc_middle::resident::{Fed, GiveUp, Hir, Kept, MESSAGES, give_up};
 +use rustc_middle::ty::TyCtxt;
++use rustc_parse::ParsedItem;
++use rustc_parse::bodies::{self, Replacement};
++use rustc_parse::pieces::{self, Changes, Piece, PieceKind};
 +use rustc_resolve::{Resolver, ResolverArenas, ResolverOutputs};
 +use rustc_session::{IncrCompSession, Session};
-+use rustc_structures::CrateType;
 +use rustc_span::hygiene::{ExpnKind, LocalExpnId, MacroKind};
++use rustc_span::padding;
 +use rustc_span::source_map::SourceMap;
-+use rustc_span::{BytePos, FileName, Ident, Span, Symbol, padding, sym};
++use rustc_span::{BytePos, FileName, Ident, SourceFile, Span, Symbol, sym};
++use rustc_structures::CrateType;
 +
 +use crate::interface::Compiler;
 +use crate::passes;
@@ -23782,7 +24128,7 @@ index 00000000..421453d6
 +pub fn become_recorder() {
 +    ROLE.store(RECORDER, Ordering::Relaxed);
 +    let _ = STARTED.set(SystemTime::now());
-+    padding::FIND_BODIES.swap(&(rustc_parse::bodies::find_bodies as fn(&str) -> _));
++    padding::FIND_ROOM.swap(&(rustc_parse::pieces::find_room as fn(&str) -> _));
 +    padding::enable();
 +    padding::watch(true);
 +    rustc_middle::resident::record_what_is_fed();
@@ -23860,10 +24206,32 @@ index 00000000..421453d6
 +/// The outermost body of a function in a file.
 +struct Body {
 +    span: Span,
++    /// Where the function starts, with its attributes, if this is known.
++    start: BytePos,
 +    /// `None` if this is not something that can be updated.
 +    function: Option<KnownFunction>,
 +    /// What has been expanded in it.
 +    expansions: Vec<LocalExpnId>,
++    /// Whether something has been expanded in the rest of the function.
++    has_macros_before: bool,
++}
++
++/// An item that is written in the crate.
++#[derive(Clone, Copy)]
++struct Neighbor {
++    id: NodeId,
++    container: usize,
++    /// Whether what comes after it can see the macros that it defines.
++    defines_macros: bool,
++}
++
++/// An item that has been written since the image.
++struct Added {
++    /// With its attributes.
++    span: Span,
++    /// One that is next to it, or the `use` that it replaces.
++    neighbor: Neighbor,
++    replaces_neighbor: bool,
 +}
 +
 +struct State<'tcx> {
@@ -23872,6 +24240,8 @@ index 00000000..421453d6
 +    containers: Vec<Container>,
 +    /// By position.
 +    bodies: Vec<Body>,
++    /// By the position of their end.
++    neighbors: FxHashMap<BytePos, Neighbor>,
 +    stripped: Vec<Span>,
 +    /// What macros have been told about positions, and that is in what they have given: `line!()` and the like for a start.
 +    positions: Vec<(Span, Asked)>,
@@ -23945,6 +24315,12 @@ index 00000000..421453d6
 +    (pos < bodies[index].span.hi()).then_some(index)
 +}
 +
++/// The same with the whole function.
++fn function_at(bodies: &[Body], pos: BytePos) -> Option<usize> {
++    let index = bodies.partition_point(|body| body.start <= pos).checked_sub(1)?;
++    (pos < bodies[index].span.hi()).then_some(index)
++}
++
 +/// Where the bodies are in all the files that have some room, in order.
 +fn find_bodies(source_map: &SourceMap) -> Vec<Body> {
 +    let mut bodies = Vec::new();
@@ -23953,7 +24329,9 @@ index 00000000..421453d6
 +        for body in &padding.bodies {
 +            let pos = |pos| file.start_pos + BytePos(padding.to_virtual(pos));
 +            let span = Span::with_root_ctxt(pos(body.open), pos(body.close));
-+            bodies.push(Body { span, function: None, expansions: Vec::new() });
++            let start = span.lo();
++            let (function, expansions) = (None, Vec::new());
++            bodies.push(Body { span, start, function, expansions, has_macros_before: false });
 +        }
 +    }
 +    bodies
@@ -23964,6 +24342,7 @@ index 00000000..421453d6
 +    resolver: &'a Resolver<'tcx, 'tcx>,
 +    containers: Vec<Container>,
 +    bodies: &'a mut Vec<Body>,
++    neighbors: FxHashMap<BytePos, Neighbor>,
 +    /// How many functions cannot be updated because of what is in them.
 +    with_items: usize,
 +}
@@ -23994,13 +24373,19 @@ index 00000000..421453d6
 +                continue;
 +            }
 +            let id = item.id;
++            let defines_macros = matches!(item.kind, ast::ItemKind::MacroDef(..))
++                || matches!(item.kind, ast::ItemKind::Mod(..) | ast::ItemKind::ExternCrate(..))
++                    && ast::attr::contains_name(&item.attrs, sym::macro_use);
++            let neighbor = Neighbor { id, container, defines_macros };
++            self.neighbors.insert(item.span.hi(), neighbor);
 +            let has_inner_attributes = has_inner_attributes(&item.attrs);
 +            // Each time, what is inside is taken out for a moment, not to copy it with the rest.
 +            match &mut item.kind {
 +                ast::ItemKind::Fn(function) if !has_inner_attributes => {
 +                    let Some(body) = function.body.take() else { continue };
 +                    let light = without_tokens(item);
-+                    self.add_function(&body, container, id, Function::Item(light));
++                    let start = start_of(item);
++                    self.add_function(&body, start, container, id, Function::Item(light));
 +                    let ast::ItemKind::Fn(function) = &mut item.kind else { unreachable!() };
 +                    function.body = Some(body);
 +                }
@@ -24044,21 +24429,32 @@ index 00000000..421453d6
 +        ctxt: AssocCtxt,
 +    ) {
 +        for item in items {
-+            if item.span.ctxt().is_root()
-+                && self.resolver.is_written(item.id)
-+                && !has_inner_attributes(&item.attrs)
++            if !item.span.ctxt().is_root() || !self.resolver.is_written(item.id) {
++                continue;
++            }
++            let neighbor = Neighbor { id: item.id, container, defines_macros: false };
++            self.neighbors.insert(item.span.hi(), neighbor);
++            if !has_inner_attributes(&item.attrs)
 +                && let ast::AssocItemKind::Fn(function) = &mut item.kind
 +                && let Some(body) = function.body.take()
 +            {
 +                let light = without_tokens(item);
-+                self.add_function(&body, container, item.id, Function::Assoc(light, ctxt));
++                let function = Function::Assoc(light, ctxt);
++                self.add_function(&body, start_of(item), container, item.id, function);
 +                let ast::AssocItemKind::Fn(function) = &mut item.kind else { unreachable!() };
 +                function.body = Some(body);
 +            }
 +        }
 +    }
 +
-+    fn add_function(&mut self, body: &ast::Block, container: usize, id: NodeId, function: Function) {
++    fn add_function(
++        &mut self,
++        body: &ast::Block,
++        start: BytePos,
++        container: usize,
++        id: NodeId,
++        function: Function,
++    ) {
 +        let index = body_at(self.bodies, body.span.lo());
 +        let mut has_items = HasItems(false);
 +        visit::walk_block(&mut has_items, body);
@@ -24068,15 +24464,19 @@ index 00000000..421453d6
 +        if has_items.0 {
 +            self.with_items += 1;
 +        }
-+        if self.bodies[index].span == body.span
-+            && self.resolver.knows_scope_of(id)
-+            && !has_items.0
++        if self.bodies[index].span == body.span && self.resolver.knows_scope_of(id) && !has_items.0
 +        {
 +            let def_id = self.resolver.def_id_of_owner(id);
++            self.bodies[index].start = start;
 +            self.bodies[index].function =
 +                Some(KnownFunction { container, function, id, def_id, definitions: Vec::new() });
 +        }
 +    }
++}
++
++/// Where an item starts, with its attributes.
++fn start_of<K>(item: &ast::Item<K>) -> BytePos {
++    item.attrs.iter().map(|attribute| attribute.span.lo()).fold(item.span.lo(), BytePos::min)
 +}
 +
 +/// Whether some of the attributes of a function are written in its body, such as `#![allow(…)]`: they would stay there without it.
@@ -24107,14 +24507,19 @@ index 00000000..421453d6
 +        node: ContainerNode::Crate(krate.clone()),
 +        def_id: rustc_hir::def_id::CRATE_DEF_ID,
 +    };
-+    let mut collector =
-+        Collector { resolver, containers: vec![root], bodies: &mut bodies, with_items: 0 };
++    let mut collector = Collector {
++        resolver,
++        containers: vec![root],
++        bodies: &mut bodies,
++        neighbors: Default::default(),
++        with_items: 0,
++    };
 +    collector.collect_items(&mut items, 0);
-+    let containers = collector.containers;
++    let Collector { containers, neighbors, .. } = collector;
 +    krate.items = items;
 +
 +    let outputs = resolver.outputs_and_stay();
-+    RESOLVED.set(Resolved { resolver, arenas, crate_attrs, containers, bodies });
++    RESOLVED.set(Resolved { resolver, arenas, crate_attrs, containers, bodies, neighbors });
 +    outputs
 +}
 +
@@ -24125,6 +24530,7 @@ index 00000000..421453d6
 +    crate_attrs: *mut AttrVec,
 +    containers: Vec<Container>,
 +    bodies: Vec<Body>,
++    neighbors: FxHashMap<BytePos, Neighbor>,
 +}
 +
 +/// Has a recorder be a compiler like any other from there on, whether it has made an image or not.
@@ -24171,7 +24577,9 @@ index 00000000..421453d6
 +
 +/// Whether all that a macro can learn from the outside is seen, see [`watch::is_watched`].
 +fn is_watched(library: &Path) -> bool {
-+    let Some(symbols) = rustc_codegen_ssa::back::imports::imported_symbols(library) else { return false };
++    let Some(symbols) = rustc_codegen_ssa::back::imports::imported_symbols(library) else {
++        return false;
++    };
 +    if let Some(symbol) = symbols.iter().find(|symbol| !watch::is_watched(symbol)) {
 +        say(&format!("a macro uses {symbol}"));
 +        return false;
@@ -24292,13 +24700,9 @@ index 00000000..421453d6
 +        "nobody watches its macros"
 +    } else if rustc_ast_lowering::NEEDS_LLVM.load(Ordering::Relaxed) {
 +        "it needs LLVM"
-+    } else if tcx.features().fn_delegation()
-+        || tcx.crate_types().contains(&CrateType::Sdylib)
-+    {
++    } else if tcx.features().fn_delegation() || tcx.crate_types().contains(&CrateType::Sdylib) {
 +        "the AST is needed later"
-+    } else if tcx.features().enabled(sym::log_syntax)
-+        || tcx.features().enabled(sym::trace_macros)
-+    {
++    } else if tcx.features().enabled(sym::log_syntax) || tcx.features().enabled(sym::trace_macros) {
 +        // This is said while macros are expanded, and not as a message.
 +        "it asks to see its macros"
 +    } else if !Kept::knows_what_is_fed() {
@@ -24322,10 +24726,10 @@ index 00000000..421453d6
 +    }
 +
 +    // SAFETY: This is what `resolved` has left. The lifetime is that of this `tcx`, and what it points to is never dropped here.
-+    let Resolved { resolver, crate_attrs, containers, mut bodies, .. } =
++    let Resolved { resolver, crate_attrs, containers, mut bodies, neighbors, .. } =
 +        unsafe { RESOLVED.take::<Resolved<'_>>() }.unwrap();
 +    let (resolver, crate_attrs) = unsafe { (&mut *resolver, &*crate_attrs) };
-+    resolver.gather_effects(|pos| body_at(&bodies, pos));
++    resolver.gather_effects(|pos| function_at(&bodies, pos));
 +
 +    // The definitions of a function are those whose first ancestor that is one of them is this one.
 +    let owners: FxHashMap<LocalDefId, usize> = bodies
@@ -24336,13 +24740,10 @@ index 00000000..421453d6
 +    let mut function_of: Vec<Option<usize>> = Vec::new();
 +    for def_id in hir.indices() {
 +        // A definition always comes after its parent.
-+        let function = owners
-+            .get(&def_id)
-+            .copied()
-+            .or_else(|| {
-+                let parent = tcx.opt_local_parent(def_id)?;
-+                function_of[parent.local_def_index.as_usize()]
-+            });
++        let function = owners.get(&def_id).copied().or_else(|| {
++            let parent = tcx.opt_local_parent(def_id)?;
++            function_of[parent.local_def_index.as_usize()]
++        });
 +        function_of.push(function);
 +        if let Some(index) = function {
 +            bodies[index].function.as_mut().unwrap().definitions.push(def_id);
@@ -24384,13 +24785,19 @@ index 00000000..421453d6
 +        }
 +        if let Some(index) = body {
 +            bodies[index].expansions.push(id);
++        } else if let Some(index) = function_at(&bodies, call_site.lo()) {
++            bodies[index].has_macros_before = true;
 +        }
 +    }
 +
 +    let stripped = std::mem::take(STRIPPED_ITEMS.lock().unwrap().as_mut().unwrap());
 +    let known = bodies.iter().filter(|body| body.function.is_some()).count();
 +    let compiled = bodies.iter().filter(|body| !stripped.iter().any(|s| s.contains(body.span)));
-+    say(&format!("{} functions, {} of them compiled, {known} can be updated", bodies.len(), compiled.count()));
++    say(&format!(
++        "{} functions, {} of them compiled, {known} can be updated",
++        bodies.len(),
++        compiled.count()
++    ));
 +
 +    let sess = tcx.sess;
 +    let mut files = Vec::new();
@@ -24461,6 +24868,7 @@ index 00000000..421453d6
 +        crate_attrs,
 +        containers,
 +        bodies,
++        neighbors,
 +        stripped,
 +        positions,
 +        tests,
@@ -24516,7 +24924,8 @@ index 00000000..421453d6
 +        give_up("a function uses a macro that nobody has checked")
 +    }
 +    let before = rustc_expand::proc_macro::BEFORE_UNKNOWN_MACRO.swap(&(refuse as fn()));
-+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update_inner(tcx, state)));
++    let result =
++        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| update_inner(tcx, state)));
 +    rustc_expand::proc_macro::BEFORE_UNKNOWN_MACRO.swap(before);
 +    rustc_middle::resident::set_updating(false);
 +    match result {
@@ -24567,13 +24976,23 @@ index 00000000..421453d6
 +        give_up("a macro could have looked at a variable that has changed");
 +    }
 +    for (name, value) in sess.env_depinfo.borrow().iter() {
-+        if std::env::var(name.as_str()).ok().as_deref() != value.as_ref().map(|value| value.as_str())
++        if std::env::var(name.as_str()).ok().as_deref()
++            != value.as_ref().map(|value| value.as_str())
 +        {
 +            give_up("a variable that the crate depends on has changed");
 +        }
 +    }
 +
-+    let (has_moved, changed) = update_files(tcx, &state);
++    let gated = count_gated_spans(sess);
++    let Files { has_moved, changed, added, replaced, replaced_spans, stripped, module_spans } =
++        update_files(tcx, &mut state);
++    for (span, ctxt) in stripped {
++        if rustc_parse::parse_item(&sess.psess, span, ctxt).is_none()
++            || count_gated_spans(sess) != gated
++        {
++            give_up("there is something to say about what is not in this configuration");
++        }
++    }
 +    if has_moved {
 +        if !tcx.with_stable_hashing_context(|hcx| LocalExpnId::hash_again(hcx)) {
 +            give_up("the same thing is expanded twice");
@@ -24601,7 +25020,9 @@ index 00000000..421453d6
 +                || {
 +                    let span = body_span(sess.source_map(), body.span);
 +                    if rustc_parse::parse_body(&sess.psess, span).is_none() {
-+                        give_up("there is something to say about what is not in this configuration");
++                        give_up(
++                            "there is something to say about what is not in this configuration",
++                        );
 +                    }
 +                    false
 +                }
@@ -24610,10 +25031,10 @@ index 00000000..421453d6
 +    if functions.iter().any(|&index| state.bodies[index].function.is_none()) {
 +        give_up("this function cannot be updated");
 +    }
-+    say(&format!("{} functions to update", functions.len()));
-+    UPDATED_FUNCTIONS.store(functions.len(), Ordering::Relaxed);
++    say(&format!("{} functions to update, {} new items", functions.len(), added.len()));
++    UPDATED_FUNCTIONS.store(functions.len() + added.len(), Ordering::Relaxed);
 +
-+    if !functions.is_empty() {
++    if !functions.is_empty() || !added.is_empty() {
 +        let is_about = |message: &DiagInner| {
 +            let (mut spans, children) = (vec![&message.span], message.children.iter());
 +            spans.extend(children.map(|child| &child.span));
@@ -24621,10 +25042,15 @@ index 00000000..421453d6
 +                let labels = spans.span_labels().into_iter().map(|label| label.span);
 +                spans.primary_spans().iter().copied().chain(labels)
 +            });
-+            let mut bodies = spans.filter_map(|span| {
-+                body_at(&state.bodies, span.source_callsite().lo())
-+            });
++            let all_spans: Vec<Span> = spans.collect();
++            let mut bodies = all_spans
++                .iter()
++                .filter_map(|span| body_at(&state.bodies, span.source_callsite().lo()));
 +            bodies.any(|body| functions.contains(&body))
++                || all_spans.iter().any(|span| {
++                    let pos = span.source_callsite().lo();
++                    replaced_spans.iter().any(|old| old.contains(Span::with_root_ctxt(pos, pos)))
++                })
 +        };
 +        let is_declared = |&feature: &Symbol| tcx.features().enabled(feature);
 +        let used = rustc_middle::resident::used_features(&tcx.query_system);
@@ -24635,15 +25061,17 @@ index 00000000..421453d6
 +        if state.messages.iter().any(is_about) {
 +            give_up("something has been said about this function");
 +        }
-+        update_functions(tcx, &mut state, &functions, messages);
++        let changes = FileChanges { changed: &functions, added: &added, replaced: &replaced };
++        update_functions(tcx, &mut state, changes, messages);
++        update_modules(tcx, &mut state, &module_spans);
 +    }
 +    if MESSAGES.load(Ordering::Relaxed) != messages {
 +        give_up("there is something to say");
 +    }
-+    let State { hir, derives, fed, messages, containers, bodies, .. } = state;
++    let State { hir, derives, fed, messages, containers, bodies, neighbors, .. } = state;
 +    // This is where all that was left of the AST is. The process ends before anyone needs this memory, and to free it would be to read
 +    // it from the file, and then to have a copy of it.
-+    std::mem::forget((containers, bodies));
++    std::mem::forget((containers, bodies, neighbors));
 +    Update { hir, derives, fed, messages }
 +}
 +
@@ -24656,9 +25084,174 @@ index 00000000..421453d6
 +    Span::with_root_ctxt(old.lo(), pos(body.close))
 +}
 +
-+/// Reads the files again. Returns whether any of them is not the same, and the bodies that have changed.
-+fn update_files(tcx: TyCtxt<'_>, state: &State<'_>) -> (bool, Vec<usize>) {
++/// What has happened to the files.
++#[derive(Default)]
++struct Files {
++    /// Whether any of them is not the same.
++    has_moved: bool,
++    /// The bodies that have changed.
++    changed: Vec<usize>,
++    added: Vec<Added>,
++    /// The functions, by body, that are not only another body, and where they are with their attributes.
++    replaced: FxHashMap<usize, Span>,
++    /// Where these, and the `use` that are replaced, were.
++    replaced_spans: Vec<Span>,
++    /// What is new in something that is not in this configuration.
++    stripped: Vec<(Span, Option<AssocCtxt>)>,
++    /// For each module that has something new, what is in it now, then where its attributes end.
++    module_spans: FxIndexMap<usize, (Span, Span)>,
++}
++
++/// Finds what a file has that it did not have, once all that it still has is known. `first` is the index of its first body. Returns the
++/// bodies of the functions that are replaced.
++fn find_new(
++    state: &State<'_>,
++    file: &SourceFile,
++    first: usize,
++    old: &[Piece],
++    changes: &Changes,
++    files: &mut Files,
++) -> Vec<usize> {
++    let Changes { padding, pieces, kept, replaced } = changes;
++    let old_padding = file.padding.as_ref().unwrap();
++    let old_pos = |pos| file.start_pos + BytePos(old_padding.to_virtual(pos));
++    let new_pos = |pos| file.start_pos + BytePos(padding.to_virtual(pos));
++
++    let mut old_of: Vec<Option<u32>> = vec![None; pieces.len()];
++    for &(old, new) in kept {
++        old_of[new as usize] = Some(old);
++    }
++
++    // Nothing is known of what is in a module that is not in this configuration, and nothing has to be.
++    let is_stripped = |old_piece: &Piece| {
++        // The attributes are not in what has been left out.
++        let end = old_pos(pieces::end_of(old, old_piece).unwrap_or(old_piece.end));
++        state.stripped.iter().any(|stripped| stripped.lo() < end && end <= stripped.hi())
++    };
++    let is_in_stripped =
++        |parent: Option<u32>| parent.is_some_and(|parent| is_stripped(&old[parent as usize]));
++    let mut replaced = replaced.clone();
++    replaced.retain(|&(old_index, _)| !is_in_stripped(old[old_index as usize].parent));
++    let mut gone: FxHashSet<u32> = (0..old.len() as u32).collect();
++    for &(old_index, _) in kept.iter().chain(&replaced) {
++        gone.remove(&old_index);
++    }
++    #[allow(rustc::potential_query_instability)]
++    if gone.iter().any(|&index| !is_in_stripped(old[index as usize].parent)) {
++        give_up("something else than a function has changed, or is gone");
++    }
++
++    let neighbor = |index: usize| {
++        let old_piece = &old[old_of[index]? as usize];
++        state.neighbors.get(&old_pos(pieces::end_of(old, old_piece)?)).copied()
++    };
++    // What can be seen from there is what can be seen from the next item, or from the previous one if it does not add anything.
++    let neighbor_of = |index: usize| {
++        let is_next_to = |&other: &usize| {
++            pieces[other].parent == pieces[index].parent
++                && !matches!(pieces[other].kind, PieceKind::Inner | PieceKind::Close)
++                && old_of[other].is_some_and(|old_index| !is_stripped(&old[old_index as usize]))
++        };
++        let next = (index + 1..pieces.len()).find(is_next_to).and_then(neighbor);
++        next.or_else(|| {
++            let previous = (0..index).rev().find(is_next_to).and_then(neighbor);
++            previous.filter(|previous| !previous.defines_macros)
++        })
++    };
++    let module_span = |pieces: &[Piece], parent, pos: &dyn Fn(u32) -> BytePos| {
++        let (start, end, items) = pieces::module_span(pieces, parent)?;
++        let span = |lo, hi| Span::with_root_ctxt(pos(lo), pos(hi));
++        Some((span(start, end), span(items, items)))
++    };
++    let mut check_module = |container: usize, piece: &Piece| {
++        let known = match &state.containers[container].node {
++            ContainerNode::Crate(krate) => krate.spans,
++            ContainerNode::Item(item) => match item.kind {
++                ast::ItemKind::Mod(_, _, ast::ModKind::Loaded(_, _, spans)) => spans,
++                _ => return,
++            },
++        };
++        let old_parent = piece.parent.map(|parent| old_of[parent as usize].unwrap());
++        let known = (known.inner_span, known.inject_use_span);
++        if module_span(old, old_parent, &old_pos) != Some(known) {
++            give_up("a module is not where it was expected to be");
++        }
++        let spans = module_span(pieces, piece.parent, &new_pos).unwrap();
++        if spans != known {
++            files.module_spans.insert(container, spans);
++        }
++    };
++
++    for &(old_index, index) in &replaced {
++        let (old_piece, piece) = (&old[old_index as usize], &pieces[index as usize]);
++        let span = Span::with_root_ctxt(new_pos(piece.start), new_pos(piece.end));
++        let old_span = Span::with_root_ctxt(old_pos(old_piece.start), old_pos(old_piece.end));
++        files.replaced_spans.push(old_span);
++        if piece.kind == PieceKind::Use {
++            let Some(&neighbor) = state.neighbors.get(&old_pos(old_piece.end)) else {
++                give_up("nothing is known of a `use` that has changed")
++            };
++            check_module(neighbor.container, piece);
++            files.added.push(Added { span, neighbor, replaces_neighbor: true });
++            continue;
++        }
++        let body = first + old_piece.body.unwrap() as usize;
++        let known = &state.bodies[body];
++        let Some(function) = &known.function else { give_up("this function cannot be updated") };
++        if known.has_macros_before {
++            give_up("there is a macro in what a function was");
++        }
++        check_module(function.container, piece);
++        files.replaced.insert(body, span);
++    }
++    let bodies = replaced.iter().filter_map(|&(old_index, _)| old[old_index as usize].body);
++    let replaced_bodies = bodies.map(|body| body as usize).collect();
++    let replaced: FxHashSet<u32> = replaced.iter().map(|&(_, new)| new).collect();
++    for (index, piece) in pieces.iter().enumerate() {
++        if old_of[index].is_some() || replaced.contains(&(index as u32)) {
++            continue;
++        }
++        if let Some(parent) = piece.parent {
++            let Some(parent) = old_of[parent as usize] else {
++                // It comes with what it is in.
++                continue;
++            };
++            if is_in_stripped(Some(parent)) {
++                let Some(end) = pieces::end_of(pieces, piece) else { give_up("this has no end") };
++                let (start, end_of_word) = old[parent as usize].name;
++                let ctxt = match &old_padding.text[start as usize..end_of_word as usize] {
++                    "impl" => Some(AssocCtxt::Impl { of_trait: false }),
++                    "mod" => None,
++                    _ => give_up("there is something new in a trait"),
++                };
++                files
++                    .stripped
++                    .push((Span::with_root_ctxt(new_pos(piece.start), new_pos(end)), ctxt));
++                continue;
++            }
++        }
++        if !matches!(piece.kind, PieceKind::Fn | PieceKind::Use | PieceKind::Item) {
++            give_up("there is a new module, implementation or trait");
++        }
++        let Some(neighbor) = neighbor_of(index) else {
++            give_up("there is nothing known next to a new item")
++        };
++        check_module(neighbor.container, piece);
++        let span = Span::with_root_ctxt(new_pos(piece.start), new_pos(piece.end));
++        files.added.push(Added { span, neighbor, replaces_neighbor: false });
++    }
++    replaced_bodies
++}
++
++/// The index of the first body of a file.
++fn first_body(state: &State<'_>, file: &SourceFile) -> usize {
++    state.bodies.partition_point(|body| body.span.lo() < file.start_pos)
++}
++
++/// Reads the files again.
++fn update_files(tcx: TyCtxt<'_>, state: &mut State<'_>) -> Files {
 +    let source_map = tcx.sess.source_map();
++    let mut files = Files::default();
 +    let mut replacements = Vec::new();
 +    for (index, file) in source_map.files().iter().enumerate() {
 +        let FileName::Real(name) = &file.name else { continue };
@@ -24671,14 +25264,31 @@ index 00000000..421453d6
 +            Some(padding) if padding.text.as_bytes() == text => {}
 +            Some(padding) => {
 +                let Ok(text) = String::from_utf8(text) else { give_up("a file is not text") };
-+                let Some(replacement) = rustc_parse::bodies::replace_bodies(padding, &text) else {
++                let replacement = if padding.has_pieces {
++                    let Some(old) = pieces::cut(&padding.text, &padding.bodies) else {
++                        give_up("a file cannot be cut again")
++                    };
++                    let Some(changes) = pieces::replace(padding, &old, &text) else {
++                        give_up("there is not enough room, or a file cannot be cut")
++                    };
++                    let first = first_body(state, file);
++                    let replaced = find_new(state, file, first, &old, &changes, &mut files);
++                    let mut changed = changes.changed_bodies(padding, &old);
++                    changed.extend(replaced);
++                    Replacement { changed, padding: changes.padding }
++                } else if let Some(replacement) = bodies::replace_bodies(padding, &text) {
++                    replacement
++                } else {
 +                    give_up("something else than a body has changed");
 +                };
 +                replacements.push((index, std::sync::Arc::clone(file), replacement));
 +            }
 +            None if text.len() == file.unnormalized_source_len as usize
 +                && str::from_utf8(&text).is_ok_and(|text| file.src_hash.matches(text)) => {}
-+            None if state.binaries.get(&index).is_some_and(|hash| hash_value(Some(&text)) == *hash) => {}
++            None if state
++                .binaries
++                .get(&index)
++                .is_some_and(|hash| hash_value(Some(&text)) == *hash) => {}
 +            None => give_up("a file without functions has changed"),
 +        }
 +    }
@@ -24686,7 +25296,7 @@ index 00000000..421453d6
 +    let has_moved = !replacements.is_empty();
 +    let mut changed = Vec::new();
 +    for (_, file, replacement) in &replacements {
-+        let first = state.bodies.partition_point(|body| body.span.lo() < file.start_pos);
++        let first = first_body(state, file);
 +        changed.extend(replacement.changed.iter().map(|n| first + n));
 +    }
 +    let expansions: Vec<LocalExpnId> =
@@ -24713,7 +25323,9 @@ index 00000000..421453d6
 +    for (span, asked, answer) in answers {
 +        let body = body_at(&state.bodies, span.lo());
 +        // What is in a function that has changed is expanded again anyway, and may not even be there anymore.
-+        if body.is_some_and(|body| changed.contains(&body)) || asked.answer(source_map, span) == answer {
++        if body.is_some_and(|body| changed.contains(&body))
++            || asked.answer(source_map, span) == answer
++        {
 +            continue;
 +        }
 +        let Some(body) = body else { give_up("something depends on where it is") };
@@ -24734,19 +25346,149 @@ index 00000000..421453d6
 +        });
 +    }
 +    changed.sort_unstable();
-+    (has_moved, changed)
++    // From now on, these are where they are now.
++    #[allow(rustc::potential_query_instability)]
++    for (&index, &span) in &files.replaced {
++        let file = source_map.lookup_source_file(span.lo());
++        let padding = file.padding.as_ref().unwrap();
++        let pos = |pos| file.start_pos + BytePos(padding.to_virtual(pos));
++        let body = padding.bodies.iter().find(|body| pos(body.close) == span.hi()).unwrap();
++        let known = &mut state.bodies[index];
++        (known.start, known.span) = (span.lo(), Span::with_root_ctxt(pos(body.open), span.hi()));
++    }
++    Files { has_moved, changed, ..files }
++}
++
++/// Expands the macros in something that is in a container.
++fn expand<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    containers: &[Container],
++    crate_attrs: &AttrVec,
++    resolver: &mut Resolver<'tcx, 'tcx>,
++    container: usize,
++    fragment: AstFragment,
++    span: Span,
++    expansion: LocalExpnId,
++) -> AstFragment {
++    let sess = tcx.sess;
++    let crate_name = tcx.crate_name(LOCAL_CRATE);
++    let mut mod_path = Vec::new();
++    let mut ancestor = Some(container);
++    while let Some(index) = ancestor {
++        match &containers[index].node {
++            ContainerNode::Crate(_) => mod_path.push(Ident::with_dummy_span(crate_name)),
++            ContainerNode::Item(item) => {
++                if let ast::ItemKind::Mod(_, ident, _) = &item.kind {
++                    mod_path.push(*ident);
++                }
++            }
++        }
++        ancestor = containers[index].parent;
++    }
++    mod_path.reverse();
++    let file_path = match sess.source_map().span_to_filename(span) {
++        FileName::Real(name) => name.into_local_path().unwrap(),
++        _ => unreachable!(),
++    };
++    let container = match &containers[container].node {
++        ContainerNode::Crate(_) => ast::CRATE_NODE_ID,
++        ContainerNode::Item(item) => item.id,
++    };
++
++    let cfg = ExpansionConfig {
++        crate_name,
++        features: tcx.features(),
++        recursion_limit: passes::get_recursion_limit(crate_attrs, sess),
++        trace_mac: false,
++        should_test: sess.is_test_crate(),
++        span_debug: sess.opts.unstable_opts.span_debug,
++        proc_macro_backtrace: sess.opts.unstable_opts.proc_macro_backtrace,
++    };
++    let lint_store = passes::LintStoreExpandImpl(unerased_lint_store(sess));
++    let mut ecx = ExtCtxt::new(sess, cfg, resolver, Some(&lint_store));
++    let mut expander = ecx.monotonic_expander();
++    let fragment = expander.expand_function(fragment, expansion, mod_path, file_path, container);
++    if ecx.nb_macro_errors > 0 || ecx.reduced_recursion_limit.is_some() {
++        give_up("there is an error in a macro");
++    }
++    sess.psess.buffered_lints.lock().append(&mut ecx.buffered_early_lint);
++    fragment
++}
++
++#[derive(Clone, Copy)]
++struct FileChanges<'a> {
++    changed: &'a [usize],
++    added: &'a [Added],
++    replaced: &'a FxHashMap<usize, Span>,
++}
++
++/// Parses a function whose signature or attributes are not the same as before.
++fn parse_replaced(sess: &Session, known: &KnownFunction, span: Span) -> AstFragment {
++    let (attributes, visibility, ctxt) = match &known.function {
++        Function::Item(item) => (&item.attrs, &item.vis, None),
++        Function::Assoc(item, ctxt) => (&item.attrs, &item.vis, Some(*ctxt)),
++    };
++    let check = |new_attributes: &AttrVec, new_visibility: &ast::Visibility| {
++        use rustc_ast_pretty::pprust::vis_to_string;
++        if vis_to_string(visibility) != vis_to_string(new_visibility) {
++            give_up("the visibility of a function has changed");
++        }
++        let are_known = rustc_resolve::attributes_can_be_added;
++        if !are_known(attributes)
++            || !are_known(new_attributes)
++            || has_inner_attributes(new_attributes)
++        {
++            give_up("there is an attribute that can be anything");
++        }
++    };
++    match rustc_parse::parse_item(&sess.psess, span, ctxt) {
++        Some(ParsedItem::Item(item)) => {
++            let ast::ItemKind::Fn(function) = &item.kind else { give_up("this is not a function") };
++            check(&item.attrs, &item.vis);
++            check_items(function.body.as_deref());
++            AstFragment::Items([item].into_iter().collect())
++        }
++        Some(ParsedItem::Assoc(item)) => {
++            let ast::AssocItemKind::Fn(function) = &item.kind else {
++                give_up("this is not a function")
++            };
++            check(&item.attrs, &item.vis);
++            check_items(function.body.as_deref());
++            assoc_fragment(item, ctxt.unwrap())
++        }
++        None => give_up("there is something to say about the syntax of a function"),
++    }
++}
++
++fn check_items(body: Option<&ast::Block>) {
++    let mut has_items = HasItems(false);
++    if let Some(body) = body {
++        visit::walk_block(&mut has_items, body);
++    }
++    if has_items.0 {
++        give_up("there is an item in a function");
++    }
++}
++
++fn assoc_fragment(item: Box<ast::AssocItem>, ctxt: AssocCtxt) -> AstFragment {
++    let items = [item].into_iter().collect();
++    match ctxt {
++        AssocCtxt::Trait => AstFragment::TraitItems(items),
++        AssocCtxt::Impl { of_trait: true } => AstFragment::TraitImplItems(items),
++        AssocCtxt::Impl { of_trait: false } => AstFragment::ImplItems(items),
++    }
 +}
 +
 +fn update_functions<'tcx>(
 +    tcx: TyCtxt<'tcx>,
 +    state: &mut State<'tcx>,
-+    changed: &[usize],
++    changes: FileChanges<'_>,
 +    messages: usize,
 +) {
++    let FileChanges { changed, added, replaced } = changes;
 +    let sess = tcx.sess;
 +    let features = tcx.features();
 +    let lint_store: &LintStore = unerased_lint_store(sess);
-+    let crate_name = tcx.crate_name(LOCAL_CRATE);
 +    let resolver = &mut *state.resolver;
 +    let gated: usize = count_gated_spans(sess);
 +
@@ -24759,17 +25501,26 @@ index 00000000..421453d6
 +        let body = &state.bodies[index];
 +        let known = body.function.as_ref().unwrap();
 +        let span = body_span(sess.source_map(), body.span);
-+        let Some(block) = rustc_parse::parse_body(&sess.psess, span) else {
-+            give_up("there is something to say about the syntax of a function");
++        let parse_body = || {
++            rustc_parse::parse_body(&sess.psess, span).unwrap_or_else(|| {
++                give_up("there is something to say about the syntax of a function")
++            })
 +        };
-+
-+        let end = |span: Span| span.with_hi(block.span.hi());
++        let end = |item: Span| item.with_hi(span.hi());
 +        let fragment = match &known.function {
++            _ if let Some(&span) = replaced.get(&index) => {
++                let fragment = parse_replaced(sess, known, span);
++                if let AstFragment::Items(items) = &fragment {
++                    let container = &state.containers[known.container];
++                    lint_before_expansion(tcx, lint_store, container, &items[0]);
++                }
++                fragment
++            }
 +            Function::Item(item) => {
 +                let mut item = item.clone();
 +                item.span = end(item.span);
 +                let ast::ItemKind::Fn(function) = &mut item.kind else { unreachable!() };
-+                function.body = Some(block);
++                function.body = Some(parse_body());
 +                lint_before_expansion(tcx, lint_store, &state.containers[known.container], &item);
 +                AstFragment::Items([item].into_iter().collect())
 +            }
@@ -24777,57 +25528,74 @@ index 00000000..421453d6
 +                let mut item = item.clone();
 +                item.span = end(item.span);
 +                let ast::AssocItemKind::Fn(function) = &mut item.kind else { unreachable!() };
-+                function.body = Some(block);
-+                match ctxt {
-+                    AssocCtxt::Trait => AstFragment::TraitItems([item].into_iter().collect()),
-+                    AssocCtxt::Impl { of_trait: true } => AstFragment::TraitImplItems([item].into_iter().collect()),
-+                    AssocCtxt::Impl { of_trait: false } => AstFragment::ImplItems([item].into_iter().collect()),
-+                }
++                function.body = Some(parse_body());
++                assoc_fragment(item, *ctxt)
 +            }
-+        };
-+
-+        let mut mod_path = Vec::new();
-+        let mut container = Some(known.container);
-+        while let Some(index) = container {
-+            match &state.containers[index].node {
-+                ContainerNode::Crate(_) => mod_path.push(Ident::with_dummy_span(crate_name)),
-+                ContainerNode::Item(item) => {
-+                    if let ast::ItemKind::Mod(_, ident, _) = &item.kind {
-+                        mod_path.push(*ident);
-+                    }
-+                }
-+            }
-+            container = state.containers[index].parent;
-+        }
-+        mod_path.reverse();
-+        let file_path = match sess.source_map().span_to_filename(span) {
-+            FileName::Real(name) => name.into_local_path().unwrap(),
-+            _ => unreachable!(),
-+        };
-+        let container = match &state.containers[known.container].node {
-+            ContainerNode::Crate(_) => ast::CRATE_NODE_ID,
-+            ContainerNode::Item(item) => item.id,
 +        };
 +
 +        let expansion = resolver.start_item(known.id);
-+        let cfg = ExpansionConfig {
-+            crate_name,
-+            features,
-+            recursion_limit: passes::get_recursion_limit(state.crate_attrs, sess),
-+            trace_mac: false,
-+            should_test: sess.is_test_crate(),
-+            span_debug: sess.opts.unstable_opts.span_debug,
-+            proc_macro_backtrace: sess.opts.unstable_opts.proc_macro_backtrace,
-+        };
-+        let lint_store = passes::LintStoreExpandImpl(lint_store);
-+        let mut ecx = ExtCtxt::new(sess, cfg, resolver, Some(&lint_store));
-+        let fragment =
-+            ecx.monotonic_expander().expand_function(fragment, expansion, mod_path, file_path, container);
-+        if ecx.nb_macro_errors > 0 || ecx.reduced_recursion_limit.is_some() {
-+            give_up("there is an error in a macro");
-+        }
-+        sess.psess.buffered_lints.lock().append(&mut ecx.buffered_early_lint);
++        let (containers, attributes) = (&state.containers, state.crate_attrs);
++        let fragment = expand(
++            tcx,
++            containers,
++            attributes,
++            resolver,
++            known.container,
++            fragment,
++            span,
++            expansion,
++        );
 +        items.entry(known.container).or_default().push(fragment);
++    }
++
++    if !added.is_empty() && tcx.crate_types().contains(&CrateType::ProcMacro) {
++        give_up("what this kind of crate has is checked as a whole");
++    }
++    // What is new. All that is known of it is where it is.
++    let mut new_items: FxIndexMap<LocalDefId, usize> = FxIndexMap::default();
++    let mut replaced_uses = Vec::new();
++    for &Added { span, neighbor: Neighbor { id, container, .. }, replaces_neighbor } in added {
++        let ctxt = match &state.containers[container].node {
++            ContainerNode::Item(item) => match &item.kind {
++                ast::ItemKind::Impl(i) => Some(AssocCtxt::Impl { of_trait: i.of_trait.is_some() }),
++                ast::ItemKind::Mod(..) => None,
++                _ => give_up("there is something new in a trait"),
++            },
++            ContainerNode::Crate(_) => None,
++        };
++        let fragment = match rustc_parse::parse_item(&sess.psess, span, ctxt) {
++            Some(ParsedItem::Item(item)) => {
++                lint_before_expansion(tcx, lint_store, &state.containers[container], &item);
++                AstFragment::Items([item].into_iter().collect())
++            }
++            Some(ParsedItem::Assoc(item)) => assoc_fragment(item, ctxt.unwrap()),
++            None => give_up("there is something to say about the syntax of an item"),
++        };
++        if replaces_neighbor {
++            check_use(&fragment);
++            resolver.start_use(id);
++        } else {
++            resolver.start_new_item(id);
++        }
++        let (containers, attributes) = (&state.containers, state.crate_attrs);
++        let root = LocalExpnId::ROOT;
++        let fragment =
++            expand(tcx, containers, attributes, resolver, container, fragment, span, root);
++        if replaces_neighbor {
++            resolver.finish_use();
++            replaced_uses.push(resolver.def_id_of_owner(id));
++            items.entry(container).or_default().push(fragment);
++            continue;
++        }
++        let mut add = |id| _ = new_items.insert(resolver.def_id_of_owner(id), container);
++        match &fragment {
++            AstFragment::Items(items) => items.iter().for_each(|item| add(item.id)),
++            AstFragment::ImplItems(items) | AstFragment::TraitImplItems(items) => {
++                items.iter().for_each(|item| add(item.id))
++            }
++            _ => unreachable!(),
++        }
++        items.entry(container).or_default().push(fragment);
 +    }
 +    if !sess.psess.bad_unicode_identifiers.lock().is_empty() || count_gated_spans(sess) != gated {
 +        give_up("there is something to say about the syntax");
@@ -24843,18 +25611,19 @@ index 00000000..421453d6
 +        false,
 +        resolver.lint_buffer(),
 +    );
-+    resolver.resolve_items_again(&krate);
++    // SAFETY: Nobody has a reference to it: no query is running, and there is one thread.
++    let global = unsafe { &mut *(*RESOLUTIONS.0.get()).cast::<ResolverGlobalCtxt>() };
++    resolver
++        .resolve_items_again(&krate, (!added.is_empty()).then_some(&global.effective_visibilities));
 +    let updated: FxHashSet<usize> = changed.iter().copied().collect();
 +    let bodies = &state.bodies;
 +    // The end of a body may have moved: what comes after it and before the next one is not in a function.
 +    let user_at = |pos: BytePos| {
-+        let index = bodies.partition_point(|body| body.span.lo() <= pos).checked_sub(1)?;
++        let index = bodies.partition_point(|body| body.start <= pos).checked_sub(1)?;
 +        let span = body_span(sess.source_map(), bodies[index].span);
 +        (pos < span.hi()).then_some(index)
 +    };
 +    let from_macros = resolver.check_effects(&updated, user_at);
-+    // SAFETY: Nobody has a reference to it: no query is running, and there is one thread.
-+    let global = unsafe { &mut *(*RESOLUTIONS.0.get()).cast::<ResolverGlobalCtxt>() };
 +    for &index in changed {
 +        for def_id in &state.bodies[index].function.as_ref().unwrap().definitions {
 +            global.expn_that_defined.remove(def_id);
@@ -24864,7 +25633,7 @@ index 00000000..421453d6
 +        global.expn_that_defined.insert(def_id, expansion);
 +    }
 +
-+    let outputs = resolver.take_update(&container_ids);
++    let outputs = resolver.take_update(&container_ids, global);
 +    passes::early_lints(tcx, &krate, outputs.lint_buffer.steal());
 +    if MESSAGES.load(Ordering::Relaxed) != messages {
 +        // Before lowering, that expects the crate to be right.
@@ -24873,7 +25642,7 @@ index 00000000..421453d6
 +
 +    let lowered = rustc_ast_lowering::lower_again(tcx, outputs, krate, &container_ids);
 +    let replay = tcx.untracked().definitions.write().finish_replay().unwrap();
-+    check_definitions(tcx, state, changed, &replay.seen);
++    check_definitions(tcx, state, changed, &new_items, &replaced_uses, &replay.seen);
 +    // Those that are new come after all the others. What they are is in the function that they are in.
 +    while state.hir.len() < tcx.definitions_untracked().num_definitions() {
 +        let parent = tcx.local_parent(state.hir.next_index());
@@ -24881,6 +25650,110 @@ index 00000000..421453d6
 +    }
 +    for (def_id, owner) in lowered {
 +        state.hir[def_id] = owner;
++    }
++    add_to_containers(tcx, state, &new_items);
++    add_to_harness(tcx, state, &new_items);
++}
++
++/// Has the program of a test crate run the tests that are new.
++fn add_to_harness<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    state: &mut State<'tcx>,
++    new_items: &FxIndexMap<LocalDefId, usize>,
++) {
++    let made = watch::take_tests();
++    if made.is_empty() {
++        return;
++    }
++    let hir = &state.hir;
++    let new: Vec<(DefId, Span)> = new_items
++        .keys()
++        .filter_map(|&def_id| {
++            let hir::OwnerNode::Item(item) = hir[def_id].unwrap().node() else { return None };
++            let is_test = matches!(item.kind, hir::ItemKind::Static(..))
++                && made.iter().any(|(made, _)| made.ctxt() == item.span.ctxt());
++            is_test.then_some((def_id.to_def_id(), item.span))
++        })
++        .collect();
++    let hir::OwnerNode::Crate(root) = hir[rustc_hir::def_id::CRATE_DEF_ID].unwrap().node() else {
++        unreachable!()
++    };
++    let mut items = root.item_ids.iter().map(|id| id.owner_id.def_id);
++    let main = items.find(|&def_id| rustc_ast_lowering::is_main_of_tests(hir[def_id].unwrap()));
++    let name_of =
++        |def_id: DefId| rustc_ast_lowering::name_of_test(hir[def_id.as_local()?].as_owner()?);
++    let info = main.and_then(|main| {
++        Some((main, rustc_ast_lowering::add_tests(tcx, hir[main].unwrap(), &new, name_of)?))
++    });
++    match info {
++        Some((main, info)) if new.len() == made.len() => {
++            state.hir[main] = rustc_hir::MaybeOwner::Owner(info);
++        }
++        _ => give_up("the list of the tests is not as expected"),
++    }
++}
++
++/// Changes where what is in the modules starts and ends.
++fn update_modules<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    state: &mut State<'tcx>,
++    module_spans: &FxIndexMap<usize, (Span, Span)>,
++) {
++    for (&container, &spans) in module_spans {
++        let def_id = state.containers[container].def_id;
++        let info = state.hir[def_id].unwrap();
++        let info = rustc_ast_lowering::add_items(tcx, info, &[], Some(spans)).unwrap();
++        state.hir[def_id] = rustc_hir::MaybeOwner::Owner(info);
++    }
++}
++
++/// Puts the new items in the modules and the implementations that they are in, where they are written.
++fn add_to_containers<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    state: &mut State<'tcx>,
++    new_items: &FxIndexMap<LocalDefId, usize>,
++) {
++    let hir = &state.hir;
++    // Where an item is written. This is not known for the few that the compiler adds.
++    let place = |def_id: LocalDefId| {
++        let span = hir[def_id].unwrap().node().span().source_callsite();
++        (!span.is_dummy()).then(|| span.lo())
++    };
++    let mut by_container: FxIndexMap<usize, Vec<(BytePos, LocalDefId)>> = FxIndexMap::default();
++    for (&def_id, &container) in new_items {
++        let Some(place) = place(def_id) else { give_up("a new item is nowhere") };
++        by_container.entry(container).or_default().push((place, def_id));
++    }
++    let mut new_containers = Vec::new();
++    for (index, mut new) in by_container {
++        new.sort_by_key(|&(place, _)| place);
++        let def_id = state.containers[index].def_id;
++        let info = hir[def_id].unwrap();
++        let known: Vec<LocalDefId> = match info.node() {
++            hir::OwnerNode::Crate(module)
++            | hir::OwnerNode::Item(&hir::Item { kind: hir::ItemKind::Mod(_, module), .. }) => {
++                module.item_ids.iter().map(|id| id.owner_id.def_id).collect()
++            }
++            hir::OwnerNode::Item(hir::Item { kind: hir::ItemKind::Impl(i), .. }) => {
++                i.items.iter().map(|id| id.owner_id.def_id).collect()
++            }
++            _ => unreachable!(),
++        };
++        let places: Vec<Option<BytePos>> = known.into_iter().map(place).collect();
++        let last = places.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
++        let ranked: Vec<(usize, LocalDefId)> = new
++            .iter()
++            .enumerate()
++            .map(|(before, &(place, def_id))| {
++                let next = places.iter().position(|other| other.is_some_and(|other| other > place));
++                (next.unwrap_or(last) + before, def_id)
++            })
++            .collect();
++        let info = rustc_ast_lowering::add_items(tcx, info, &ranked, None).unwrap();
++        new_containers.push((def_id, info));
++    }
++    for (def_id, info) in new_containers {
++        state.hir[def_id] = rustc_hir::MaybeOwner::Owner(info);
 +    }
 +}
 +
@@ -24893,6 +25766,8 @@ index 00000000..421453d6
 +    tcx: TyCtxt<'_>,
 +    state: &State<'_>,
 +    changed: &[usize],
++    new_items: &FxIndexMap<LocalDefId, usize>,
++    replaced_uses: &[LocalDefId],
 +    seen: &[(LocalDefId, bool)],
 +) {
 +    let functions: FxHashMap<LocalDefId, usize> = changed
@@ -24902,18 +25777,25 @@ index 00000000..421453d6
 +    let mut old: FxHashMap<usize, Vec<LocalDefId>> = FxHashMap::default();
 +    for &(def_id, is_new) in seen {
 +        let mut ancestor = Some(def_id);
++        let mut is_in_new_item = false;
 +        let function = loop {
 +            // What comes from the lifetimes of an `impl` is not in the functions.
 +            let Some(def_id) = ancestor else { break None };
 +            if let Some(&index) = functions.get(&def_id) {
 +                break Some(index);
 +            }
++            is_in_new_item |= new_items.contains_key(&def_id) || replaced_uses.contains(&def_id);
 +            ancestor = tcx.opt_local_parent(def_id);
 +        };
 +        match function {
 +            Some(index) if !is_new => old.entry(index).or_default().push(def_id),
 +            Some(_) => {}
-+            None if is_new => give_up("there is a definition outside of the functions"),
++            None if is_new && !is_in_new_item => {
++                let path =
++                    tcx.definitions_untracked().def_path(def_id).to_string_no_crate_verbose();
++                say(&format!("new: {path}"));
++                give_up("there is a definition outside of the functions")
++            }
 +            None => {}
 +        }
 +    }
@@ -24922,6 +25804,25 @@ index 00000000..421453d6
 +        if old.get(index) != Some(&known.definitions) {
 +            give_up("some definitions are gone");
 +        }
++    }
++    if !replaced_uses.is_empty() {
++        let seen: FxHashSet<LocalDefId> = seen.iter().map(|&(def_id, _)| def_id).collect();
++        for def_id in state.hir.indices() {
++            let is_part = |parent| replaced_uses.contains(&parent);
++            if tcx.opt_local_parent(def_id).is_some_and(is_part) && !seen.contains(&def_id) {
++                give_up("a part of a `use` is gone");
++            }
++        }
++    }
++}
++
++/// Checks that a `use` that has been changed is only that.
++fn check_use(fragment: &AstFragment) {
++    let AstFragment::Items(items) = fragment else { unreachable!() };
++    if !matches!(items[0].kind, ast::ItemKind::Use(_))
++        || !rustc_resolve::attributes_can_be_added(&items[0].attrs)
++    {
++        give_up("there is an attribute that can be anything");
 +    }
 +}
 +
@@ -25436,6 +26337,20 @@ index 36ab33b4..2637530a 100644
          let deletion_span = cx.tcx.sess.source_map().span_extend_while_whitespace(async_decl_span);
  
          cx.tcx.emit_node_span_lint(
+diff --git a/compiler/rustc_lint/src/early.rs b/compiler/rustc_lint/src/early.rs
+index d55ea555..08b556e3 100644
+--- a/compiler/rustc_lint/src/early.rs
++++ b/compiler/rustc_lint/src/early.rs
+@@ -341,6 +341,9 @@ pub fn check_ast_node<'a>(
+     // that was not lint-checked (perhaps it doesn't exist?). This is a bug.
+     for (id, lints) in context.buffered.map {
+         if !lints.is_empty() {
++            if rustc_middle::resident::is_updating() {
++                rustc_middle::resident::give_up("there is something to say about what is not new");
++            }
+             assert!(
+                 sess.dcx().has_errors().is_some(),
+                 "failed to process buffered lint here (dummy = {})",
 diff --git a/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp b/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
 index beb63ad6..f56c9a4c 100644
 --- a/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
@@ -25649,10 +26564,20 @@ index 38808945..50770e20 100644
          add_to_analyzer_stream(&query, &mut analyzer_stream);
      }
 diff --git a/compiler/rustc_metadata/src/creader.rs b/compiler/rustc_metadata/src/creader.rs
-index aea843ac..b9ba6e86 100644
+index aea843ac..cfdbc9ad 100644
 --- a/compiler/rustc_metadata/src/creader.rs
 +++ b/compiler/rustc_metadata/src/creader.rs
-@@ -244,7 +244,7 @@ impl CStore {
+@@ -202,6 +202,9 @@ impl CStore {
+     }
+ 
+     pub fn from_tcx_mut(tcx: TyCtxt<'_>) -> FreezeWriteGuard<'_, CStore> {
++        if rustc_middle::resident::is_updating() {
++            rustc_middle::resident::give_up("there may be another crate");
++        }
+         FreezeWriteGuard::map(tcx.untracked().cstore.write(), |cstore| {
+             cstore.untracked_as_any().downcast_mut().expect("`tcx.cstore` is not a `CStore`")
+         })
+@@ -244,7 +247,7 @@ impl CStore {
  
      fn set_crate_data(&mut self, cnum: CrateNum, data: CrateMetadata) {
          assert!(self.metas[cnum].is_none(), "Overwriting crate metadata entry");
@@ -25661,7 +26586,7 @@ index aea843ac..b9ba6e86 100644
          self.metas[cnum] = Some(Box::new(data));
      }
  
-@@ -595,7 +595,7 @@ impl CStore {
+@@ -595,7 +598,7 @@ impl CStore {
          let Library { source, metadata } = lib;
          let crate_root = metadata.get_root();
          let unhashed = metadata.get_root_unhashed();
@@ -25670,7 +26595,7 @@ index aea843ac..b9ba6e86 100644
          let private_dep = self.is_private_dep(&tcx.sess.opts.externs, name, private_dep);
  
          // Claim this crate number and cache it
-@@ -873,10 +873,10 @@ impl CStore {
+@@ -873,10 +876,10 @@ impl CStore {
          // as an already loaded crate. If this is the case prevent
          // duplicates by just using the first crate.
          let root_name = library.metadata.get_root().name();
@@ -40589,12 +41514,14 @@ index 00000000..8d10da6d
 +    (total(old) == total(&padding)).then_some(Replacement { padding, changed })
 +}
 diff --git a/compiler/rustc_parse/src/lib.rs b/compiler/rustc_parse/src/lib.rs
-index 8a732153..88acbc52 100644
+index 8a732153..a66d6d18 100644
 --- a/compiler/rustc_parse/src/lib.rs
 +++ b/compiler/rustc_parse/src/lib.rs
-@@ -17,12 +17,13 @@ use rustc_ast as ast;
+@@ -16,23 +16,27 @@ use std::sync::Arc;
+ use rustc_ast as ast;
  use rustc_ast::token;
  use rustc_ast::tokenstream::{DelimSpacing, DelimSpan, Spacing, TokenStream, TokenTree};
++use rustc_ast::visit::AssocCtxt;
  use rustc_ast_pretty::pprust;
 +use rustc_data_structures::sync::{Lock, speculation};
  use rustc_errors::{Diag, FatalError, PResult, pluralize};
@@ -40608,15 +41535,20 @@ index 8a732153..88acbc52 100644
  
  pub const MACRO_ARGUMENTS: Option<&str> = Some("macro arguments");
  
-@@ -32,6 +33,7 @@ use parser::Parser;
+ #[macro_use]
+ pub mod parser;
+-use parser::Parser;
++use parser::{AllowConstBlockItems, ForceCollect, Parser};
  
  use crate::lexer::StripTokens;
  
 +pub mod bodies;
  pub mod lexer;
++pub mod pieces;
  
  mod diagnostics;
-@@ -87,6 +89,75 @@ pub fn unwrap_or_emit_fatal<T>(expr: Result<T, Vec<Diag<'_>>>) -> T {
+ 
+@@ -87,6 +91,77 @@ pub fn unwrap_or_emit_fatal<T>(expr: Result<T, Vec<Diag<'_>>>) -> T {
      }
  }
  
@@ -40666,9 +41598,11 @@ index 8a732153..88acbc52 100644
 +        .map_while(|file| {
 +            let mut file = file.into_inner()?;
 +            file.start_pos = next?;
-+            next = file.start_pos.0.checked_add(file.normalized_source_len.0).and_then(|end| {
-+                Some(BytePos(end.checked_add(1)?))
-+            });
++            next = file
++                .start_pos
++                .0
++                .checked_add(file.normalized_source_len.0)
++                .and_then(|end| Some(BytePos(end.checked_add(1)?)));
 +            // The end of this one has to be a position too.
 +            next.is_some().then(|| Arc::new(file))
 +        })
@@ -40692,7 +41626,7 @@ index 8a732153..88acbc52 100644
  /// Creates a new parser from a source string.
  ///
  /// On failure, the errors must be consumed via `unwrap_or_emit_fatal`, `emit`, `cancel`,
-@@ -348,7 +419,9 @@ fn lex_token_trees_for_span(
+@@ -348,7 +423,9 @@ fn lex_token_trees_for_span(
      psess: &ParseSess,
      span: Span,
  ) -> Option<impl Iterator<Item = TokenTree>> {
@@ -40703,7 +41637,7 @@ index 8a732153..88acbc52 100644
      let stream = match lexer::lex_token_trees(psess, &src, span.lo(), None, StripTokens::Nothing) {
          Ok(stream) => stream,
          Err(errs) => {
-@@ -359,6 +432,25 @@ fn lex_token_trees_for_span(
+@@ -359,6 +436,67 @@ fn lex_token_trees_for_span(
      Some((0..).map_while(move |index| stream.get(index).cloned()))
  }
  
@@ -40726,6 +41660,48 @@ index 8a732153..88acbc52 100644
 +    (is_alone && messages() == before).then_some(block)
 +}
 +
++/// An item on its own, see [`parse_item`].
++pub enum ParsedItem {
++    Item(Box<ast::Item>),
++    Assoc(Box<ast::AssocItem>),
++}
++
++/// Parses an item on its own, with its attributes, for a compiler that comes from an image. The same as [`parse_body`].
++///
++/// `assoc_ctxt` says what it is in, if this is not a module.
++pub fn parse_item(
++    psess: &ParseSess,
++    span: Span,
++    assoc_ctxt: Option<AssocCtxt>,
++) -> Option<ParsedItem> {
++    let messages = || rustc_errors::MESSAGES.load(std::sync::atomic::Ordering::Relaxed);
++    let before = messages();
++    let stream = TokenStream::new(lex_token_trees_for_span(psess, span)?.collect());
++    let mut parser = Parser::new(psess, stream, None);
++    let parsed = match assoc_ctxt {
++        Some(AssocCtxt::Impl { .. }) => {
++            let item = parser.parse_impl_item(ForceCollect::No);
++            item.map(|item| item.flatten().map(ParsedItem::Assoc))
++        }
++        Some(AssocCtxt::Trait) => {
++            let item = parser.parse_trait_item(ForceCollect::No);
++            item.map(|item| item.flatten().map(ParsedItem::Assoc))
++        }
++        None => {
++            let item = parser.parse_item(ForceCollect::No, AllowConstBlockItems::Yes);
++            item.map(|item| item.map(ParsedItem::Item))
++        }
++    };
++    let item = match parsed {
++        Ok(item) => item?,
++        Err(error) => {
++            error.cancel();
++            return None;
++        }
++    };
++    (parser.token == token::Eof && messages() == before).then_some(item)
++}
++
  pub fn fake_token_stream_for_foreign_item(
      psess: &ParseSess,
      item: &ast::ForeignItem,
@@ -40745,6 +41721,540 @@ index d59ef93e..9ac757ec 100644
      /// Parses the rest of a block expression or function body.
      /// Precondition: already parsed the '{'.
      pub fn parse_block_tail(
+diff --git a/compiler/rustc_parse/src/pieces.rs b/compiler/rustc_parse/src/pieces.rs
+new file mode 100644
+index 00000000..15698f82
+--- /dev/null
++++ b/compiler/rustc_parse/src/pieces.rs
+@@ -0,0 +1,528 @@
++//! Cuts a file into the items that it is made of, without parsing it, and finds out what has happened to them between two versions,
++//! for [`rustc_span::padding`].
++//!
++//! What this says about a text is only about its tokens. Whoever uses it has to check that there are items where it says so.
++
++use rustc_data_structures::fx::FxHashMap;
++use rustc_lexer::{DocStyle, FrontmatterAllowed, TokenKind, tokenize};
++use rustc_span::padding::{BodyRange, Pad, Padding, Room, can_start_with_room};
++
++#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
++pub enum PieceKind {
++    /// A function with a body, which is not a part of what it is known by.
++    Fn,
++    Use,
++    /// Any other item.
++    Item,
++    /// An attribute of what this is in.
++    Inner,
++    /// The start of a module, an implementation or a trait, until its `{`.
++    Open,
++    /// The `}` that comes with it.
++    Close,
++}
++
++/// An item, or one end of an item that contains others. Positions are those of the real text.
++#[derive(Clone, Copy, Debug)]
++pub struct Piece {
++    /// Where its attributes start.
++    pub start: u32,
++    pub end: u32,
++    pub kind: PieceKind,
++    /// The [`PieceKind::Open`] that it is in, as an index in the same list.
++    pub parent: Option<u32>,
++    /// As an index in the list of bodies.
++    pub body: Option<u32>,
++    /// Where the name of a function is, or the first word of the path of a `use`, or the one that says what contains others.
++    pub name: (u32, u32),
++}
++
++struct Token {
++    kind: TokenKind,
++    start: usize,
++    end: usize,
++}
++
++struct Cutter<'a> {
++    text: &'a str,
++    bodies: &'a [BodyRange],
++    tokens: Vec<Token>,
++    next: usize,
++}
++
++/// Finds the bodies in a file, and where there can be some room.
++pub fn find_room(text: &str) -> Room {
++    let bodies = crate::bodies::find_bodies(text);
++    let mut room = Room { bodies, ends: Vec::new() };
++    if let Some(pieces) = cut(text, &room.bodies) {
++        room.ends = pieces.iter().filter_map(|piece| room_after(text, piece)).collect();
++    }
++    room
++}
++
++/// Where there can be some room after a piece: at the end of a line, but not in a comment, that would have it in its text.
++fn room_after(text: &str, piece: &Piece) -> Option<u32> {
++    let ends_line = |pos: u32| text.as_bytes().get(pos as usize) == Some(&b'\n');
++    if !ends_line(piece.end) {
++        None
++    } else if text[piece.start as usize..].starts_with("//") && piece.kind == PieceKind::Inner {
++        ends_line(piece.end + 1).then_some(piece.end + 1)
++    } else {
++        Some(piece.end)
++    }
++}
++
++/// `None` if there is anything that is not understood.
++pub fn cut(text: &str, bodies: &[BodyRange]) -> Option<Vec<Piece>> {
++    let mut pos = rustc_lexer::strip_shebang(text).unwrap_or(0);
++    let mut tokens = Vec::new();
++    for token in tokenize(&text[pos..], FrontmatterAllowed::No) {
++        let start = pos;
++        pos += token.len as usize;
++        match token.kind {
++            TokenKind::Whitespace
++            | TokenKind::LineComment { doc_style: None }
++            | TokenKind::BlockComment { doc_style: None, terminated: true } => {}
++            kind => tokens.push(Token { kind, start, end: pos }),
++        }
++    }
++    Cutter { text, bodies, tokens, next: 0 }.cut()
++}
++
++impl Cutter<'_> {
++    fn kind(&self, index: usize) -> Option<TokenKind> {
++        self.tokens.get(index).map(|token| token.kind)
++    }
++
++    fn word(&self, index: usize) -> &str {
++        match self.tokens.get(index) {
++            Some(Token { kind: TokenKind::Ident | TokenKind::RawIdent, start, end }) => {
++                &self.text[*start..*end]
++            }
++            _ => "",
++        }
++    }
++
++    /// Goes after the delimiter that closes the one that is next.
++    fn skip_group(&mut self) -> Option<()> {
++        let mut depth = 0u32;
++        loop {
++            match self.kind(self.next)? {
++                TokenKind::OpenBrace | TokenKind::OpenBracket | TokenKind::OpenParen => depth += 1,
++                TokenKind::CloseBrace | TokenKind::CloseBracket | TokenKind::CloseParen => {
++                    depth = depth.checked_sub(1)?;
++                }
++                _ => {}
++            }
++            self.next += 1;
++            if depth == 0 {
++                return Some(());
++            }
++        }
++    }
++
++    /// Goes to the next `;` or `{` that is not in a group, and tells which one this is.
++    fn skip_to_end_or_brace(&mut self) -> Option<TokenKind> {
++        loop {
++            match self.kind(self.next)? {
++                kind @ (TokenKind::Semi | TokenKind::OpenBrace) => return Some(kind),
++                TokenKind::OpenParen | TokenKind::OpenBracket => self.skip_group()?,
++                TokenKind::CloseBrace | TokenKind::CloseParen | TokenKind::CloseBracket => {
++                    return None;
++                }
++                _ => self.next += 1,
++            }
++        }
++    }
++
++    /// Goes after the next `;` that is not in a group.
++    fn skip_after_end(&mut self) -> Option<()> {
++        while let TokenKind::OpenBrace = self.skip_to_end_or_brace()? {
++            self.skip_group()?;
++        }
++        self.next += 1;
++        Some(())
++    }
++
++    fn cut(mut self) -> Option<Vec<Piece>> {
++        let mut pieces: Vec<Piece> = Vec::new();
++        let mut open: Vec<u32> = Vec::new();
++        while self.next < self.tokens.len() {
++            let first = self.next;
++            let (mut body, mut name) = (None, (0, 0));
++            let is_inner = |style| matches!(style, Some(DocStyle::Inner));
++            let kind = match self.kind(first)? {
++                TokenKind::LineComment { doc_style }
++                | TokenKind::BlockComment { doc_style, .. }
++                    if is_inner(doc_style) =>
++                {
++                    self.next += 1;
++                    PieceKind::Inner
++                }
++                TokenKind::Pound if self.kind(first + 1) == Some(TokenKind::Bang) => {
++                    self.next += 2;
++                    self.skip_group()?;
++                    PieceKind::Inner
++                }
++                TokenKind::CloseBrace => {
++                    self.next += 1;
++                    PieceKind::Close
++                }
++                _ => {
++                    let (kind, found) = self.cut_item(&mut name)?;
++                    body = found;
++                    kind
++                }
++            };
++            let parent =
++                if kind == PieceKind::Close { Some(open.pop()?) } else { open.last().copied() };
++            if kind == PieceKind::Open {
++                open.push(pieces.len() as u32);
++            }
++            let (start, end) =
++                (self.tokens[first].start as u32, self.tokens[self.next - 1].end as u32);
++            pieces.push(Piece { start, end, kind, parent, body, name });
++        }
++        open.is_empty().then_some(pieces)
++    }
++
++    fn cut_item(&mut self, name: &mut (u32, u32)) -> Option<(PieceKind, Option<u32>)> {
++        loop {
++            match self.kind(self.next)? {
++                TokenKind::LineComment { .. } | TokenKind::BlockComment { .. } => self.next += 1,
++                TokenKind::Pound => {
++                    self.next += 1;
++                    self.skip_group()?;
++                }
++                _ => break,
++            }
++        }
++        // What the item is is said by the first word that is not one of those that can come before.
++        loop {
++            match self.word(self.next) {
++                "pub" | "crate" => {
++                    self.next += 1;
++                    if let Some(TokenKind::OpenParen) = self.kind(self.next) {
++                        self.skip_group()?;
++                    }
++                }
++                "default" | "unsafe" | "safe" | "async" | "auto" => self.next += 1,
++                "const"
++                    if matches!(
++                        self.word(self.next + 1),
++                        "fn" | "unsafe" | "async" | "extern" | "trait" | "impl"
++                    ) =>
++                {
++                    self.next += 1
++                }
++                "extern" => {
++                    if self.word(self.next + 1) == "crate" {
++                        break;
++                    }
++                    self.next += 1;
++                    if let Some(TokenKind::Literal { .. }) = self.kind(self.next) {
++                        self.next += 1;
++                    }
++                    if let Some(TokenKind::OpenBrace) = self.kind(self.next) {
++                        self.skip_group()?;
++                        return Some((PieceKind::Item, None));
++                    }
++                }
++                _ => break,
++            }
++        }
++        match self.word(self.next) {
++            "fn" => {
++                let token = self.tokens.get(self.next + 1)?;
++                *name = (token.start as u32, token.end as u32);
++                self.cut_function()
++            }
++            "mod" | "impl" | "trait" => {
++                let token = &self.tokens[self.next];
++                *name = (token.start as u32, token.end as u32);
++                let end = self.skip_to_end_or_brace()?;
++                self.next += 1;
++                Some((if end == TokenKind::Semi { PieceKind::Item } else { PieceKind::Open }, None))
++            }
++            "struct" | "enum" | "union" => {
++                match self.skip_to_end_or_brace()? {
++                    TokenKind::Semi => self.next += 1,
++                    _ => self.skip_group()?,
++                }
++                Some((PieceKind::Item, None))
++            }
++            "use" => {
++                let token = self.tokens.get(self.next + 1)?;
++                *name = (token.start as u32, token.end as u32);
++                self.skip_after_end()?;
++                Some((PieceKind::Use, None))
++            }
++            "const" | "static" | "type" | "extern" => {
++                self.skip_after_end()?;
++                Some((PieceKind::Item, None))
++            }
++            // A macro: it ends with a group in braces, or with a `;` after another one.
++            _ => {
++                while self.kind(self.next)? != TokenKind::Bang {
++                    let is_path = matches!(
++                        self.kind(self.next)?,
++                        TokenKind::Ident | TokenKind::RawIdent | TokenKind::Colon
++                    );
++                    if !is_path {
++                        return None;
++                    }
++                    self.next += 1;
++                }
++                self.next += 1;
++                if matches!(self.kind(self.next)?, TokenKind::Ident | TokenKind::RawIdent) {
++                    self.next += 1;
++                }
++                let is_brace = self.kind(self.next)? == TokenKind::OpenBrace;
++                self.skip_group()?;
++                if !is_brace {
++                    if self.kind(self.next)? != TokenKind::Semi {
++                        return None;
++                    }
++                    self.next += 1;
++                }
++                Some((PieceKind::Item, None))
++            }
++        }
++    }
++}
++
++impl Cutter<'_> {
++    fn cut_function(&mut self) -> Option<(PieceKind, Option<u32>)> {
++        if self.skip_to_end_or_brace()? == TokenKind::Semi {
++            self.next += 1;
++            return Some((PieceKind::Item, None));
++        }
++        let start = self.tokens[self.next].start as u32;
++        let body = self.bodies.binary_search_by_key(&start, |body| body.open).ok()?;
++        self.skip_group()?;
++        let end = self.tokens[self.next - 1].end as u32;
++        (self.bodies[body].close == end).then_some((PieceKind::Fn, Some(body as u32)))
++    }
++}
++
++/// What has happened to a file.
++#[derive(Debug)]
++pub struct Changes {
++    pub padding: Padding,
++    pub pieces: Vec<Piece>,
++    /// The pieces that are the same in both, in order. The body of a function does not count.
++    pub kept: Vec<(u32, u32)>,
++    /// The functions whose signature or attributes are not the same, and the `use` that may only have more in them, between the same
++    /// other pieces, in order.
++    pub replaced: Vec<(u32, u32)>,
++}
++
++impl Changes {
++    /// The bodies that are not the same, as indices in those of `old`.
++    pub fn changed_bodies(&self, old: &Padding, old_pieces: &[Piece]) -> Vec<usize> {
++        let mut changed = Vec::new();
++        for &(old_index, index) in &self.kept {
++            let bodies = (old_pieces[old_index as usize].body, self.pieces[index as usize].body);
++            if let (Some(old_body), Some(body)) = bodies {
++                let text = |padding: &Padding, body: u32| {
++                    let body = &padding.bodies[body as usize];
++                    body.open as usize..body.close as usize
++                };
++                if old.text[text(old, old_body)] != self.padding.text[text(&self.padding, body)] {
++                    changed.push(old_body as usize);
++                }
++            }
++        }
++        changed
++    }
++}
++
++/// Lays out another version of a file so that all the pieces that have not changed stay where they are, in the virtual text. What is
++/// new goes in the room that comes before the next one of these.
++///
++/// This is `None` if there is not enough room. `old_pieces` are those of the text of `old`.
++pub fn replace(old: &Padding, old_pieces: &[Piece], text: &str) -> Option<Changes> {
++    if text.contains([rustc_span::padding::PAD, '\r', '\u{feff}']) || !text.ends_with('\n') {
++        return None;
++    }
++    let bodies = crate::bodies::find_bodies(text);
++    let pieces = cut(text, &bodies)?;
++    let mut known = FxHashMap::default();
++    let old_keys = keys(&mut known, &old.text, old_pieces, &old.bodies);
++    let kept = align(&old_keys, &keys(&mut known, text, &pieces, &bodies))?;
++    if !have_same_parents(old_pieces, &pieces, &kept) {
++        return None;
++    }
++
++    let mut pads = Vec::new();
++    // The end of the last piece that has been kept, in the virtual text and in the new one. What comes before the first one cannot
++    // move.
++    let mut last: Option<(u32, &Piece)> = None;
++    let mut push = |last: Option<(u32, &Piece)>, end: u32, real_end: u32| {
++        // How long is what is new in there.
++        let gap = real_end - last.map_or(0, |(_, piece)| piece.end);
++        let start = last.map_or(0, |(end, _)| end);
++        let len = end.checked_sub(start)?.checked_sub(gap)?;
++        match last {
++            Some((_, piece)) if let Some(real) = room_after(text, piece) => {
++                // Never nothing: this is what `real` and `virtual` positions are told apart with.
++                let start = start + (real - piece.end);
++                (len > 0).then(|| pads.push(Pad { real, start, len }))
++            }
++            None if old.pads[0].real == 0 && can_start_with_room(text) => {
++                (len > 0).then(|| pads.push(Pad { real: 0, start: 0, len }))
++            }
++            // There is no room in the middle of a line.
++            _ => (len == 0).then_some(()),
++        }
++    };
++    for &(old_index, index) in &kept {
++        let (old_piece, piece) = (&old_pieces[old_index as usize], &pieces[index as usize]);
++        let start = old.to_virtual(old_piece.start);
++        push(last, start, piece.start)?;
++        last = Some((start + (piece.end - piece.start), piece));
++    }
++    push(last, old.pads.last()?.end(), text.len() as u32)?;
++    // The end of the file has some room of its own.
++    let end = pads.last().map_or(0, |pad| pad.end())
++        + (text.len() as u32 - pads.last().map_or(0, |pad| pad.real));
++    pads.push(Pad { real: text.len() as u32, start: end, len: 0 });
++    let replaced = find_replaced(&old.text, old_pieces, text, &pieces, &kept);
++    let padding = Padding { text: text.to_owned(), bodies, pads, has_pieces: true };
++    Some(Changes { padding, pieces, kept, replaced })
++}
++
++fn find_replaced(
++    old_text: &str,
++    old: &[Piece],
++    text: &str,
++    new: &[Piece],
++    kept: &[(u32, u32)],
++) -> Vec<(u32, u32)> {
++    let name =
++        |text: &str, piece: &Piece| text[piece.name.0 as usize..piece.name.1 as usize].to_owned();
++    let new_of = |old_index: u32| {
++        kept.binary_search_by_key(&old_index, |&(old, _)| old).ok().map(|at| kept[at].1)
++    };
++    let mut replaced = Vec::new();
++    let (mut old_start, mut new_start) = (0, 0);
++    for &(old_end, new_end) in kept.iter().chain([&(old.len() as u32, new.len() as u32)]) {
++        let mut next = new_start;
++        for index in old_start..old_end {
++            let piece = &old[index as usize];
++            if !matches!(piece.kind, PieceKind::Fn | PieceKind::Use) {
++                continue;
++            }
++            let parent = piece.parent.map(new_of);
++            let same = (next..new_end).find(|&other| {
++                let other = &new[other as usize];
++                other.kind == piece.kind
++                    && parent == other.parent.map(Some)
++                    && name(text, other) == name(old_text, piece)
++            });
++            if let Some(same) = same {
++                replaced.push((index, same));
++                next = same + 1;
++            }
++        }
++        (old_start, new_start) = (old_end + 1, new_end + 1);
++    }
++    replaced
++}
++
++/// What a piece is known by: what contains it, and its text, without the body if it is a function.
++type Key<'a> = (Option<u32>, PieceKind, &'a str);
++
++/// A number for each piece. Two of them have the same one if and only if they are known by the same thing.
++fn keys<'a>(
++    known: &mut FxHashMap<Key<'a>, u32>,
++    text: &'a str,
++    pieces: &[Piece],
++    bodies: &[BodyRange],
++) -> Vec<u32> {
++    let mut keys: Vec<u32> = Vec::with_capacity(pieces.len());
++    for piece in pieces {
++        let end = piece.body.map_or(piece.end, |body| bodies[body as usize].open);
++        let parent = piece.parent.map(|parent| keys[parent as usize]);
++        let next = known.len() as u32;
++        let key = (parent, piece.kind, &text[piece.start as usize..end as usize]);
++        keys.push(*known.entry(key).or_insert(next));
++    }
++    keys
++}
++
++/// Whether what is kept is still in the same thing: there can be two implementations that start in the same way, and something can go
++/// from one to the other.
++fn have_same_parents(old: &[Piece], new: &[Piece], kept: &[(u32, u32)]) -> bool {
++    let new_of = |old_index: u32| {
++        kept.binary_search_by_key(&old_index, |&(old, _)| old).ok().map(|at| kept[at].1)
++    };
++    kept.iter().all(|&(old_index, index)| {
++        old[old_index as usize].parent.map(new_of) == new[index as usize].parent.map(Some)
++    })
++}
++
++/// The longest list of what is the same in two others, in the same order. `None` if they are too different for that.
++fn align(old: &[u32], new: &[u32]) -> Option<Vec<(u32, u32)>> {
++    const MAX: usize = 4_000_000;
++
++    let start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
++    let end = old[start..]
++        .iter()
++        .rev()
++        .zip(new[start..].iter().rev())
++        .take_while(|(a, b)| a == b)
++        .count();
++    let (middle_old, middle_new) = (&old[start..old.len() - end], &new[start..new.len() - end]);
++    let width = middle_new.len() + 1;
++    if (middle_old.len() + 1).checked_mul(width)? > MAX {
++        return None;
++    }
++    // How many there are in common from there to the end.
++    let mut lengths = vec![0u32; (middle_old.len() + 1) * width];
++    for i in (0..middle_old.len()).rev() {
++        for j in (0..middle_new.len()).rev() {
++            lengths[i * width + j] = if middle_old[i] == middle_new[j] {
++                lengths[(i + 1) * width + j + 1] + 1
++            } else {
++                lengths[(i + 1) * width + j].max(lengths[i * width + j + 1])
++            };
++        }
++    }
++    let mut kept: Vec<(u32, u32)> = (0..start as u32).map(|i| (i, i)).collect();
++    let (mut i, mut j) = (0, 0);
++    while i < middle_old.len() && j < middle_new.len() {
++        if middle_old[i] == middle_new[j] {
++            kept.push(((start + i) as u32, (start + j) as u32));
++            (i, j) = (i + 1, j + 1);
++        } else if lengths[(i + 1) * width + j] >= lengths[i * width + j + 1] {
++            i += 1;
++        } else {
++            j += 1;
++        }
++    }
++    kept.extend((0..end).map(|n| ((old.len() - end + n) as u32, (new.len() - end + n) as u32)));
++    Some(kept)
++}
++
++/// Where what is in a module starts and ends, then where its attributes end, as the parser says it. `parent` is as in [`Piece`]. If the
++/// module is not a whole file, the `}` counts.
++pub fn module_span(pieces: &[Piece], parent: Option<u32>) -> Option<(u32, u32, u32)> {
++    let inside = || pieces.iter().filter(|piece| piece.parent == parent);
++    let first = inside().next()?;
++    let item = inside().find(|piece| piece.kind != PieceKind::Inner)?;
++    let last = inside().last()?;
++    Some((first.start, end_of(pieces, last)?, item.start))
++}
++
++/// Where the item that a piece is the start of ends.
++pub fn end_of(pieces: &[Piece], piece: &Piece) -> Option<u32> {
++    if piece.kind != PieceKind::Open {
++        return Some(piece.end);
++    }
++    let index = pieces.partition_point(|other| other.start < piece.start) as u32;
++    pieces
++        .iter()
++        .find(|piece| piece.kind == PieceKind::Close && piece.parent == Some(index))
++        .map(|piece| piece.end)
++}
 diff --git a/compiler/rustc_passes/src/debugger_visualizer.rs b/compiler/rustc_passes/src/debugger_visualizer.rs
 index f5aa163d..d741380b 100644
 --- a/compiler/rustc_passes/src/debugger_visualizer.rs
@@ -41514,7 +43024,7 @@ index 0d05be18..1d9b9ee7 100644
          /// and a closure expression that accepts `&QueryVTable`, this macro
          /// calls that closure with each query vtable that satisfies the filter
 diff --git a/compiler/rustc_resolve/src/build_reduced_graph.rs b/compiler/rustc_resolve/src/build_reduced_graph.rs
-index 09d7f5dd..44e09c34 100644
+index 09d7f5dd..48a52e13 100644
 --- a/compiler/rustc_resolve/src/build_reduced_graph.rs
 +++ b/compiler/rustc_resolve/src/build_reduced_graph.rs
 @@ -20,6 +20,7 @@ use rustc_data_structures::sync::WriteGuard;
@@ -41533,7 +43043,31 @@ index 09d7f5dd..44e09c34 100644
  use crate::def_collector::DefCollector;
  use crate::diagnostics::impls::{OnUnknownData, StructCtor};
  use crate::imports::{ImportData, ImportKind, NameResolution, NameResolutionRef};
-@@ -759,6 +761,7 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+@@ -550,7 +552,7 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+         vis: Visibility,
+     ) {
+         let current_module = self.parent_scope.module.expect_local();
+-        let import = self.r.arenas.alloc_import(ImportData {
++        let import = ImportData {
+             kind,
+             parent_scope: self.parent_scope,
+             module_path,
+@@ -564,8 +566,13 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+             vis,
+             vis_span: item.vis.span,
+             on_unknown_attr: OnUnknownData::from_attrs(self.r, &item.attrs),
+-        });
++        };
++        if self.r.is_replacing_use() && self.r.find_same_import(&import) {
++            return;
++        }
++        let import = self.r.arenas.alloc_import(import);
+ 
++        self.r.record_new_import(import);
+         self.r.indeterminate_imports.push((import, None, 0));
+         match import.kind {
+             ImportKind::Single { target, .. } => {
+@@ -759,6 +766,7 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
              ast::UseTreeKind::Nested { ref items, .. } => {
                  for tree in items {
                      let id = tree.id;
@@ -41541,11 +43075,44 @@ index 09d7f5dd..44e09c34 100644
                      let feed = self.create_def(id, None, DefKind::Use, use_tree.span());
                      self.build_reduced_graph_for_use_tree(
                          item,
-@@ -1417,6 +1420,11 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+@@ -1017,12 +1025,18 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+             Some(self.r.graph_root.to_module())
+         } else {
+             let tcx = self.r.tcx;
+-            let crate_id = self.r.cstore_mut().process_extern_crate(
+-                self.r.tcx,
+-                item,
+-                local_def_id,
+-                &tcx.definitions_untracked(),
+-            );
++            let name = orig_name.unwrap_or(orig_ident.name);
++            let crate_id = if self.r.is_updating {
++                Some(self.r.known_extern_crate(name))
++            } else {
++                self.r.cstore_mut().process_extern_crate(
++                    self.r.tcx,
++                    item,
++                    local_def_id,
++                    &tcx.definitions_untracked(),
++                )
++            };
++            self.r.record_extern_crate(name, crate_id);
+             crate_id.map(|crate_id| {
+                 self.r.extern_crate_map.insert(local_def_id, crate_id);
+                 self.r.expect_module(crate_id.as_def_id())
+@@ -1057,6 +1071,7 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+         if used {
+             self.r.import_use_map.insert(import, Used::Other);
+         }
++        self.r.record_new_import(import);
+         self.r.potentially_unused_imports.push(import);
+         let import_decl = self.r.new_import_decl(decl, import);
+         let ident = IdentKey::new(orig_ident);
+@@ -1417,6 +1432,11 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
              }
              _ => {
                  let orig_macro_rules_scope = self.parent_scope.macro_rules;
-+                if self.r.updated_function == Some(item.id) {
++                if self.r.updated_function == Some(item.id) && !self.r.is_replacing_use() {
 +                    // It has its place in the module already.
 +                    visit::walk_item(self, item);
 +                    return;
@@ -41553,17 +43120,35 @@ index 09d7f5dd..44e09c34 100644
                  self.build_reduced_graph_for_item(item, feed);
                  match item.kind {
                      ItemKind::Mod(..) => {
-@@ -1462,6 +1470,10 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+@@ -1462,6 +1482,10 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
          ns: Namespace,
          feed: TyCtxtFeed<'tcx, LocalDefId>,
      ) {
-+        if self.r.is_updating {
++        if self.r.is_updating && !self.r.is_adding {
 +            visit::walk_assoc_item(self, item, ctxt);
 +            return;
 +        }
          let vis = self.resolve_visibility(&item.vis);
          let local_def_id = feed.key();
          let def_id = local_def_id.to_def_id();
+diff --git a/compiler/rustc_resolve/src/check_unused.rs b/compiler/rustc_resolve/src/check_unused.rs
+index aac244ad..91d5030b 100644
+--- a/compiler/rustc_resolve/src/check_unused.rs
++++ b/compiler/rustc_resolve/src/check_unused.rs
+@@ -560,11 +560,12 @@ impl Resolver<'_, '_> {
+ 
+         let unused_imports = visitor.unused_imports;
+         let mut check_redundant_imports = FxIndexSet::default();
+-        for module in &self.local_modules {
++        for module in self.modules_to_finalize().iter() {
+             for (_key, resolution) in self.resolutions(module.to_module()).iter() {
+                 if let Some(decl) = resolution.borrow_checked(self).best_decl()
+                     && let DeclKind::Import { import, .. } = decl.kind
+                     && let ImportKind::Single { id, .. } = import.kind
++                    && self.is_new_decl(decl)
+                 {
+                     if let Some(unused_import) = unused_imports.get(&import.root_id)
+                         && unused_import.unused.contains(&id)
 diff --git a/compiler/rustc_resolve/src/content.rs b/compiler/rustc_resolve/src/content.rs
 new file mode 100644
 index 00000000..e3ad67bd
@@ -41745,7 +43330,7 @@ index 00000000..e3ad67bd
 +    }
 +}
 diff --git a/compiler/rustc_resolve/src/def_collector.rs b/compiler/rustc_resolve/src/def_collector.rs
-index f3329c3d..8e560378 100644
+index f3329c3d..118603c0 100644
 --- a/compiler/rustc_resolve/src/def_collector.rs
 +++ b/compiler/rustc_resolve/src/def_collector.rs
 @@ -9,11 +9,13 @@ use rustc_hir as hir;
@@ -41762,28 +43347,29 @@ index f3329c3d..8e560378 100644
  use crate::macros::MacroRulesScopeRef;
  use crate::{
      ImplTraitContext, InvocationParent, ParentScope, Resolver, with_owner, with_owner_tables,
-@@ -65,6 +67,20 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+@@ -65,6 +67,21 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
          )
      }
  
 +    /// See `resident`: the scope of a function is where it is.
-+    fn visit_fn_of_resident(&mut self, id: NodeId, is_fn: bool, is_simple: bool) {
-+        if self.r.is_updating {
-+            if self.r.updated_function.is_none() {
-+                assert!(is_fn);
-+                self.r.updated_function = Some(id);
-+            } else if !is_simple {
-+                rustc_middle::resident::give_up("there is an item in a function");
++    fn visit_item_of_resident(&mut self, id: NodeId, is_simple: bool, can_be_added: bool) {
++        if !self.r.is_updating {
++            self.r.record_scope_of_item(id, self.parent_scope, self.invocation_parent);
++        } else if self.r.is_adding && !self.r.is_new_definition(self.invocation_parent.parent_def) {
++            if !can_be_added {
++                rustc_middle::resident::give_up("there is a new item of this kind");
 +            }
-+        } else if is_fn {
-+            self.r.record_scope_of_fn(id, self.parent_scope, self.invocation_parent);
++        } else if self.r.updated_function.is_none() && !self.r.is_adding {
++            self.r.updated_function = Some(id);
++        } else if !is_simple {
++            rustc_middle::resident::give_up("there is an item in a function");
 +        }
 +    }
 +
      fn with_parent<F: FnOnce(&mut Self)>(&mut self, parent_def: LocalDefId, f: F) {
          let orig_parent_def = mem::replace(&mut self.invocation_parent.parent_def, parent_def);
          f(self);
-@@ -102,6 +118,14 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+@@ -102,6 +119,14 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
          assert_eq!(old, owner);
      }
  
@@ -41798,27 +43384,45 @@ index f3329c3d..8e560378 100644
      fn with_impl_trait<F: FnOnce(&mut Self)>(
          &mut self,
          impl_trait_context: ImplTraitContext,
-@@ -145,6 +169,11 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
+@@ -145,6 +170,26 @@ impl<'a, 'ra, 'tcx> DefCollector<'a, 'ra, 'tcx> {
  
  impl<'a, 'ra, 'tcx> visit::Visitor<'a> for DefCollector<'a, 'ra, 'tcx> {
      fn visit_item(&mut self, i: &'a Item) {
-+        self.visit_fn_of_resident(
-+            i.id,
-+            matches!(i.kind, ItemKind::Fn(..)),
-+            crate::resident::is_simple(i),
-+        );
++        let (is_simple, can_be_added) =
++            (crate::resident::is_simple(i), crate::resident::can_be_added(&i.kind, &i.attrs));
++        // `#[test]` gives its function back with two items that are always the same.
++        let is_of_test = self.r.is_adding && self.r.is_in_test(self.parent_scope.expansion);
++        let can_be_added = can_be_added || is_of_test && matches!(i.kind, ItemKind::Static(..));
++        let can_be_added = match i.kind {
++            ItemKind::ExternCrate(_, name) if is_of_test => {
++                // Each test of the module has one, with the same name.
++                let parent = self.invocation_parent.parent_def;
++                let data = DefPathData::TypeNs(name.name);
++                let free = self.r.tcx.definitions_untracked().first_free(parent, data);
++                self.r.disambiguators.get_or_create(parent).set_next(free);
++                true
++            }
++            _ => can_be_added,
++        };
++        // What a macro gives is seen later. Until then the number of the call is that of its expansion, which something else has too.
++        if !matches!(i.kind, ItemKind::MacCall(..)) {
++            self.visit_item_of_resident(i.id, is_simple, can_be_added);
++        }
          // Pick the def data. This need not be unique, but the more
          // information we encapsulate into, the better
          let mut opt_syn_ext = None;
-@@ -199,6 +228,7 @@ impl<'a, 'ra, 'tcx> visit::Visitor<'a> for DefCollector<'a, 'ra, 'tcx> {
+@@ -199,6 +244,10 @@ impl<'a, 'ra, 'tcx> visit::Visitor<'a> for DefCollector<'a, 'ra, 'tcx> {
              }
              ItemKind::GlobalAsm(..) => DefKind::GlobalAsm,
              ItemKind::Use(_) => {
-+                self.number_by_content(content_of_item(i));
++                // One that is replaced keeps the number that it had.
++                if !self.r.is_replacing_use() {
++                    self.number_by_content(content_of_item(i));
++                }
                  return self.with_owner(i.id, None, DefKind::Use, i.span, |this, feed| {
                      this.with_parent(feed.def_id(), |this| {
                          this.brg_visit_item(i, feed);
-@@ -213,6 +243,7 @@ impl<'a, 'ra, 'tcx> visit::Visitor<'a> for DefCollector<'a, 'ra, 'tcx> {
+@@ -213,6 +262,7 @@ impl<'a, 'ra, 'tcx> visit::Visitor<'a> for DefCollector<'a, 'ra, 'tcx> {
              ItemKind::DelegationMac(..) => unreachable!(),
              ItemKind::TestBinderConstraints(..) => DefKind::TestBinderConstraints,
          };
@@ -41826,16 +43430,141 @@ index f3329c3d..8e560378 100644
          self.with_owner(
              i.id,
              i.kind.ident().map(|ident| ident.name),
-@@ -386,6 +417,7 @@ impl<'a, 'ra, 'tcx> visit::Visitor<'a> for DefCollector<'a, 'ra, 'tcx> {
+@@ -386,6 +436,13 @@ impl<'a, 'ra, 'tcx> visit::Visitor<'a> for DefCollector<'a, 'ra, 'tcx> {
      }
  
      fn visit_assoc_item(&mut self, i: &'a AssocItem, ctxt: visit::AssocCtxt) {
-+        self.visit_fn_of_resident(i.id, matches!(i.kind, AssocItemKind::Fn(..)), false);
++        // A trait is more than the names that are in it: a call can look for one that has a method of this name.
++        let can_be_added = matches!(ctxt, visit::AssocCtxt::Impl { .. })
++            && matches!(i.kind, AssocItemKind::Fn(..) | AssocItemKind::Const(..))
++            && crate::resident::attributes_can_be_added(&i.attrs);
++        if !matches!(i.kind, AssocItemKind::MacCall(..)) {
++            self.visit_item_of_resident(i.id, false, can_be_added);
++        }
          let (ident, def_kind, ns) = match &i.kind {
              AssocItemKind::Fn(Fn { ident, .. })
              | AssocItemKind::Delegation(Delegation { ident, .. }) => {
+diff --git a/compiler/rustc_resolve/src/effective_visibilities.rs b/compiler/rustc_resolve/src/effective_visibilities.rs
+index 3fb75e12..060acabd 100644
+--- a/compiler/rustc_resolve/src/effective_visibilities.rs
++++ b/compiler/rustc_resolve/src/effective_visibilities.rs
+@@ -6,6 +6,7 @@ use rustc_data_structures::fx::FxHashSet;
+ use rustc_hir::def::{DefKind, Res};
+ use rustc_hir::def_id::{CRATE_DEF_ID, LocalDefId};
+ use rustc_middle::middle::privacy::{EffectiveVisibilities, EffectiveVisibility, Level};
++use rustc_middle::resident::give_up;
+ use rustc_middle::ty::Visibility;
+ use rustc_span::def_id::{CRATE_MOD_ID, LocalModId};
+ use rustc_span::sym;
+@@ -98,15 +99,68 @@ impl<'a, 'ra, 'tcx> EffectiveVisibilitiesVisitor<'a, 'ra, 'tcx> {
+             visitor.changed = false;
+             visit::walk_crate(&mut visitor, krate);
+         }
++        let has_macro_reachable = !visitor.macro_reachable.is_empty();
+         visitor.r.effective_visibilities = visitor.def_effective_visibilities;
++        visitor.r.record_macro_reachable(has_macro_reachable);
++        let imports = visitor.import_effective_visibilities;
++        Self::finish_effective_visibilities(r, imports)
++    }
++
++    /// The same after an update, starting from what they were until then. Only some modules have something new, and nothing else can
++    /// be more visible than it was.
++    pub(crate) fn add_effective_visibilities(
++        r: &'a mut Resolver<'ra, 'tcx>,
++        old: &EffectiveVisibilities,
++    ) -> FxHashSet<Decl<'ra>> {
++        let modules = r.modules_to_finalize().into_owned();
++        let mut visitor = EffectiveVisibilitiesVisitor {
++            r,
++            def_effective_visibilities: old.clone(),
++            import_effective_visibilities: Default::default(),
++            current_private_vis: Visibility::Restricted(CRATE_MOD_ID),
++            macro_reachable: Default::default(),
++            changed: true,
++        };
++        while visitor.changed {
++            visitor.changed = false;
++            for module in &modules {
++                let def_id = module.def_id().expect_local();
++                visitor.current_private_vis =
++                    Visibility::Restricted(LocalModId::new_unchecked(def_id));
++                visitor.set_bindings_effective_visibilities(def_id);
++            }
++        }
+ 
++        let (new, imports) =
++            (visitor.def_effective_visibilities, visitor.import_effective_visibilities);
++        for (&def_id, vis) in new.iter() {
++            let is_same = match old.effective_vis(def_id) {
++                Some(old) => old == vis,
++                // Those that are private are there or not.
++                None => {
++                    r.is_new_definition(def_id)
++                        || *vis == EffectiveVisibility::from_vis(r.private_vis_def(def_id))
++                }
++            };
++            if !is_same {
++                give_up("something can be seen from further away");
++            }
++        }
++        r.effective_visibilities = new;
++        Self::finish_effective_visibilities(r, imports)
++    }
++
++    fn finish_effective_visibilities(
++        r: &mut Resolver<'ra, 'tcx>,
++        import_effective_visibilities: EffectiveVisibilities<Decl<'ra>>,
++    ) -> FxHashSet<Decl<'ra>> {
+         let mut exported_ambiguities = FxHashSet::default();
+ 
+         // Update visibilities for import def ids. These are not used during the
+         // `EffectiveVisibilitiesVisitor` pass, because we have more detailed declaration-based
+         // information, but are used by later passes. Effective visibility of an import def id
+         // is the maximum value among visibilities of declarations corresponding to that def id.
+-        for (decl, eff_vis) in visitor.import_effective_visibilities.iter() {
++        for (decl, eff_vis) in import_effective_visibilities.iter() {
+             let DeclKind::Import { import, .. } = decl.kind else { unreachable!() };
+             if let Some(def_id) = import.def_id() {
+                 r.effective_visibilities.update_eff_vis(def_id, eff_vis, r.tcx);
+diff --git a/compiler/rustc_resolve/src/imports.rs b/compiler/rustc_resolve/src/imports.rs
+index 5cd45c5d..3ddafaa9 100644
+--- a/compiler/rustc_resolve/src/imports.rs
++++ b/compiler/rustc_resolve/src/imports.rs
+@@ -642,6 +642,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+             module.underscore_disambiguator.update(self, |d| d + 1);
+             module.underscore_disambiguator.get()
+         });
++        self.check_new_name(module, key, res);
+         self.update_local_resolution(module, key, orig_ident_span, |this, resolution| {
+             if res == Res::Err
+                 && let Some(old_decl) = resolution.best_decl()
+@@ -923,7 +924,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+     pub(crate) fn finalize_imports(&mut self) {
+         let mut module_children = Default::default();
+         let mut ambig_module_children = Default::default();
+-        for module in &self.local_modules {
++        for module in self.modules_to_finalize().iter() {
+             self.finalize_resolutions_in(*module, &mut module_children, &mut ambig_module_children);
+         }
+         self.module_children = module_children;
+@@ -1010,10 +1011,14 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+     }
+ 
+     pub(crate) fn lint_reexports(&mut self, exported_ambiguities: FxHashSet<Decl<'ra>>) {
+-        for module in &self.local_modules {
++        for module in self.modules_to_finalize().into_owned() {
+             for (key, resolution) in self.resolutions(module.to_module()).iter() {
+                 let resolution = resolution.borrow_checked(self);
+                 let Some(binding) = resolution.best_decl() else { continue };
++                let decls = [resolution.non_glob_decl, resolution.glob_decl];
++                if !decls.into_iter().flatten().any(|decl| self.is_new_decl(decl)) {
++                    continue;
++                }
+ 
+                 // Report "cannot reexport" errors for exotic cases involving macros 2.0
+                 // privacy bending or invariant-breaking code under deprecation lints.
 diff --git a/compiler/rustc_resolve/src/late.rs b/compiler/rustc_resolve/src/late.rs
-index e1787ead..62a7395b 100644
+index e1787ead..e7494c70 100644
 --- a/compiler/rustc_resolve/src/late.rs
 +++ b/compiler/rustc_resolve/src/late.rs
 @@ -2206,6 +2206,7 @@ impl<'a, 'ast, 'ra, 'tcx> LateResolutionVisitor<'a, 'ast, 'ra, 'tcx> {
@@ -41851,14 +43580,14 @@ index e1787ead..62a7395b 100644
              // in a hash-map, we instead conjure a `TyCtxtFeed` for any `DefId` here, but prevent
              // it from being used generally.
 -            this.r.tcx.feed_visibility_for_trait_impl_item(this.r.current_owner.def_id, vis);
-+            if !this.r.is_updating {
++            if !this.r.is_updating || this.r.is_new_definition(this.r.current_owner.def_id) {
 +                this.r.tcx.feed_visibility_for_trait_impl_item(this.r.current_owner.def_id, vis);
 +            }
          };
  
          let Some(decl) = decl else {
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index 0a96becf..b8db297c 100644
+index 0a96becf..5ef7a814 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
 @@ -46,6 +46,7 @@ use rustc_ast::{
@@ -41882,7 +43611,7 @@ index 0a96becf..b8db297c 100644
  mod late;
  mod macros;
 +mod resident;
-+pub use resident::is_simple;
++pub use resident::{attributes_can_be_added, is_simple};
  pub mod rustdoc;
  
  type Res = def::Res<NodeId>;
@@ -41914,7 +43643,7 @@ index 0a96becf..b8db297c 100644
      /// Indices of unnamed struct or variant fields with unresolved attributes.
      placeholder_field_indices: FxHashMap<NodeId, usize> = default::fx_hash_map(),
      /// When collecting definitions from an AST fragment produced by a macro invocation `ExpnId`
-@@ -1574,6 +1581,15 @@ pub struct Resolver<'ra, 'tcx> {
+@@ -1574,6 +1581,19 @@ pub struct Resolver<'ra, 'tcx> {
      /// Stores `#[diagnostic::on_unknown]` attributes placed on module declarations.
      on_unknown_data: FxHashMap<LocalDefId, OnUnknownData> = default::fx_hash_map(),
      features: &'tcx Features,
@@ -41925,12 +43654,25 @@ index 0a96becf..b8db297c 100644
 +    is_updating: bool = false,
 +    /// The function that is being resolved again. What is in it is resolved as if it were the first time.
 +    updated_function: Option<NodeId> = None,
++    /// Whether what is resolved is new, as opposed to `updated_function`.
++    is_adding: bool = false,
++    /// Whether there has been anything new in this update.
++    has_added: bool = false,
 +    /// How many definitions there were before.
 +    known_definitions: usize = 0,
  }
  
  /// This provides memory for the rest of the crate. The `'ra` lifetime that is
-@@ -1717,10 +1733,15 @@ impl<'tcx> Resolver<'_, 'tcx> {
+@@ -1711,16 +1731,24 @@ impl<'tcx> Resolver<'_, 'tcx> {
+         // FIXME: remove `def_span` body, pass in the right spans here and call `tcx.at().create_def()`
+         let feed = self.tcx.create_def(parent, name, def_kind, None, disambiguator);
+         let def_id = feed.def_id();
++        if self.is_adding && !self.is_new_definition(def_id) {
++            rustc_middle::resident::give_up("there is already something like what is new");
++        }
+ 
+         // Create the definition.
+         if expn_id != ExpnId::root() {
              self.expn_that_defined.insert(def_id, expn_id);
          }
  
@@ -41950,7 +43692,7 @@ index 0a96becf..b8db297c 100644
  
          // Some things for which we allocate `LocalDefId`s don't correspond to
          // anything in the AST, so they don't have a `NodeId`. For these cases
-@@ -1843,6 +1864,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+@@ -1843,6 +1871,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
              // The outermost module has def ID 0; this is not reflected in the
              // AST.
              graph_root,
@@ -41958,7 +43700,7 @@ index 0a96becf..b8db297c 100644
              // Only set/cleared in Resolver::resolve_imports for now
              speculative_flag: SpeculativeFlag::default(),
              extern_prelude,
-@@ -1906,6 +1928,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+@@ -1906,6 +1935,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
              doc_link_traits_in_scope: Default::default(),
              current_crate_outer_attr_insert_span,
              disambiguators: Default::default(),
@@ -41966,7 +43708,7 @@ index 0a96becf..b8db297c 100644
              delegation_infos: Default::default(),
              delegation_inherent_fn_map: Default::default(),
              features: tcx.features(),
-@@ -1965,62 +1988,74 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+@@ -1965,62 +1995,74 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
      }
  
      fn feed_visibility(&mut self, feed: TyCtxtFeed<'tcx, LocalDefId>, vis: Visibility) {
@@ -42068,7 +43810,7 @@ index 0a96becf..b8db297c 100644
              disambiguators,
          };
          ResolverOutputs { global_ctxt, ast_lowering }
-@@ -2125,6 +2160,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+@@ -2125,6 +2167,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
          assoc_item: Option<(Symbol, Namespace)>,
      ) -> &'tcx [TraitCandidate<'tcx>] {
          let mut found_traits = Vec::new();
@@ -42076,7 +43818,15 @@ index 0a96becf..b8db297c 100644
  
          if let Some(module) = current_trait {
              if self.trait_may_have_item(Some(module), assoc_item) {
-@@ -2212,6 +2248,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+@@ -2171,6 +2214,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+         assoc_item: Option<(Symbol, Namespace)>,
+         found_traits: &mut Vec<TraitCandidate<'tcx>>,
+     ) {
++        self.record_trait_search(module, assoc_item);
+         module.ensure_traits(self);
+         let traits = module.traits.borrow(self);
+         for &(trait_name, trait_binding, trait_module, lint_ambiguous) in
+@@ -2212,6 +2256,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
          while let DeclKind::Import { import, source_decl, .. } = kind {
              if let Some(def_id) = import.def_id() {
                  self.maybe_unused_trait_imports.insert(def_id);
@@ -42084,7 +43834,21 @@ index 0a96becf..b8db297c 100644
                  import_ids.push(def_id);
              }
              self.add_to_glob_map(*import, trait_name);
-@@ -2335,6 +2372,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+@@ -2252,7 +2297,12 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+         module: Module<'ra>,
+         key: BindingKey,
+     ) -> Option<CmRef<'ra, NameResolution<'ra>>> {
+-        self.resolutions(module).get(&key).map(|resolution| resolution.0.borrow_checked(self))
++        let resolution =
++            self.resolutions(module).get(&key).map(|resolution| resolution.0.borrow_checked(self));
++        if resolution.as_ref().is_none_or(|resolution| resolution.best_decl().is_none()) {
++            self.record_missed(module, key);
++        }
++        resolution
+     }
+ 
+     #[track_caller]
+@@ -2335,6 +2385,7 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
              {
                  return;
              }
@@ -42092,7 +43856,7 @@ index 0a96becf..b8db297c 100644
              let old_used = self.import_use_map.entry(import).or_insert(used);
              if *old_used < used {
                  *old_used = used;
-@@ -2495,6 +2533,10 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
+@@ -2495,6 +2546,10 @@ impl<'ra, 'tcx> Resolver<'ra, 'tcx> {
          entry.and_then(|entry| entry.flag_decl.as_ref()).and_then(|flag_decl| {
              let mut flag_decl = flag_decl.lock(); // Lock for this entire process
              let (pending_decl, finalized, is_open) = *flag_decl;
@@ -42241,31 +44005,43 @@ index 29a82f80..84721fe7 100644
                              span: path.span,
 diff --git a/compiler/rustc_resolve/src/resident.rs b/compiler/rustc_resolve/src/resident.rs
 new file mode 100644
-index 00000000..83c4b740
+index 00000000..6dce4460
 --- /dev/null
 +++ b/compiler/rustc_resolve/src/resident.rs
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,675 @@
 +//! Resolves the names in some functions again while the rest of the crate stays as it is, for a resident compiler: see
 +//! `rustc_interface::resident`.
 +//!
 +//! What a body can see does not depend on other bodies. But the resolver also says what is unused, and for that the body of
 +//! any function matters. So everything that a body marks as used is recorded as an [`Effect`]. When a body is replaced, the
 +//! crate is updated in place only if there are the same effects as before in the whole crate, whatever the function.
++//!
++//! Something new is added in the same way as what a macro gives. That is only right if nobody has looked for its name yet, so all the
++//! searches in the modules of the crate that have found nothing are recorded, and those of the items of traits.
++
++use std::borrow::Cow;
 +
 +use rustc_ast::{self as ast, Crate, ItemKind, NodeId};
 +use rustc_data_structures::fx::{FxHashMap, FxHashSet, FxIndexSet};
 +use rustc_data_structures::sync::Lock;
-+use rustc_hir::def::DefKind;
-+use rustc_hir::def_id::LocalDefId;
++use rustc_data_structures::unord::ExtendUnord;
++use rustc_hir::def::Namespace::*;
++use rustc_hir::def::{DefKind, Namespace};
++use rustc_hir::def_id::{CrateNum, DefId, LocalDefId};
 +use rustc_hir::definitions::PerParentDisambiguatorsMap;
 +use rustc_index::Idx;
-+use rustc_middle::middle::resolve::PerOwnerResolverData;
++use rustc_middle::middle::privacy::EffectiveVisibilities;
++use rustc_middle::middle::resolve::{PerOwnerResolverData, ResolverGlobalCtxt};
 +use rustc_middle::resident::give_up;
 +use rustc_span::hygiene::{ExpnId, LocalExpnId};
 +use rustc_span::{BytePos, Span, Symbol, sym};
 +
-+use crate::imports::Import;
-+use crate::{InvocationParent, ParentScope, Resolver, ResolverOutputs, Used};
++use crate::effective_visibilities::EffectiveVisibilitiesVisitor;
++use crate::imports::{Import, ImportData, ImportKind, NameResolutionRef};
++use crate::{
++    BindingKey, Decl, DeclKind, InvocationParent, LocalModule, Module, ParentScope, Res, Resolver,
++    ResolverOutputs, Used,
++};
 +
 +/// Something that is used, and that there would be a message about, or that would not be there at all, if it were not.
 +#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -42289,8 +44065,31 @@ index 00000000..83c4b740
 +    log: Lock<Vec<(Effect, BytePos)>>,
 +    /// For the effects that are recorded where there is no span.
 +    current_span: Lock<Span>,
-+    /// The functions that are not in a macro, and what is needed to resolve them again.
-+    scopes: FxHashMap<NodeId, (ParentScope<'ra>, InvocationParent)>,
++    /// The items that are not in a macro, and what is needed to resolve them again, or something next to them.
++    scopes: FxHashMap<NodeId, Option<(ParentScope<'ra>, InvocationParent)>>,
++    /// The names that have been looked for in the modules of the crate and that were not there. If one of them is added, what has been
++    /// found elsewhere may not be the right answer anymore. A module is known by its address.
++    missed: Lock<FxHashSet<(usize, BindingKey)>>,
++    /// The items of traits that have been looked for with the traits that each module has in scope, or that there has been a need for all
++    /// of these.
++    searched_traits: Lock<FxHashSet<(usize, Option<(Symbol, Namespace)>)>>,
++    /// The modules that there are when an update starts.
++    known_modules: FxHashSet<usize>,
++    /// Those that have a new name.
++    changed_modules: FxIndexSet<LocalModule<'ra>>,
++    /// The crates that items of this one name.
++    extern_crates: FxHashMap<Symbol, CrateNum>,
++    /// Whether something can be seen from outside only because a macro uses it.
++    has_macro_reachable: bool,
++    /// The imports of each `use`.
++    imports: FxHashMap<NodeId, Vec<Import<'ra>>>,
++    /// What a `use` had that has not been found again, while it is replaced.
++    replaced_use: Option<Vec<Import<'ra>>>,
++    /// What has been found again, and what is written there now: the `use`, then the part of it, and its definition.
++    same_imports: Vec<(Import<'ra>, (NodeId, NodeId, LocalDefId))>,
++    maybe_unused_trait_imports: FxIndexSet<LocalDefId>,
++    /// The addresses of the imports that are new.
++    new_imports: FxHashSet<usize>,
 +    users: FxHashMap<Effect, FxIndexSet<User>>,
 +    effects: FxHashMap<User, FxIndexSet<Effect>>,
 +}
@@ -42340,7 +44139,148 @@ index 00000000..83c4b740
 +        }
 +    }
 +
-+    pub(crate) fn record_scope_of_fn(
++    /// Has a name of a module been looked for in vain?
++    #[inline]
++    pub(crate) fn record_missed(&self, module: Module<'ra>, key: BindingKey) {
++        if let Some(resident) = &self.resident
++            && !self.is_updating
++            && module.is_local()
++        {
++            resident.missed.lock().insert((address_of(module), key));
++        }
++    }
++
++    #[inline]
++    pub(crate) fn record_trait_search(
++        &self,
++        module: Module<'ra>,
++        assoc_item: Option<(Symbol, Namespace)>,
++    ) {
++        if let Some(resident) = &self.resident
++            && !self.is_updating
++            && module.is_local()
++        {
++            resident.searched_traits.lock().insert((address_of(module), assoc_item));
++        }
++    }
++
++    /// Checks that nothing that is already there would have found something in a trait that is new in a module.
++    fn check_new_trait(&mut self, module: LocalModule<'ra>, trait_def_id: DefId) {
++        let Some(trait_module) = self.get_module(trait_def_id) else {
++            give_up("there is a new alias of traits in a module")
++        };
++        let address = address_of(module.to_module());
++        let searched = self.resident.as_ref().unwrap().searched_traits.lock();
++        #[allow(rustc::potential_query_instability)]
++        let mut names = searched.iter().filter(|(module, _)| *module == address);
++        if names.any(|&(_, assoc_item)| self.trait_may_have_item(Some(trait_module), assoc_item)) {
++            give_up("there is a new trait that something may use");
++        }
++        drop(searched);
++        // They are found again.
++        *module.traits.borrow_mut(self) = None;
++    }
++
++    /// To be called before something gets a name in a module. In an update, gives up if this could change what another name is.
++    ///
++    /// This name must not be there in any way, even if it is found first: what comes from a glob can be hidden, or be ambiguous with
++    /// something else.
++    pub(crate) fn check_new_name(&mut self, module: LocalModule<'ra>, key: BindingKey, new: Res) {
++        if !self.is_updating {
++            return;
++        }
++        let address = address_of(module.to_module());
++        let resolutions = self.resolutions(module.to_module());
++        let is_known = |resolution: &NameResolutionRef<'ra>| {
++            resolution.0.borrow_checked(self).best_decl().is_some()
++        };
++        let has_name = resolutions.get(&key).is_some_and(is_known);
++        drop(resolutions);
++        let resident = self.resident.as_mut().unwrap();
++        if !resident.known_modules.contains(&address) {
++            return;
++        }
++        if has_name {
++            give_up("a new name is one that is already there");
++        }
++        if resident.missed.get_mut().contains(&(address, key)) {
++            give_up("a new name is one that has been looked for");
++        }
++        // Nothing more is known of what a function can see in its body.
++        if module.opt_def_id().is_some() {
++            resident.changed_modules.insert(module);
++        }
++        if let Res::Def(DefKind::Trait | DefKind::TraitAlias, def_id) = new {
++            self.check_new_trait(module, def_id);
++        }
++    }
++
++    pub(crate) fn record_extern_crate(&mut self, name: Symbol, cnum: Option<CrateNum>) {
++        if let (Some(resident), Some(cnum)) = (&mut self.resident, cnum) {
++            resident.extern_crates.insert(name, cnum);
++        }
++    }
++
++    /// The crate that something new names, which is one that the crate already uses.
++    pub(crate) fn known_extern_crate(&self, name: Symbol) -> CrateNum {
++        let known = self.resident.as_ref().unwrap().extern_crates.get(&name);
++        known.copied().unwrap_or_else(|| give_up("there may be another crate"))
++    }
++
++    /// Whether this comes from `#[test]` or `#[bench]`, that is on something in the text of the crate.
++    pub(crate) fn is_in_test(&self, expansion: LocalExpnId) -> bool {
++        expansion != LocalExpnId::ROOT && self.gives_back_items(expansion)
++    }
++
++    pub(crate) fn record_macro_reachable(&mut self, has_macro_reachable: bool) {
++        if let Some(resident) = &mut self.resident {
++            resident.has_macro_reachable = has_macro_reachable;
++        }
++    }
++
++    /// Whether this has been created by an update.
++    pub(crate) fn is_new_definition(&self, def_id: LocalDefId) -> bool {
++        self.is_updating && def_id.local_def_index.as_usize() >= self.known_definitions
++    }
++
++    pub(crate) fn record_new_import(&mut self, import: Import<'ra>) {
++        if self.is_updating {
++            let resident = self.resident.as_mut().unwrap();
++            resident.new_imports.insert(std::ptr::from_ref(import.0) as usize);
++            resident.changed_modules.insert(import.parent_scope.module.expect_local());
++        } else if let Some(resident) = &mut self.resident {
++            resident.imports.entry(import.root_id).or_default().push(import);
++        }
++    }
++
++    /// Whether there may still be something to say about what gives a name. This has been done for what an update has found there.
++    pub(crate) fn is_new_decl(&self, decl: Decl<'ra>) -> bool {
++        if !self.is_updating {
++            return true;
++        }
++        match decl.kind {
++            DeclKind::Import { import, .. } => {
++                let address = std::ptr::from_ref(import.0) as usize;
++                self.resident.as_ref().unwrap().new_imports.contains(&address)
++            }
++            DeclKind::Def(res, _) => {
++                let def_id = res.opt_def_id().and_then(|def_id| def_id.as_local());
++                def_id.is_some_and(|def_id| self.is_new_definition(def_id))
++            }
++        }
++    }
++
++    /// The modules that something is new in, which are all of them unless this is an update.
++    pub(crate) fn modules_to_finalize(&self) -> Cow<'_, [LocalModule<'ra>]> {
++        match &self.resident {
++            Some(resident) if self.is_updating => {
++                resident.changed_modules.iter().copied().collect::<Vec<_>>().into()
++            }
++            _ => (&self.local_modules[..]).into(),
++        }
++    }
++
++    pub(crate) fn record_scope_of_item(
 +        &mut self,
 +        id: NodeId,
 +        parent_scope: ParentScope<'ra>,
@@ -42350,7 +44290,9 @@ index 00000000..83c4b740
 +            && self.gives_back_items(parent_scope.expansion)
 +            && let Some(resident) = &mut self.resident
 +        {
-+            resident.scopes.insert(id, (parent_scope, invocation_parent));
++            // If two of them had the same id, nobody would know which one this is about.
++            let scope = Some((parent_scope, invocation_parent));
++            resident.scopes.entry(id).and_modify(|scope| *scope = None).or_insert(scope);
 +        }
 +    }
 +
@@ -42386,7 +44328,9 @@ index 00000000..83c4b740
 +
 +    /// Whether [`Self::start_item`] can be called for this function.
 +    pub fn knows_scope_of(&self, id: NodeId) -> bool {
-+        self.resident.as_ref().is_some_and(|resident| resident.scopes.contains_key(&id))
++        self.resident
++            .as_ref()
++            .is_some_and(|resident| matches!(resident.scopes.get(&id), Some(Some(_))))
 +    }
 +
 +    /// The same as `into_outputs`, but this resolver can still resolve functions again.
@@ -42406,6 +44350,8 @@ index 00000000..83c4b740
 +                (id, light)
 +            })
 +            .collect();
++        let resident = self.resident.as_mut().unwrap();
++        resident.maybe_unused_trait_imports = self.maybe_unused_trait_imports.clone();
 +        let outputs = self.take_outputs();
 +        self.owners = owners;
 +        outputs
@@ -42429,17 +44375,27 @@ index 00000000..83c4b740
 +        self.potentially_unnecessary_qualifications.clear();
 +        self.privacy_errors.clear();
 +        self.ambiguity_errors.clear();
-+        self.resident.as_mut().unwrap().log.get_mut().clear();
++        self.potentially_unused_imports.clear();
++        let known_modules =
++            self.local_modules.iter().map(|module| address_of(module.to_module())).collect();
++        let resident = self.resident.as_mut().unwrap();
++        resident.log.get_mut().clear();
++        resident.known_modules = known_modules;
 +        self.is_updating = true;
 +        self.known_definitions = self.tcx.definitions_untracked().num_definitions();
 +    }
 +
 +    /// Has the next fragment be a function that has been resolved before as `id`. Returns the expansion that it comes from.
 +    pub fn start_item(&mut self, id: NodeId) -> LocalExpnId {
-+        let (parent_scope, invocation_parent) = self.resident.as_ref().unwrap().scopes[&id];
++        let Some(Some((parent_scope, invocation_parent))) =
++            self.resident.as_ref().unwrap().scopes.get(&id).copied()
++        else {
++            give_up("nobody knows what this can see")
++        };
 +        self.invocation_parent_scopes.insert(parent_scope.expansion, parent_scope);
 +        self.invocation_parents.insert(parent_scope.expansion, invocation_parent);
 +        self.updated_function = None;
++        self.is_adding = false;
 +        // `#[test]` makes a static that has the same name.
 +        let key = self.tcx.definitions_untracked().def_key(self.owner_def_id(id));
 +        let parent = LocalDefId { local_def_index: key.parent.unwrap() };
@@ -42447,12 +44403,132 @@ index 00000000..83c4b740
 +        parent_scope.expansion
 +    }
 +
-+    /// The second half of the resolution. `krate` only has the items that are updated, and those that they are in.
-+    pub fn resolve_items_again(&mut self, krate: &Crate) {
++    /// Has the next fragment be something new that is next to the item `neighbor`. If this is the one that comes before, it must not
++    /// define a macro.
++    pub fn start_new_item(&mut self, neighbor: NodeId) {
++        let Some(&Some((parent_scope, invocation_parent))) =
++            self.resident.as_ref().unwrap().scopes.get(&neighbor)
++        else {
++            give_up("nobody knows what a new item can see")
++        };
++        let parent_scope = ParentScope { expansion: LocalExpnId::ROOT, ..parent_scope };
++        self.invocation_parent_scopes.insert(LocalExpnId::ROOT, parent_scope);
++        self.invocation_parents.insert(LocalExpnId::ROOT, invocation_parent);
++        self.updated_function = None;
++        self.is_adding = true;
++        self.has_added = true;
++    }
++
++    /// Has the next fragment be a `use` that has been resolved before as `id`, and that has the same imports, maybe with others.
++    pub fn start_use(&mut self, id: NodeId) {
++        self.start_item(id);
++        let resident = self.resident.as_mut().unwrap();
++        let old = resident.imports.remove(&id).unwrap_or_default();
++        resident.replaced_use = Some(old);
++        self.has_added = true;
++    }
++
++    /// To be called once this has been expanded.
++    pub fn finish_use(&mut self) {
++        if self.resident.as_mut().unwrap().replaced_use.take().is_none_or(|left| !left.is_empty()) {
++            give_up("an import is gone");
++        }
++    }
++
++    pub(crate) fn is_replacing_use(&self) -> bool {
++        self.resident.as_ref().is_some_and(|resident| resident.replaced_use.is_some())
++    }
++
++    /// If this import is one that the `use` had before, this is still the one that gives its names to the module.
++    pub(crate) fn find_same_import(&mut self, new: &ImportData<'ra>) -> bool {
++        let resident = self.resident.as_mut().unwrap();
++        let Some(old) = &mut resident.replaced_use else { return false };
++        let names = |import: &ImportData<'ra>| {
++            import.module_path.iter().map(|segment| segment.ident.name).collect::<Vec<_>>()
++        };
++        let is_same = |import: &Import<'ra>| {
++            names(import) == names(new)
++                && import.vis == new.vis
++                && match (&import.kind, &new.kind) {
++                    (
++                        ImportKind::Single { source: a, target: b, .. },
++                        ImportKind::Single { source: c, target: d, .. },
++                    ) => (a.name, b.name) == (c.name, d.name),
++                    (ImportKind::Glob { .. }, ImportKind::Glob { .. }) => true,
++                    _ => false,
++                }
++        };
++        let Some(index) = old.iter().position(is_same) else { return false };
++        let import = old.remove(index);
++        let new = (new.root_id, new.id().unwrap(), new.def_id().unwrap());
++        resident.same_imports.push((import, new));
++        resident.changed_modules.insert(import.parent_scope.module.expect_local());
++        true
++    }
++
++    /// What is known of an import is known of what is written in its place.
++    fn finalize_same_imports(&mut self) {
++        for (import, (root_id, id, def_id)) in
++            std::mem::take(&mut self.resident.as_mut().unwrap().same_imports)
++        {
++            if let ImportKind::Single { decls, .. } = &import.kind {
++                for (ns, decl) in [
++                    (TypeNS, &decls.type_ns),
++                    (ValueNS, &decls.value_ns),
++                    (MacroNS, &decls.macro_ns),
++                ] {
++                    if let Some(decl) = decl.get().decl() {
++                        let res = decl.import_source().res();
++                        let owner = self.owners.get_mut(&root_id).unwrap();
++                        owner.import_res.entry(id).or_default()[ns] = Some(res);
++                    }
++                }
++            }
++            let (old_id, old_def_id) = (import.id().unwrap(), import.def_id().unwrap());
++            let resident = self.resident.as_ref().unwrap();
++            let may_be_unused = resident.maybe_unused_trait_imports.contains(&old_def_id);
++            if def_id != old_def_id {
++                if may_be_unused || import.is_glob() {
++                    give_up("an import that matters for what it brings has another place");
++                }
++                if let Some(&vis) = self.effective_visibilities.effective_vis(old_def_id) {
++                    self.effective_visibilities.update_eff_vis(def_id, &vis, self.tcx);
++                }
++            }
++            if may_be_unused || self.used_imports.contains(&old_id) {
++                self.used_imports.insert(id);
++            }
++        }
++    }
++
++    /// The second half of the resolution. `krate` only has the items that are updated or new, and those that they are in.
++    /// If there is something new, `effective_visibilities` are those of the crate until then.
++    pub fn resolve_items_again(
++        &mut self,
++        krate: &Crate,
++        effective_visibilities: Option<&EffectiveVisibilities>,
++    ) {
++        if let Some(effective_visibilities) = effective_visibilities
++            && !self.modules_to_finalize().is_empty()
++        {
++            if self.resident.as_ref().unwrap().has_macro_reachable {
++                give_up("a macro could make something new visible");
++            }
++            self.finalize_imports();
++            let exported_ambiguities = EffectiveVisibilitiesVisitor::add_effective_visibilities(
++                self,
++                effective_visibilities,
++            );
++            self.finalize_same_imports();
++            self.lint_reexports(exported_ambiguities);
++        } else if let Some(effective_visibilities) = effective_visibilities {
++            // Which of the links in the documentation are resolved depends on it.
++            self.effective_visibilities = effective_visibilities.clone();
++        }
 +        self.finalize_macro_resolutions(krate);
 +        let (use_items, use_injections) = self.late_resolve_crate(krate);
 +        if !use_items.is_empty() {
-+            give_up("there is an import in a function");
++            self.check_unused(use_items);
 +        }
 +        for unnecessary in std::mem::take(&mut self.potentially_unnecessary_qualifications) {
 +            // This leaves out nothing: it is not worth a message if the import is unused, but the crate has none then.
@@ -42477,6 +44553,16 @@ index 00000000..83c4b740
 +        let mut new = FxHashSet::default();
 +        for (effect, place) in std::mem::take(resident.log.get_mut()) {
 +            if !resident.users.contains_key(&effect) {
++                let is_new = match effect {
++                    Effect::Import(address, _) => resident.new_imports.contains(&address),
++                    Effect::TraitImport(def_id) => {
++                        def_id.local_def_index.as_usize() >= self.known_definitions
++                    }
++                    _ => false,
++                };
++                if is_new {
++                    continue;
++                }
 +                give_up("something was unused");
 +            }
 +            if user_at(place).is_some_and(|user| updated.contains(&user)) {
@@ -42502,15 +44588,93 @@ index 00000000..83c4b740
 +    }
 +
 +    /// What lowering needs for the functions that have been resolved again. `containers` are the items that they are in.
++    ///
++    /// What is new for the rest of the compiler goes to `global`.
 +    pub fn take_update(
 +        &mut self,
 +        containers: &FxHashSet<LocalDefId>,
++        global: &mut ResolverGlobalCtxt,
 +    ) -> rustc_middle::middle::resolve::ResolverAstLowering<'tcx> {
-+        let mut outputs = self.take_outputs().ast_lowering;
++        let ResolverOutputs { global_ctxt: new, ast_lowering: mut outputs } = self.take_outputs();
++        if self.has_added
++            && (!new.stripped_cfg_items.is_empty()
++                || !new.proc_macros.is_empty()
++                || !new.delegation_infos.is_empty())
++        {
++            give_up("there is something new that is not a name");
++        }
++        global.visibilities_for_hashing.extend(new.visibilities_for_hashing);
++        global.extern_crate_map.extend_unord(new.extern_crate_map.into_items());
++        if self.has_added {
++            global.effective_visibilities = new.effective_visibilities;
++        }
++        global.module_children.extend_unord(new.module_children.into_items());
++        global.ambig_module_children.extend_unord(new.ambig_module_children.into_items());
++        for import in new.maybe_unused_trait_imports {
++            if self.is_new_definition(import) {
++                global.maybe_unused_trait_imports.insert(import);
++            }
++        }
++        for (implementation, functions) in new.delegation_inherent_fn_map {
++            global.delegation_inherent_fn_map.entry(implementation).or_default().extend(functions);
++        }
++        for (import, names) in new.glob_map {
++            global.glob_map.entry(import).or_default().extend(names);
++        }
++        for (module, links) in new.doc_link_resolutions {
++            global.doc_link_resolutions.entry(module).or_default().extend(links);
++        }
++        for (module, traits) in new.doc_link_traits_in_scope {
++            global.doc_link_traits_in_scope.entry(module).or_insert(traits);
++        }
 +        let owners = &outputs.owners;
-+        outputs.elided_lifetimes.retain(|(owner, _, _)| !containers.contains(&owners[owner].def_id));
++        outputs
++            .elided_lifetimes
++            .retain(|(owner, _, _)| !containers.contains(&owners[owner].def_id));
 +        outputs
 +    }
++}
++
++fn address_of(module: Module<'_>) -> usize {
++    std::ptr::from_ref(module.0.0) as usize
++}
++
++/// Whether an item can be added to what has already been resolved. The other kinds need more than a name there, and an attribute can say
++/// that the item is something for the whole crate.
++pub(crate) fn can_be_added(kind: &ItemKind, attributes: &[ast::Attribute]) -> bool {
++    matches!(
++        kind,
++        ItemKind::Static(..)
++            | ItemKind::Const(..)
++            | ItemKind::Fn(..)
++            | ItemKind::TyAlias(..)
++            | ItemKind::Use(..)
++    ) && attributes_can_be_added(attributes)
++}
++
++/// Whether all of these are only about the item that they are on.
++pub fn attributes_can_be_added(attributes: &[ast::Attribute]) -> bool {
++    attributes.iter().all(|attribute| {
++        attribute.is_doc_comment()
++            || attribute.has_any_name(&[
++                sym::allow,
++                sym::cold,
++                sym::deny,
++                sym::deprecated,
++                sym::doc,
++                sym::forbid,
++                sym::ignore,
++                sym::inline,
++                sym::link_section,
++                sym::must_use,
++                sym::should_panic,
++                sym::no_mangle,
++                sym::export_name,
++                sym::target_feature,
++                sym::track_caller,
++                sym::warn,
++            ])
++    })
 +}
 +
 +/// Whether an item can be in a function that is updated: nobody can see it from outside, and it only is what it is.
@@ -43795,7 +45959,7 @@ index a081bd1b..2a90845e 100644
          };
  
 diff --git a/compiler/rustc_span/src/lib.rs b/compiler/rustc_span/src/lib.rs
-index 20950c1a..472a171b 100644
+index 20950c1a..f7949cbc 100644
 --- a/compiler/rustc_span/src/lib.rs
 +++ b/compiler/rustc_span/src/lib.rs
 @@ -43,6 +43,7 @@ use tracing::debug;
@@ -44125,7 +46289,7 @@ index 20950c1a..472a171b 100644
      fn from_filename_in_current_crate(filename: &FileName) -> Self {
          Self::from_filename_and_stable_crate_id(filename, None)
      }
-@@ -2205,9 +2367,106 @@ impl SourceFile {
+@@ -2205,9 +2367,114 @@ impl SourceFile {
              normalized_pos,
              stable_id,
              cnum: LOCAL_CRATE,
@@ -44193,8 +46357,8 @@ index 20950c1a..472a171b 100644
 +    /// How far a position is from the start of its line, that is `line`, in the text that is on the disk.
 +    #[inline]
 +    pub fn real_column(&self, line: &Range<BytePos>, pos: BytePos) -> BytePos {
-+        // The room is at the end of a line. Nothing refers to what is in the middle of it.
-+        if self.padding.is_some() && pos.0 + 1 >= line.end.0 {
++        // The room is at the end of a line, or at the start of the first one. Nothing refers to what is in the middle of it.
++        if self.padding.is_some() && (pos.0 + 1 >= line.end.0 || line.start == self.start_pos) {
 +            self.real_pos(pos) - self.real_pos(line.start)
 +        } else {
 +            pos - line.start
@@ -44220,6 +46384,14 @@ index 20950c1a..472a171b 100644
 +        }
 +    }
 +
++    /// How much room there is right after a position.
++    pub fn room_after(&self, pos: BytePos) -> u32 {
++        let Some(padding) = &self.padding else { return 0 };
++        let pos = self.relative_position(pos).0;
++        let pad = padding.pads.partition_point(|pad| pad.start < pos);
++        padding.pads.get(pad).filter(|pad| pad.start == pos).map_or(0, |pad| pad.len)
++    }
++
 +    /// Text of this file, without the room that has been added.
 +    pub fn real_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
 +        if self.padding.is_some() && text.contains(padding::PAD) {
@@ -44232,7 +46404,7 @@ index 20950c1a..472a171b 100644
      /// This converts the `lines` field to contain `SourceFileLines::Lines` if needed and freezes
      /// it.
      fn convert_diffs_to_lines_frozen(&self) {
-@@ -2349,7 +2608,7 @@ impl SourceFile {
+@@ -2349,7 +2616,7 @@ impl SourceFile {
          };
  
          if let Some(ref src) = self.src {
@@ -44241,7 +46413,7 @@ index 20950c1a..472a171b 100644
          } else {
              self.external_src
                  .borrow()
-@@ -2425,7 +2684,8 @@ impl SourceFile {
+@@ -2425,7 +2692,8 @@ impl SourceFile {
      /// Calculates the original byte position relative to the start of the file
      /// based on the given byte position.
      pub fn original_relative_byte_pos(&self, pos: BytePos) -> RelativeBytePos {
@@ -44251,7 +46423,7 @@ index 20950c1a..472a171b 100644
  
          // Diff before any records is 0. Otherwise use the previously recorded
          // diff as that applies to the following characters until a new diff
-@@ -2456,49 +2716,58 @@ impl SourceFile {
+@@ -2456,49 +2724,57 @@ impl SourceFile {
                  Err(i) => self.normalized_pos[i - 1].diff,
              };
  
@@ -44318,8 +46490,7 @@ index 20950c1a..472a171b 100644
 +                    None => 0,
 +                };
 +                // Only the characters of this line matter.
-+                let col =
-+                    pos.to_u32() - linebpos.to_u32() - room - self.extra_bytes(linebpos, pos);
++                let col = pos.to_u32() - linebpos.to_u32() - room - self.extra_bytes(linebpos, pos);
                  debug!("byte pos {:?} is on the line at byte pos {:?}", pos, linebpos);
 -                debug!("char pos {:?} is on the line at char pos {:?}", chpos, linechpos);
                  debug!("byte is on line: {}", line);
@@ -44334,20 +46505,20 @@ index 20950c1a..472a171b 100644
  
 diff --git a/compiler/rustc_span/src/padding.rs b/compiler/rustc_span/src/padding.rs
 new file mode 100644
-index 00000000..13ae51dd
+index 00000000..f258f703
 --- /dev/null
 +++ b/compiler/rustc_span/src/padding.rs
-@@ -0,0 +1,305 @@
-+//! Source files with some room after the bodies of functions.
+@@ -0,0 +1,359 @@
++//! Source files with some room after each item.
 +//!
 +//! A resident compiler (see `rustc_interface::resident`) keeps what it knows about a crate from one compilation to the next.
 +//! All of that is full of [`Span`](crate::Span)s, which are positions in the source map. When a body gets longer, everything
 +//! that comes after it moves, and there is no way to find all the spans that would have to be updated.
 +//!
-+//! So a resident compiler does not read `}⏎` at the end of a body but `}␋␋␋…⏎`: the text that is given to the lexer has a
-+//! run of [`PAD`]s, which are whitespace, before the end of the line. A body that gets longer takes some of them, and the rest
-+//! of the file stays where it was. Lines and columns are not changed by this, because there is nothing after the pads on
-+//! their line. Offsets in bytes are: whatever leaves the process has to be in terms of the *real* text, the one that is on the
++//! So a resident compiler does not read `}⏎` at the end of an item but `}␋␋␋…⏎`: the text that is given to the lexer has a
++//! run of [`PAD`]s, which are whitespace, before the end of the line. A body that gets longer takes some of them, as does what is
++//! added there, and the rest of the file stays where it was. Lines and columns are not changed by this, because there is nothing after
++//! the pads on their line. There are also some at the start of a file, that columns have to be measured without. Offsets in bytes are: whatever leaves the process has to be in terms of the *real* text, the one that is on the
 +//! disk, as opposed to the *virtual* one, which is in the source map.
 +
 +use std::cell::Cell;
@@ -44364,9 +46535,17 @@ index 00000000..13ae51dd
 +
 +static ENABLED: AtomicBool = AtomicBool::new(false);
 +
-+/// Finds the bodies in a text. This crate does not know the lexer.
-+pub static FIND_BODIES: AtomicRef<fn(&str) -> Vec<BodyRange>> =
-+    AtomicRef::new(&((|_| Vec::new()) as fn(&str) -> Vec<BodyRange>));
++/// Finds where there can be some room in a text. This crate does not know the lexer.
++pub static FIND_ROOM: AtomicRef<fn(&str) -> Room> =
++    AtomicRef::new(&((|_| Room::default()) as fn(&str) -> Room));
++
++#[derive(Default)]
++pub struct Room {
++    pub bodies: Vec<BodyRange>,
++    /// The end of each item, if it is the end of its line. This is empty if the text could not be cut into items, and then only the
++    /// bodies can change.
++    pub ends: Vec<u32>,
++}
 +
 +/// From now on, the files that are loaded get some room.
 +pub fn enable() {
@@ -44439,12 +46618,8 @@ index 00000000..13ae51dd
 +        padding: Option<&Padding>,
 +        pos: BytePos,
 +    ) -> Option<Segment> {
-+        let mut segment = Segment {
-+            map: std::ptr::from_ref(map) as usize,
-+            start: start.0,
-+            end: end.0,
-+            shift: 0,
-+        };
++        let mut segment =
++            Segment { map: std::ptr::from_ref(map) as usize, start: start.0, end: end.0, shift: 0 };
 +        if let Some(padding) = padding {
 +            let next = padding.pads.partition_point(|pad| start.0 + pad.start < pos.0);
 +            if let Some(next) = padding.pads.get(next) {
@@ -44556,6 +46731,11 @@ index 00000000..13ae51dd
 +    pub ends_line: bool,
 +}
 +
++/// Whether nothing changes if a text comes after some blanks: some things are only allowed at the start of a file.
++pub fn can_start_with_room(text: &str) -> bool {
++    !text.starts_with("#!") && !text.starts_with("---") && !text.is_empty()
++}
++
 +/// Some room.
 +#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 +pub struct Pad {
@@ -44577,23 +46757,63 @@ index 00000000..13ae51dd
 +    /// The real text.
 +    pub text: String,
 +    pub bodies: Vec<BodyRange>,
-+    /// One for each body, then one for the end of the file. The length of some of them is zero.
++    /// In order. The last one is at the end of the file. If the text could not be cut into items, there is one for each body, and the
++    /// length of some of them is zero.
 +    pub pads: Vec<Pad>,
++    /// Whether the text has been cut into items: see `rustc_parse::pieces`.
++    pub has_pieces: bool,
 +}
 +
 +impl Padding {
-+    /// Gives some room to a text, unless this is not possible.
-+    pub fn new(text: &str) -> Option<Padding> {
++    /// Gives some room to a text, unless this is not possible. There is more of it if the file `is_recent`: somebody is working on it.
++    ///
++    /// The position zero is the one of what is nowhere. An empty span at the start of the first file is one of these, and has to stay so.
++    pub fn new(text: &str, is_recent: bool, is_first: bool) -> Option<Padding> {
 +        if text.contains([PAD, '\r', '\u{feff}']) || !text.ends_with('\n') {
 +            return None;
 +        }
-+        let bodies = (*FIND_BODIES)(text);
++        let Room { bodies, ends } = (*FIND_ROOM)(text);
++        if !ends.is_empty() {
++            return Self::with_items(text, bodies, &ends, is_recent, is_first);
++        }
 +        let lengths = bodies
 +            .iter()
 +            .map(|body| if body.ends_line { 512 + (body.close - body.open) / 4 } else { 0 })
 +            .chain([2048])
 +            .collect();
 +        Self::with_lengths(text.to_owned(), bodies, lengths)
++    }
++
++    /// With some room after each item that ends its line, which is where something can be added.
++    fn with_items(
++        text: &str,
++        bodies: Vec<BodyRange>,
++        ends: &[u32],
++        is_recent: bool,
++        is_first: bool,
++    ) -> Option<Padding> {
++        let mut added = 0u32;
++        let mut pads = Vec::with_capacity(ends.len() + 1);
++        let mut next_body = 0;
++        let room = if is_recent { 1024 } else { 128 };
++        if !is_first && can_start_with_room(text) {
++            pads.push(Pad { real: 0, start: 0, len: room });
++            added = room;
++        }
++        for &real in ends {
++            while bodies.get(next_body).is_some_and(|body| body.close < real) {
++                next_body += 1;
++            }
++            let body = bodies.get(next_body).filter(|body| body.close == real);
++            let for_body = body.map_or(0, |body| 512 + (body.close - body.open) / 4);
++            let len = for_body + room;
++            pads.push(Pad { real, start: real.checked_add(added)?, len });
++            added = added.checked_add(len)?;
++        }
++        let real: u32 = text.len().try_into().ok()?;
++        pads.push(Pad { real, start: real.checked_add(added)?, len: 2048 });
++        added.checked_add(real)?.checked_add(2048)?;
++        Some(Padding { text: text.to_owned(), bodies, pads, has_pieces: true })
 +    }
 +
 +    pub fn with_lengths(
@@ -44608,7 +46828,7 @@ index 00000000..13ae51dd
 +            pads.push(Pad { real, start: real.checked_add(added)?, len });
 +            added = added.checked_add(len)?;
 +        }
-+        Some(Padding { text, bodies, pads })
++        Some(Padding { text, bodies, pads, has_pieces: false })
 +    }
 +
 +    /// The text to be given to the lexer.
@@ -44634,8 +46854,13 @@ index 00000000..13ae51dd
 +        if pos <= pad.end() { pad.real } else { pos - pad.end() + pad.real }
 +    }
 +
-+    /// The other way. What is at the end of a body stays before the pads.
++    /// The other way. What is at the end of a body stays before the pads, and the start of the text is after its own.
 +    pub fn to_virtual(&self, pos: u32) -> u32 {
++        if pos == 0
++            && let Some(first) = self.pads.first().filter(|pad| pad.real == 0)
++        {
++            return first.end();
++        }
 +        let Some(last) = self.pads.partition_point(|pad| pad.real < pos).checked_sub(1) else {
 +            return pos;
 +        };
@@ -44644,7 +46869,7 @@ index 00000000..13ae51dd
 +    }
 +}
 diff --git a/compiler/rustc_span/src/source_map.rs b/compiler/rustc_span/src/source_map.rs
-index f394765a..b6ff8d06 100644
+index f394765a..210eb025 100644
 --- a/compiler/rustc_span/src/source_map.rs
 +++ b/compiler/rustc_span/src/source_map.rs
 @@ -55,6 +55,10 @@ mod monotonic {
@@ -44676,7 +46901,21 @@ index f394765a..b6ff8d06 100644
  impl std::fmt::Debug for SourceMapFiles {
      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
          let SourceMapFiles { source_files, stable_id_to_source_file: _ } = self;
-@@ -253,7 +268,7 @@ impl SourceMap {
+@@ -237,6 +252,13 @@ impl std::fmt::Debug for SourceMap {
+     }
+ }
+ 
++/// Whether a file has changed since yesterday.
++fn is_recent(path: &Path) -> bool {
++    let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
++    let age = modified.and_then(|modified| modified.elapsed().ok());
++    age.is_none_or(|age| age.as_secs() < 24 * 3600)
++}
++
+ impl SourceMap {
+     pub fn new(path_mapping: FilePathMapping) -> SourceMap {
+         Self::with_inputs(SourceMapInputs {
+@@ -253,7 +275,7 @@ impl SourceMap {
          let cwd = file_loader
              .current_directory()
              .expect("expecting a current working directory to exist");
@@ -44685,12 +46924,13 @@ index f394765a..b6ff8d06 100644
          debug!(?working_dir);
          SourceMap {
              files: Default::default(),
-@@ -280,9 +295,184 @@ impl SourceMap {
+@@ -280,9 +302,187 @@ impl SourceMap {
      pub fn load_file(&self, path: &Path) -> io::Result<Arc<SourceFile>> {
          let src = self.file_loader.read_file(path)?;
          let filename = FileName::Real(self.path_mapping.to_real_filename(&self.working_dir, path));
++        let is_first = self.files().is_empty();
 +        if crate::padding::is_enabled()
-+            && let Some(padding) = crate::padding::Padding::new(&src)
++            && let Some(padding) = crate::padding::Padding::new(&src, is_recent(path), is_first)
 +            && let stable_id = StableSourceFileId::from_filename_in_current_crate(&filename)
 +            && self.source_file_by_stable_id(stable_id).is_none()
 +            && let Ok(file) = SourceFile::new_padded(
@@ -44782,7 +47022,8 @@ index f394765a..b6ff8d06 100644
 +        }
 +        let files = self.files();
 +        let before = files.iter().take_while(|file| file.end_position() < pos);
-+        let pads = before.filter_map(|file| file.padding.as_ref()).flat_map(|padding| &padding.pads);
++        let pads =
++            before.filter_map(|file| file.padding.as_ref()).flat_map(|padding| &padding.pads);
 +        let room: u32 = pads.map(|pad| pad.len).sum();
 +        drop(files);
 +        BytePos(self.real_pos(pos).0 - room)
@@ -44820,8 +47061,9 @@ index f394765a..b6ff8d06 100644
 +    pub fn read_file_ahead(&self, path: &Path) -> io::Result<SourceFile> {
 +        let src = self.file_loader.read_file(path)?;
 +        let filename = FileName::Real(self.path_mapping.to_real_filename(&self.working_dir, path));
++        let is_first = self.files().is_empty();
 +        if crate::padding::is_enabled()
-+            && let Some(padding) = crate::padding::Padding::new(&src)
++            && let Some(padding) = crate::padding::Padding::new(&src, is_recent(path), is_first)
 +        {
 +            let (kind, checksum_kind) = (self.hash_kind, self.checksum_hash_kind);
 +            return SourceFile::new_padded(filename, padding, kind, checksum_kind)
@@ -44870,7 +47112,7 @@ index f394765a..b6ff8d06 100644
      /// Loads source file as a binary blob.
      ///
      /// Unlike `load_file`, guarantees that no normalization like BOM-removal
-@@ -329,13 +519,7 @@ impl SourceMap {
+@@ -329,13 +529,7 @@ impl SourceMap {
      ) -> Result<Arc<SourceFile>, OffsetOverflowError> {
          let mut files = self.files.borrow_mut();
  
@@ -44885,7 +47127,7 @@ index f394765a..b6ff8d06 100644
  
          let file = Arc::new(file);
          files.source_files.push(Arc::clone(&file));
-@@ -419,6 +603,7 @@ impl SourceMap {
+@@ -419,6 +613,7 @@ impl SourceMap {
              normalized_pos,
              stable_id,
              cnum,
@@ -44893,7 +47135,7 @@ index f394765a..b6ff8d06 100644
          };
  
          self.register_source_file(stable_id, source_file)
-@@ -649,7 +834,13 @@ impl SourceMap {
+@@ -649,7 +844,13 @@ impl SourceMap {
      pub fn span_to_snippet(&self, sp: Span) -> Result<String, SpanSnippetError> {
          self.span_to_source(sp, |src, start_index, end_index| {
              src.get(start_index..end_index)
@@ -44908,7 +47150,16 @@ index f394765a..b6ff8d06 100644
                  .ok_or(SpanSnippetError::IllFormedSpan(sp))
          })
      }
-@@ -968,7 +1159,8 @@ impl SourceMap {
+@@ -662,6 +863,8 @@ impl SourceMap {
+         self.span_to_source(sp, |src, start_index, _| {
+             let before = &src[..start_index];
+             let last_line = before.rsplit_once('\n').map_or(before, |(_, last)| last);
++            let file = self.lookup_source_file(sp.lo());
++            let last_line = &*file.real_text(last_line);
+             Ok(last_line
+                 .split_once(|c: char| !c.is_whitespace())
+                 .map_or(last_line, |(indent, _)| indent)
+@@ -968,7 +1171,8 @@ impl SourceMap {
  
      /// Returns a new span representing just the last character of this span.
      pub fn end_point(&self, sp: Span) -> Span {
@@ -44918,7 +47169,7 @@ index f394765a..b6ff8d06 100644
          let pos = sp.hi.0;
  
          let width = self.find_width_of_character_at_span(sp, false);
-@@ -1159,6 +1351,8 @@ pub fn get_source_map() -> Option<Arc<SourceMap>> {
+@@ -1159,6 +1363,8 @@ pub fn get_source_map() -> Option<Arc<SourceMap>> {
  pub struct FilePathMapping {
      mapping: Vec<(PathBuf, PathBuf)>,
      filename_remapping_scopes: RemapPathScopeComponents,
@@ -44927,7 +47178,7 @@ index f394765a..b6ff8d06 100644
  }
  
  impl FilePathMapping {
-@@ -1170,7 +1364,32 @@ impl FilePathMapping {
+@@ -1170,7 +1376,32 @@ impl FilePathMapping {
          mapping: Vec<(PathBuf, PathBuf)>,
          filename_remapping_scopes: RemapPathScopeComponents,
      ) -> FilePathMapping {
@@ -44961,7 +47212,7 @@ index f394765a..b6ff8d06 100644
      }
  
      /// Applies any path prefix substitution as defined by the mapping.
-@@ -1266,9 +1485,12 @@ impl FilePathMapping {
+@@ -1266,9 +1497,12 @@ impl FilePathMapping {
                      remapped_path.to_path_buf()
                  } else {
                      // Create an absolute path and remap it as well.
