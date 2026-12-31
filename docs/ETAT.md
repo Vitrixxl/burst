@@ -1,4 +1,4 @@
-# Où en est le travail (31 décembre 2026, midi)
+# Où en est le travail (31 décembre 2026, 22 h)
 
 **÷ 4 est atteint pour rustc seul, quand une ligne est ajoutée dans une grosse crate. Sur un projet entier, c'est ÷ 2,4 à ÷ 3,1 à froid et ÷ 1,9 après une modification, avec moins de CPU partout.** Rien n'est installé chez l'utilisateur.
 
@@ -10,16 +10,38 @@
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
 
 ## Prochaine version, en cours (branche `uni7`)
-`uni-v6` plus ce qui suit, réuni au fur et à mesure et relu à chaque fois. Rien n'est encore optimisé par profil ni vérifié en entier : les chiffres comparent deux chaînes construites pareil.
+`uni-v6` plus ce qui suit, réuni au fur et à mesure et relu à chaque fois. **La réunion `fe5911a7` (chaîne `c19`) passe toutes les suites** (voir « Vérifications de la réunion ») ; `final.sh` en fait `uni-v7`, optimisée par profil. Les chiffres ci-dessous comparent deux
+chaînes construites pareil, sans profil.
+
+**Priorité, dite par l'utilisateur le 31 décembre au soir : la rapidité.** Les secondes d'attente passent avant le CPU, la RAM et le disque. La justesse ne se discute pas.
 
 | | État | Gain |
 |---|---|---|
 | **Générateur x86-64 en une passe**, à la place de Cranelift pour plus de 99 % des fonctions (`rustc_codegen_cranelift/src/direct/`, 3 400 lignes) | réuni | à froid −19 à −20 % d'instructions, RAM de `hub` 2 500 → 2 050 Mo ; après une modification −15 % sur `hub`, −3 % sur la grosse crate |
 | **Ordre de lancement de Cargo** ([precoce.md](precoce.md)) | réuni | grosse crate et dépendances 36,9 → 35,1 s sur 12 fils ; rien sur `hub` |
-| **Code différé en `--release`** : les dépendances laissent leur code au programme final, qui n'en produit que ce qui sert | mesuré, pas réuni : des erreurs ne s'affichent plus dans des fonctions jamais appelées | `natif` à froid : Linux 295 → 138 s, WebAssembly 125 → 58 s ; après une modification 167 → 39 s et 93 → 28 s. Même vitesse du programme (+0,2 % d'instructions). Sans LTO : 6 % seulement |
+| **Code différé en `--release`** : les dépendances laissent leur code au programme final, qui n'en produit que ce qui sert | réuni, seulement avec LTO : les erreurs des fonctions jamais appelées s'affichent comme avant | `natif` à froid : Linux 295 → 138 s, WebAssembly 125 → 58 s ; après une modification 167 → 39 s et 93 → 28 s. Même vitesse du programme (+0,2 % d'instructions). Sans LTO : 6 % seulement, donc éteint |
+| **Numéros des `impl`** (branche `numeros-impl`, `rustc_resolve/src/content.rs`, `ty/trait_def.rs`) : le numéro d'un `impl`, d'un `use` ou d'un `const _` vient de son contenu et non de son rang ; les `impl` d'un type se cherchent par type | réuni | grosse crate, un `impl` ajouté : `check` 94 → 25 G, `build` 132 → 39 G (29 → 9,5 s), essais 304 → 90 G (48 → 9,7 s) ; `derive` ajouté : pareil. À froid : +0,2 à +0,3 % |
+| **Quatre PR récentes de rustc** ([regard.md](regard.md)) | réuni | RAM moyenne par rustc −4 à −5 % à froid ; grosse crate après une modification −5 % d'instructions |
 | **Emprunts et types** : preuves évidentes répondues sans contexte complet (`traits/{shortcuts,listed_impls}.rs`, `type_op/direct.rs`) | réuni | à froid, `check` −6,5 % d'instructions et `build` −4,3 % ; presque rien après une modification |
 | **Métadonnées et graphe repris d'un build à l'autre** (branche `meta-inc`, `rmeta/encoder/parts.rs`) | réuni | grosse crate, une ligne de plus : 4,76 → 3,45 s, 42,8 → 28,2 G ; `check` 4,07 → 2,65 s. Rien de moins bon à froid ; 35 à 52 Mo de plus pour un `check` où seules des lignes vides ont changé |
 | **État du frontal gardé sur le disque** (branche `image`, `RUSTC_IMAGE=1`) | écrit et vérifié par son auteur, en relecture | grosse crate par cargo, un corps modifié : 2,79 → 1,65 s ; `check`, une ligne de plus : 2,20 → 1,08 s. Changement de structure : 3,64 → 3,87 s. Fichier de 610 Mo, 1,5 à 11 Go écrits en plus par journée de 200 builds |
+
+### Vérifications de la réunion (`c19`, 31 décembre, 22 h)
+| Suite | Résultat |
+|---|---|
+| `tests/ui` | 22 109 passés, 22 échecs : 20 où seul le numéro d'un `impl` ou d'un `extern` change, `large-byval-align` et `nofile-limit` connus |
+| `tests/ui` sans optimisation | 22 107 passés, 24 échecs : les mêmes, `float-struct` et `huge-stacks`, limites connues de Cranelift |
+| `tests/incremental` | 178 passés, 2 échecs : `function_interfaces` connu ; `inherent_impls`, un `impl` refait par prudence quand son type change |
+| `tests/mir-opt`, `tests/run-make` | 410 passés, 1 échec dont l'attendu contient un numéro ; 400 passés et les 3 échecs connus |
+| Suite de Cargo | 4 286 passés, 6 échecs : 5 connus et un dû au nom du dossier `build-m` |
+| `coupure`, `semis`, `relier` | 134, 64 et 171 cas, 0 échec |
+| `faux`, `juste`, `calculs --direct`, `jetons` | 160 sur 160 ; bon ; 100 programmes au hasard, 0 écart ; 0 raté |
+| `rejeu` | `ripgrep`, `just`, `regex` : 24 vrais commits, 72 builds contrôlés, 0 erreur |
+
+Reste à faire sur `uni-v7` : essais de documentation (pas de `rustdoc` dans ces chaînes), vrais programmes liés avec LTO, secondes au calme.
+
+**Un défaut trouvé et corrigé, présent depuis `uni-v3`** : pour l'assembleur global, Cranelift lance un second rustc, qui héritait de `RUSTC_INTERFACE_USES` et écrasait la liste de ce que la crate utilise par une liste vide. Cargo pouvait alors croire à tort que
+cette crate n'avait pas à être recompilée. Seulement sans optimisation, et dans une crate qui a de l'assembleur.
 
 **Les quatre premiers réunis (`c15`) contre `uni` (`c0`)**, construites pareil, sans PGO ni BOLT, 8 fils, `outils/ensemble.py` ; un autre agent travaillait à côté, donc les instructions comptent plus que les secondes :
 

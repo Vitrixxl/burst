@@ -120,7 +120,7 @@ class Espace:
                 if not m["fresh"]: faites.append(n)
             if m["reason"] == "compiler-message": mess.append(s.propre(m["message"]["rendered"]))
         if "raccord: " in r.stdout + r.stderr: raise Exception("RACCORD FAUX\n" + "\n".join(re.findall(r"raccord: [^\"]{0,900}", r.stdout + r.stderr)[:1]))
-        if "internal compiler error" in r.stderr + r.stdout or re.search("panicked at.*(cargo|compiler)/", r.stderr): raise Exception("ICE\n" + (r.stderr + "".join(mess))[-3000:])
+        if "internal compiler error" in r.stderr + r.stdout or re.search("panicked at.*(cargo|compiler)/", r.stderr): open(f"/tmp/ice-relier-{os.getpid()}-{time.time():.0f}.txt", "w").write(r.stderr + "".join(mess)); raise Exception("ICE\n" + (r.stderr + "".join(mess))[-3000:])
         relies = len(re.findall("linked again: ", r.stderr)); refus = re.findall("refused: .*", r.stderr); err = "\n".join(l for l in r.stderr.splitlines() if "cargo::compiler" not in l)
         return dict(code=r.returncode, faites=sorted(faites), mess=sorted(mess), dt=dt, err=err, prog=prog, relies=relies, refus=refus)
     def lance(s, prog):
