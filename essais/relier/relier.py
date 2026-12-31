@@ -11,7 +11,7 @@ Pour chaque modification : build, modification, build, puis
   5. la modification défaite, les programmes sont ceux du début, à l'octet près.
 
 Un programme peut avoir été corrigé au lieu d'être relié (`raccord`) : il fait la même chose que celui de l'éditeur de liens, sans être le même fichier. rustc fait alors
-aussi l'autre, en `<programme>.usual`, et échoue s'ils ne sont pas équivalents (RUSTC_RACCORD_CHECK). C'est cet autre qui est comparé à l'octet près ici, et c'est le
+aussi l'autre, à côté de ce dont il se souvient, et échoue s'ils ne sont pas équivalents (RUSTC_RACCORD_CHECK). C'est cet autre qui est comparé à l'octet près ici, et c'est le
 programme corrigé qui est lancé. `--sans-raccord` : comme avant."""
 import argparse, concurrent.futures, glob, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time
 ICI = os.path.dirname(os.path.abspath(__file__)); R = os.path.dirname(os.path.dirname(ICI))
@@ -132,7 +132,7 @@ class Espace:
         return "\n".join(res)
     def octets(s, prog):
         """ce que l'éditeur de liens a fait de chaque programme, ou aurait fait"""
-        usuels = {os.stat(f[:-6]).st_ino: f for f in glob.glob(s.d + "/inc/**/*.usual", recursive=True) if os.path.exists(f[:-6])}; r = {}
+        usuels = {os.stat(f[:-5] + "program").st_ino: f for f in glob.glob(s.d + "/inc/**/raccord-*/usual", recursive=True) if os.path.exists(f[:-5] + "program")}; r = {}
         for n, p in prog.items():
             t = open(p, "rb").read(); u = usuels.get(os.stat(p).st_ino)
             if u: t = open(u, "rb").read(); assert b"raccord_space" not in t, (n, "de la place dans le programme usuel")
