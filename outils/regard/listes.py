@@ -1,9 +1,9 @@
-"""listes.py <journaux> <cible> <ids.tsv> <dossier de sortie> : une liste par crate du registre, d'après un build complet noté par RUSTC_BODIES_LOG.
+"""listes.py <journaux> <cible> <ids.tsv> <dossier de sortie> [clés en plus…] : une liste par crate du registre, d'après un build complet noté par RUSTC_BODIES_LOG.
 Journal : K empreinte clé gardée : une fonction ; S empreinte symbole : son code ; T symbole : un `static` ; C empreinte : une constante l'a exécutée ; E a b empreinte : le code de a demande b ;
 G 0|1 cfg, I clés 0|1 cfg (seulement dans ces corps), V variable[=valeur], O contrôles cible : ce qui doit être pareil pour que la liste serve. Rien n'est perdu : une clé absente de la liste est lue en entier."""
 import collections,glob,hashlib,os,shutil,subprocess,sys
 from concurrent.futures import ThreadPoolExecutor
-J,t,ids,o=sys.argv[1:5]; K=collections.defaultdict(set); Q=collections.defaultdict(set); E=collections.defaultdict(list); H={}; ici=collections.defaultdict(set); C=set(); A=set(); T=set(); local=set(); reg={}
+J,t,ids,o=sys.argv[1:5]; AUSSI=sys.argv[5:]; K=collections.defaultdict(set); Q=collections.defaultdict(set); E=collections.defaultdict(list); H={}; ici=collections.defaultdict(set); C=set(); A=set(); T=set(); local=set(); reg={}
 ID=dict(l.rstrip("\n").split("\t",1) for l in open(ids)) if os.path.exists(ids) else {}
 for f in glob.glob(J+"/*.txt")+glob.glob(J+"-local/*.txt"):
     loc="-local/" in f; L=[l.rstrip("\n") for l in open(f)]; P=[l.split() for l in L]; k={p[1] for p in P if p[0]=="K"}
@@ -28,6 +28,11 @@ with ThreadPoolExecutor(5) as e:
     for L in e.map(nm,B): fini.update(s for s in L if s in H)
 # On suit aussi les fonctions des programmes : le code mort en mentionne d'autres, dont rustc vérifie les constantes
 vus=fini|local; veut|={H[s] for s in vus if s in H}; pile=list(vus|T); a_voir=set(veut)
+# CHANGE=debug_assertions : prévoir un build où ces cfg n'ont plus la même valeur. Une crate qui en regarde un hors d'un corps sera lue en entier : tout ce qu'elle a est demandé, et ce qu'elle cite aussi
+pleines=set(); X=set(os.environ.get("CHANGE","").split())
+for f,(k,c) in reg.items():
+    if any(l[:2]=="G " and l.split(" ",2)[2].split("=")[0] in X for l in c):
+        pleines.add(f); a_voir|={h for x in k for h in Q[x]}; pile+=[s for x in k for h in Q[x] for s in ici.get(h,())]; vus|=set(pile)
 sup=o+".sup"
 if os.path.exists(sup): a_voir|=set(open(sup).read().split())
 while a_voir or pile:
@@ -42,10 +47,12 @@ while a_voir or pile:
             if u not in vus:
                 vus.add(u); pile.append(u)
                 if u in H and H[u] not in veut: a_voir.add(H[u])
+open(o+".cles","w").write("\n".join(sorted(cles))+"\n")
+for x in AUSSI: cles|=set(open(x).read().split())
 shutil.rmtree(o,True); os.makedirs(o); n=m=0; faits=collections.defaultdict(list)
 for f,(k,c) in reg.items():
     i=ID.get(f.rsplit("-",1)[1][:-4])
-    if not i: continue
+    if not i or f in pleines: continue
     out=[]
     for l in c:
         a,b=l.split(" ",1)
@@ -56,4 +63,5 @@ for f,(k,c) in reg.items():
         elif a=="O": x,y=b.split(" ",1); out+=["checks "+x,"target "+y]
     h=hashlib.sha1(i.encode()).hexdigest(); j=len(faits[h]); faits[h].append(1); n+=len(k); m+=sum(x in cles for x in k)
     open(f"{o}/{h}.{j}","w").write("\n".join(out+[("asked " if x in cles else "known ")+x for x in k])+"\n")
+print(len(pleines),"crates lues en entier :"," ".join(sorted(f.split("/")[-1].rsplit("-",1)[0] for f in pleines))[:500]) if X else None
 print(f"{len(B)} programmes ; {len(faits)} crates du registre, {n} corps, demandés {m} ({100*m/max(1,n):.0f} %)")

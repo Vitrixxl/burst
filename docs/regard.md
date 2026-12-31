@@ -1,7 +1,52 @@
 # Un regard neuf sur le build à froid (31 décembre 2026)
 
-Mené sans avoir participé au projet, pour chercher ce qui manquait. **Rien de caché ne vaut un facteur 2 : à froid, le travail est plat.** Une seule piste dépasse 10 % sans rien changer aux
-programmes : **ne pas lire les corps de fonctions que personne ne demande**. Prototype sur la branche `regard` (470 lignes), éteint par défaut, pas réuni.
+Mené sans avoir participé au projet, pour chercher ce qui manquait. **Rien de caché ne vaut un facteur 2 : à froid, le travail est plat.** Une seule piste dépassait 10 % sans rien changer aux
+programmes : ne pas lire les corps de fonctions que personne ne demande. **Elle est finie côté rustc, juste, et arrêtée** : elle gagne à froid, mais pas dans l'usage réel (section suivante).
+
+## Corps à la demande : arrêté, et pourquoi (31 décembre, nuit)
+La question était : reste-t-il au moins 10 % **en secondes**, là où le magasin ne sert pas ? À froid, oui : −14 %. Dans l'usage, non : ce build-là est rare (8 % du temps en `--release` sans LTO, soit **environ 1 % à gagner**), et sur `hub` les builds suivants reperdent plus que ça.
+
+**Ce qu'on gagne.** `hub`, `build --release` sans LTO, dossier neuf, dépendances déjà compilées en développement mais jamais en `--release` :
+
+| | Sans liste | Avec | |
+|---|---|---|---|
+| 5 fils, mesuré, liste parfaite, 5 passages calmes | 98,9 s, 486 s de CPU, 1 536 Mo | 82,5 s, 408 s de CPU, 1 529 Mo | −17 % de temps et de CPU, RAM pareille |
+| 5 fils, mesuré, liste prédite depuis le développement, 5 passages calmes | 98,3 s, 485 s de CPU, 1 522 Mo | **84,3 s**, 416 s de CPU, 1 486 Mo | **−14 %** de temps et de CPU, RAM −2 % |
+| 12 cœurs, projeté, liste parfaite | 40,9 s | 33,9 s | −17 % |
+| 20 cœurs, projeté, liste parfaite | 28,1 s | 24,1 s | −14 %, soit **4 s** |
+
+**Ce qu'on reperd.** Le jour où le projet appelle une fonction de dépendance que rien ne demandait, son corps manque. Il faut recompiler cette crate, puis tout ce qui en dépend, car la numérotation interne change.
+Mesuré sur `hub` en `--release` sans LTO (`replis.sh`, 5 fils, deux passages à 1 s près) : la crate est effacée d'un build complet, puis on relance. La projection tombe à 5 % près.
+
+| Il manque un corps dans | 5 fils, mesuré | 5 cœurs, projeté | dont crates du registre, projeté | 20 cœurs, projeté | dont registre |
+|---|---|---|---|---|---|
+| `serde_json` | **45 s** | 46,5 s | 10,1 s | 15,3 s | 7,8 s |
+| `serde_core` | **50 s** | 51,7 s | 14,4 s | 17,1 s | 9,7 s |
+| `tokio` et `futures-util` | **40 s** | 40,8 s | 18,8 s | 22,0 s | 16,6 s |
+| `mime` | **19 s** | 20,2 s | 4,5 s | 13,5 s | 4,0 s |
+
+Les crates du projet sont à part : le commit en aurait recompilé une partie de toute façon.
+
+- **La fréquence dépend du projet.** De vrais commits rejoués un par un (`nouveautes.py`), ceux qui appellent une fonction que rien ne demandait : `hub` 3 sur 25, `ripgrep` 2 sur 40, `just` 0 sur 40. Témoin : un appel ajouté exprès à `just` est bien vu.
+- **Le premier build peut payer déjà** : prédite depuis le développement, la liste de `hub` manque de corps de `mime` en `--release`, car `rust-embed` n'y génère pas le même code. La mesure ci-dessus compte `mime` en entier, pas ce repli.
+- **Le bilan sur les 25 commits de `hub`**, crates du registre seules, liste parfaite. Gagné : le premier build, plus quatre changements de `Cargo.lock` qui n'ont recompilé que peu de crates, soit moins de 1,6 build complet (estimé). Perdu : trois replis.
+  Sur 5 cœurs, moins de 27 s gagnées pour 43 perdues ; sur 20 cœurs, moins de 7 pour 34. **`ripgrep` et `just` n'ont pas ce bilan** : ni leur gain ni leurs replis n'ont été mesurés, et `just` y gagnerait sans doute un peu.
+
+**Et ça vise une petite part de l'usage.** Dans l'historique, builds dont on voit toute la sortie (`froid.py`), `--release` sans LTO : 83 % du temps passe dans des builds où **aucune** crate du registre n'est recompilée ; 8 % dans des
+dépendances vraiment nouvelles, 7 % dans des dépendances déjà compilées pareil, que le magasin rend. Les corps à la demande n'agissent que sur les 8 %. Réserve : ces builds ne font que 15 % du temps en `--release` sans LTO, le reste passe par `tail` ou `grep`.
+
+**Les autres cas**, sous la règle « aucune erreur perdue » : après `cargo update`, les crates touchées ont d'autres dépendances ; pour une autre cible ou un nouveau rustc, c'est une autre bibliothèque standard. La liste n'y vaut plus : gain nul.
+`check` après `build` gagne (−27 % d'instructions), une fois par jeu de dépendances ; ensuite le magasin sert.
+
+**Ce qui changerait la réponse** : numéroter les corps ajoutés après les autres, pour ne recompiler que la crate touchée (1 à 3 s) et pas ses dépendantes. C'est toucher à la numérotation de tout rustc, pour 4 s au mieux sur 8 % des builds : je ne le conseille pas.
+
+**La justesse, elle, est là** (branche `regard`, `2baba4d4c`, éteinte sans `RUSTC_BODIES`) :
+- rustc vérifie lui-même que la liste vaut encore : `cfg` et variables regardées, cible, processeur, édition, contrôles. Une condition différente, une liste absente ou abîmée : tout est lu. Une clé inconnue est lue.
+- `corps.py` : 55 corps retirés un par un, avec et sans optimisation, 0 programme faux. `perdu.py` : 44 erreurs qui n'apparaissent que dans d'autres conditions, **0 perdue ou changée** par rapport au rustc officiel.
+- Pas faits, puisque la piste s'arrête : la mesure en secondes sur la grosse crate, la partie Cargo, `tests/ui` avec ce code, les 290 écarts restants, les 9 % de moins des programmes `--release`.
+
+**Correction d'une erreur de méthode** : `cargo --timings` ne donne que la *dernière* dépendance attendue par chaque crate. Une projection faite sur ce graphe-là laisse partir des crates trop tôt. `graphe.py` prend le vrai graphe (`--unit-graph`).
+Avec lui, 5 cœurs projetés donnent 93,3 s pour 98,9 mesurées, et les replis tombent à 5 % près. Le simulateur de `precoce.md` le prenait déjà.
 
 ## Six PR de rustc essayées, quatre gardées (31 décembre, soir)
 Branche `reports`, un commit par PR, sur `uni7` (`2ad3aaa2`). Chaque PR construite et mesurée à part, un fil par rustc, deux passages : les instructions sont justes à 0,1 % près.
@@ -67,11 +112,12 @@ secondes ne prouvent rien** : le temps mur va de −39 à +21 % selon le passage
   compris, ce qui reste à expliquer.
 - **À regarder** : Cargo demande à rustc de signaler les dépendances inutilisées ; une dépendance citée seulement dans un corps sauté passe maintenant pour inutilisée.
 
-### Ce que ça change pour l'utilisateur, à décider
+### Ce que ça change pour l'utilisateur
+Tranché depuis : aucune erreur ne doit se perdre. La liste ne sert donc que pour une crate déjà compilée en entier ici, dans les mêmes conditions.
 1. **Une erreur dans un corps que personne ne demande ne s'affiche plus.** Ça ne peut arriver que si cette crate n'a jamais été compilée en entier avec les mêmes options. En n'utilisant la liste que pour une crate déjà vérifiée en
    entier ici (même somme, mêmes options, mêmes dépendances), aucune erreur ne se perd.
 2. **Une crate jamais vue ne gagne rien** : il faut l'avoir compilée une fois. Le gain vient après, là où le magasin ne sert pas : autre profil, autre cible, `check` après `build`, nouvelle version de rustc, `cargo clean`.
-   La clé d'un corps est le contenu de son fichier et sa place : après `cargo update`, les fichiers inchangés gardent leurs clés ; les autres devraient être lus en entier (aujourd'hui, une clé inconnue est sautée : à changer).
+   La clé d'un corps est le contenu de son fichier et sa place : après `cargo update`, les fichiers inchangés gardent leurs clés ; les autres devraient être lus en entier (c'est fait).
 
 ### Ce qu'il a appris
 - Vider les corps **dans les sources**, avec la même connaissance, ne donnait que −12 % : la moitié des corps viennent de macros, et un corps vide coûte encore 0,7 M d'instructions.
@@ -84,7 +130,7 @@ Part de tout le build de `hub` à froid, sauf mention.
 
 | Piste | Plafond, et comment il est mesuré | Vraisemblable | Risque | Coût |
 |---|---|---|---|---|
-| **Corps à la demande** | prototype : −13 à −17 % en `build`, −27 % en `check`, −15 % en `--release` | idem | faible pour les programmes ; erreurs : voir plus haut | moyen : la partie Cargo reste à écrire |
+| **Corps à la demande** | prototype : −13 à −17 % en `build`, −27 % en `check`, −15 % en `--release` | idem à froid ; **rien dans l'usage réel** | faible | arrêté, voir plus haut |
 | **Ne pas revérifier le registre** (emprunts, lints, visibilité) | prototype, seul : −9 % ; avec la liste : 4 à 5 points de plus | idem | une erreur d'emprunt d'une dépendance ne s'affiche plus | fait, un bit par vérification |
 | **Interpréteur de constantes** : opérations préparées d'avance au lieu de relire le MIR | profil : 7,8 % | 4 à 6 % | moyen : doit refuser les mêmes choses | moyen : un second moteur d'exécution |
 | **Reporter six PR de rustc, sorties après la 1.100** : [#163857](https://github.com/rust-lang/rust/pull/163857) et [#163628](https://github.com/rust-lang/rust/pull/163628) (positions), [#164484](https://github.com/rust-lang/rust/pull/164484) (tables de métadonnées creuses), [#165396](https://github.com/rust-lang/rust/pull/165396) et [#166384](https://github.com/rust-lang/rust/pull/166384) (internement), [#165112](https://github.com/rust-lang/rust/pull/165112) (constantes simples) | leurs mesures officielles, en moyenne : −1,0, −0,4, +0,4, −0,5, −0,3 et −1,7 % d'instructions ; RAM −1,8, −3,8, −1,3 et −3,7 % pour quatre d'entre elles | −3 % **et environ −8 % de RAM** | faible, déjà relues ; conflits avec nos métadonnées | petit |
@@ -114,9 +160,9 @@ Part de tout le build de `hub` à froid, sauf mention.
 - **[TPDE](https://arxiv.org/abs/2505.22610)**, 8 à 24 fois plus rapide que LLVM sans optimisation : notre générateur en une passe joue déjà ce rôle, et il ne reste que 6 % dans la génération des dépendances.
 
 ## Les chantiers que j'ouvrirais
-1. **Finir les corps à la demande** : la liste rangée à côté du magasin, seulement pour une crate déjà vérifiée ici, et la recompilation entière quand un corps manque. En `--release` sans LTO, le prochain gros sujet, il
-   retire aussi du travail à LLVM.
-2. **L'interpréteur de constantes** : 4 à 6 % sans aucune question à trancher, et `zlib_rs` est dans les deux projets mesurés.
-3. **Reporter les six PR récentes** : le meilleur rapport entre le gain et le risque, et la seule piste de la liste qui fasse baisser la RAM d'un `build`.
+1. **`--release` après une modification**, dépendances déjà prêtes : 83 % du temps en `--release` sans LTO est là, pas à froid.
+2. **L'interpréteur de constantes** : 4 à 6 % à froid sans question à trancher, mais ses gros calculs (`zlib_rs`) sont dans des dépendances : même réserve que pour les corps à la demande. À ne pas mettre en premier.
+
+Finir les corps à la demande était le premier de cette liste : essayé, arrêté. Les PR récentes : faites.
 
 Outils : `outils/regard/` (profil de tous les processus, liste des corps, comparaison de programmes fonction par fonction).
