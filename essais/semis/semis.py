@@ -19,6 +19,8 @@ ENV.update(CARGO_HOME=VIDE, CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=os.path
            RUSTFLAGS="-Clinker-features=-lld", GIT_AUTHOR_NAME="x", GIT_AUTHOR_EMAIL="x@x", GIT_COMMITTER_NAME="x", GIT_COMMITTER_EMAIL="x@x")
 
 SANS = {"CARGO_SEMIS": "0", "CARGO_MAGASIN": "0"}
+# Les programmes corrigés au lieu d'être reliés : rustc les compare à ceux de l'éditeur de liens, et on compte
+JOURNAL = tempfile.mktemp(prefix="raccord-semis-", dir=o.ou); ENV.update(RUSTC_RACCORD_CHECK="1", CARGO_RACCORD_LOG=JOURNAL)
 def sh(cmd, cwd, **e): return subprocess.run(cmd, cwd=cwd, env=dict(ENV, **e), capture_output=True, text=True)
 class Arbre:
     """un worktree"""
@@ -47,6 +49,7 @@ class Arbre:
             if m["reason"] == "compiler-artifact" and not m["fresh"]: faites.append(m["target"]["name"] + (" test" if m["profile"]["test"] else ""))
             if m["reason"] == "build-script-executed": pass
             if m["reason"] == "compiler-message": mess.append(s.propre(m["message"]["rendered"]))
+        if "raccord: " in r.stderr + r.stdout: raise Exception("RACCORD FAUX\n" + "\n".join(re.findall(r"raccord: [^\"]{0,900}", r.stdout + r.stderr)[:1]))
         if "internal compiler error" in r.stderr + r.stdout or "panicked at" in r.stderr or "warning: the debuginfo" in r.stdout: raise Exception("ICE\n" + (r.stderr + "".join(mess))[-3000:])
         return dict(code=r.returncode, faites=sorted(faites), mess=sorted(mess), err=r.stderr, dt=time.monotonic() - t)
     def programmes(s, profil):
@@ -149,6 +152,14 @@ geste("voisin modifié, pas recompilé")(lambda p, n: (p.change("rust/bas/src/li
 geste("voisin modifié et recompilé")(lambda p, n: (p.change("rust/bas/src/lib.rs", "x + 1", "x + 9"), p.ecrit("donnees/commun.txt", "commun 9\n"), p.ecrit("rust/genere/donnees.txt", "données 9\n"), p.cargo("build", "--workspace")))
 geste("voisin recompilé en partie")(lambda p, n: (p.change("rust/bas/src/lib.rs", "x + 1", "x + 9"), p.cargo("build", "-p", "bas")))
 geste("voisin recompilé en partie, même code ici")(lambda p, n: [(q.change("rust/bas/src/lib.rs", "x + 1", "x + 9"), q is p and p.cargo("build", "-p", "bas")) for q in (n, p)])
+def corrige(*fins):
+    def f(p, n):
+        for x in fins: p.ecrit("rust/bas/src/lib.rs", x(open(n.w + "/bas/src/lib.rs").read())); r = p.cargo("build", "--workspace"); assert r["code"] == 0, r["err"]
+    return f
+GRANDI = lambda t: t.replace("x + 1", '{ let y = x * 2; if y > 100000 { panic!("trop {y} {}", x) } let t: Vec<i32> = (0..y % 3).collect(); println!("corrigé {t:?}"); x + 1 }', 1)
+geste("voisin corrigé, revenu au même code", TOUJOURS)(corrige(GRANDI, lambda t: t))
+geste("voisin corrigé, même code ici")(lambda p, n: (corrige(GRANDI)(p, n), n.ecrit("rust/bas/src/lib.rs", GRANDI(open(n.w + "/bas/src/lib.rs").read()))))
+geste("voisin corrigé plusieurs fois")(corrige(GRANDI, lambda t: "// une ligne\n" * 3 + t, lambda t: GRANDI("// deux\n" + t), lambda t: t.replace("x + 1", "x + 9")))
 geste("voisin en erreur")(lambda p, n: (p.change("rust/bas/src/lib.rs", "x + 1", "x + \"9\""), p.cargo("build", "--workspace")))
 def tue(p, n): p.change("rust/bas/src/lib.rs", "x + 1", "x + 9"); p.cargo("build", "--workspace", tue=0.35)
 geste("voisin tué en plein build")(tue)
@@ -234,4 +245,5 @@ if __name__ == "__main__":
         for nom, premier, ensuite, pb in ex.map(cas, noms):
             print(f"{nom:46} {len(premier):2} {' '.join(premier):60} puis {len(ensuite)}  {'ÉCHEC' if pb else 'OK'}", flush=True); mauvais += bool(pb)
             for p in pb: print("   ", p.replace("\n", "\n      ")[:2600], flush=True)
+    j = open(JOURNAL).read() if os.path.exists(JOURNAL) else ""; print("raccord : {} programmes corrigés, {} reliés en entier, {} comparés".format(*(len(re.findall(rf"^[^\n]*\t{x}\t", j, re.M)) for x in ("patched", "linked", "same")))); os.path.exists(JOURNAL) and os.remove(JOURNAL)
     print(f"{len(noms)} cas, {mauvais} en échec, {time.monotonic() - t:.0f} s"); sys.exit(bool(mauvais))

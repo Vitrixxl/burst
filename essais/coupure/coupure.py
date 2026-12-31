@@ -156,6 +156,7 @@ a.add_argument("--release", action="store_true"); a.add_argument("--hasard", typ
 a.add_argument("--garde", action="store_true"); a.add_argument("--sans", action="store_true", help="sans sauter de crate : le nombre d'avant")
 o = a.parse_args(); T = f"{R}/tc/{o.chaine}/bin"
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST"))}
+JOURNAL = tempfile.mktemp(prefix="raccord-coupure-", dir=R + "/target")  # rustc compare chaque programme corrigé à celui de l'éditeur de liens, et on compte
 ENV.update(CARGO_MAGASIN=os.environ.get("CARGO_MAGASIN", "0"), CARGO_BUILD_RUSTC_WRAPPER="", RUSTC=f"{T}/rustc", CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never", RUSTFLAGS="-Clinker-features=-lld", CARGO_BUILD_JOBS="4")
 PROFIL = ["--release"] if o.release else []
 SORTIE = "release" if o.release else "debug"
@@ -178,7 +179,7 @@ class Espace:
             s.ecrit(f, t)
     def propre(s, t): return re.sub(r"thread '(.*?)' \(\d+\)", r"thread '\1'", t.replace(s.w, "/W"))
     def cargo(s, cible, quoi="build", saute=True, plus=(), tue=None):
-        env = dict(ENV, CARGO_TARGET_DIR=f"{s.d}/{cible}", **({} if saute and s.saute and not o.sans else {"CARGO_SPARE_UNITS": "0"}))
+        env = dict(ENV, CARGO_TARGET_DIR=f"{s.d}/{cible}", RUSTC_RACCORD_CHECK="1", CARGO_RACCORD_LOG=JOURNAL, **({} if saute and s.saute and not o.sans else {"CARGO_SPARE_UNITS": "0"}))
         t = time.monotonic(); cmd = [f"{T}/cargo", quoi, "--message-format=json", *PROFIL, *plus]
         if tue is not None:
             p = subprocess.Popen(cmd, cwd=s.w, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -186,6 +187,7 @@ class Espace:
             except subprocess.TimeoutExpired: os.killpg(p.pid, 9); p.wait()
             return
         r = subprocess.run(cmd, cwd=s.w, env=env, capture_output=True, text=True)
+        if "raccord: " in r.stdout + r.stderr: raise Exception("RACCORD FAUX\n" + "\n".join(re.findall(r"raccord: [^\"]{0,900}", r.stdout + r.stderr)[:1]))
         dt = time.monotonic() - t; faites, mess = [], []
         for l in r.stdout.splitlines():
             m = json.loads(l)
@@ -291,4 +293,5 @@ with concurrent.futures.ThreadPoolExecutor(o.j) as ex:
             for p in pb: print("   ÉCHEC", p.replace("\n", "\n      ")[:2500], flush=True)
             mauvais += bool(pb)
         print(f"{len(noms)} cas, {tot} crates recompilées, {mauvais} en échec")
+if os.path.exists(JOURNAL): j = open(JOURNAL).read(); os.remove(JOURNAL); print("raccord : {} programmes corrigés, {} reliés en entier, {} comparés".format(*(len(re.findall(rf"^[^\n]*\t{x}\t", j, re.M)) for x in ("patched", "linked", "same"))))
 sys.exit(bool(mauvais))

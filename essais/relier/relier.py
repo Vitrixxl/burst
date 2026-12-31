@@ -8,7 +8,11 @@ Pour chaque modification : build, modification, build, puis
   2. un build de plus ne fait rien et répète les mêmes messages ;
   3. toutes les sources touchées : tout est recompilé, et chaque programme doit être le même fichier ;
   4. un build à froid, au même endroit : même chose ;
-  5. la modification défaite, les programmes sont ceux du début, à l'octet près."""
+  5. la modification défaite, les programmes sont ceux du début, à l'octet près.
+
+Un programme peut avoir été corrigé au lieu d'être relié (`raccord`) : il fait la même chose que celui de l'éditeur de liens, sans être le même fichier. rustc fait alors
+aussi l'autre, en `<programme>.usual`, et échoue s'ils ne sont pas équivalents (RUSTC_RACCORD_CHECK). C'est cet autre qui est comparé à l'octet près ici, et c'est le
+programme corrigé qui est lancé. `--sans-raccord` : comme avant."""
 import argparse, concurrent.futures, glob, hashlib, json, os, random, re, shutil, subprocess, sys, tempfile, time
 ICI = os.path.dirname(os.path.abspath(__file__)); R = os.path.dirname(os.path.dirname(ICI))
 src = open(ICI + "/../coupure/coupure.py").read(); exec(src[src.index("L, I, F ="):src.index("a = argparse")])
@@ -23,6 +27,7 @@ CAS.update({
  "macro réexportée":              [("mac/src/lib.rs", "outil::valeur()", "(outil::valeur() * 3)")],
  "le programme lui-même":         [(P, "autre {}", "encore {}")],
  "le programme et une bibliothèque": [(P, "autre {}", "encore {}"), (L, "    x + 1\n}", "    x + 5\n}")],
+ "attribut sur linker_messages":  [(P, "fn main() {", "#![warn(linker_messages)]\nfn main() {")],
  "corps qui panique":             [(L, "    x + 1\n}", "    if x > 1000 { panic!(\"trop\") }\n    x + 1\n}")],
  "thread_local":                  [(L, "    x + 1\n}", "    std::thread_local!(static C: std::cell::Cell<i32> = const { std::cell::Cell::new(4) });\n    x + C.get()\n}")],
  "bibliothèque du système en plus": [(L, "    x + 1\n}", "    #[link(name = \"m\")]\n    unsafe extern \"C\" { fn cbrt(x: f64) -> f64; }\n    x + unsafe { cbrt(27.0) } as i32\n}")],
@@ -36,6 +41,8 @@ ETAPES.update({
  "édition de liens ratée, corrigée": ["+symbole introuvable", "", "-symbole introuvable", "+corps privé"],
  "édition de liens ratée, défaite": ["+symbole introuvable", "", "-symbole introuvable"],
  "erreur, puis corps privé":        ["+erreur dans un corps privé", "", "-erreur dans un corps privé", "+corps privé"],
+ # rustc plantait : le mode « relier seulement » ne lit pas les sources, et l'avertissement voulait montrer l'attribut
+ "éditeur qui se plaint, réglé par attribut": ["+attribut sur linker_messages", "", "+corps privé"],
  "relié deux fois":                 ["+corps privé", "", "+corps public", "", "-corps privé"],
  "relié, puis recompilé, puis relié": ["+corps privé", "", "+le programme lui-même", "", "+corps public"],
  "bibliothèque seule, puis tout":   ["+corps privé", "-p bas", "+corps public", "-p haut"],
@@ -59,7 +66,7 @@ AU_MOINS = {"corps privé": 10, "corps public": 10, "fermeture ajoutée, corps p
             "symbole no_mangle, corps": 10, "C d'une bibliothèque native": 6, "relié deux fois": 10, "macro exportée": 7}
 a = argparse.ArgumentParser(); a.add_argument("chaine"); a.add_argument("-j", type=int, default=3); a.add_argument("-k", default="")
 a.add_argument("--release", action="store_true"); a.add_argument("--hasard", type=int); a.add_argument("--graine", type=int, default=1); a.add_argument("--garde", action="store_true")
-a.add_argument("--siens", action="store_true", help="seulement les cas qui ne sont pas dans coupure.py"); a.add_argument("--llvm", action="store_true"); a.add_argument("--sans-inc", action="store_true"); a.add_argument("--bfd", action="store_true")
+a.add_argument("--siens", action="store_true", help="seulement les cas qui ne sont pas dans coupure.py"); a.add_argument("--llvm", action="store_true"); a.add_argument("--sans-inc", action="store_true"); a.add_argument("--bfd", action="store_true"); a.add_argument("--sans-raccord", action="store_true")
 o = a.parse_args(); T = f"{R}/tc/{o.chaine}/bin"
 if o.siens:
     d = {}; exec(src[src.index("L, I, F ="):src.index("a = argparse")], d)
@@ -69,6 +76,8 @@ ENV.update(CARGO_BUILD_RUSTC_WRAPPER="", RUSTC=f"{T}/rustc", CARGO_NET_OFFLINE="
 if o.llvm: ENV["RUSTC_DEV_BACKEND"] = "llvm"
 if o.sans_inc: ENV["CARGO_INCREMENTAL"] = "0"
 if o.bfd: ENV["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"] = "cc"
+ENV.update(CARGO_RACCORD="0") if o.sans_raccord else ENV.update(RUSTC_RACCORD_CHECK="1")
+RACCORDS = {}
 PROFIL = ["--release"] if o.release else []
 
 class Espace:
@@ -92,7 +101,7 @@ class Espace:
         # la commande d'édition de liens cite des noms tirés au hasard et le dossier de la cible
         t = re.sub(r"rustc[A-Za-z0-9]{6}/", "rustcXXXXXX/", t.replace(s.d, "/D")); t = re.sub(r"\.[0-9a-z]{7}\.rcgu", ".XXXXXXX.rcgu", t); return re.sub(r"/D/[a-z.]+/", "/D/cible/", t)
     def cargo(s, cible, quoi="build", saute=True, plus=(), tue=None):
-        env = dict(ENV, CARGO_TARGET_DIR=f"{s.d}/{cible}", **({} if saute and s.saute else {"CARGO_SPARE_UNITS": "0"}))
+        env = dict(ENV, CARGO_TARGET_DIR=f"{s.d}/{cible}", CARGO_RACCORD_LOG=f"{s.d}/journal", **({} if saute and s.saute else {"CARGO_SPARE_UNITS": "0"}))
         tout = ["--all-targets"] if not any(p in ("--bin", "-p") for p in plus) and quoi != "test" else []
         t = time.monotonic(); cmd = [f"{T}/cargo", quoi, "--message-format=json", *PROFIL, *tout, *plus]
         if tue is not None:
@@ -110,6 +119,7 @@ class Espace:
                 if e: prog[n] = e
                 if not m["fresh"]: faites.append(n)
             if m["reason"] == "compiler-message": mess.append(s.propre(m["message"]["rendered"]))
+        if "raccord: " in r.stdout + r.stderr: raise Exception("RACCORD FAUX\n" + "\n".join(re.findall(r"raccord: [^\"]{0,900}", r.stdout + r.stderr)[:1]))
         if "internal compiler error" in r.stderr + r.stdout or re.search("panicked at.*(cargo|compiler)/", r.stderr): raise Exception("ICE\n" + (r.stderr + "".join(mess))[-3000:])
         relies = len(re.findall("linked again: ", r.stderr)); refus = re.findall("refused: .*", r.stderr); err = "\n".join(l for l in r.stderr.splitlines() if "cargo::compiler" not in l)
         return dict(code=r.returncode, faites=sorted(faites), mess=sorted(mess), dt=dt, err=err, prog=prog, relies=relies, refus=refus)
@@ -120,7 +130,17 @@ class Espace:
             r = subprocess.run([p] + (["--nocapture", "--test-threads=1"] if "essais" in n else []), cwd=s.w + "/prog", capture_output=True, text=True, env={"RUST_BACKTRACE": "0"})
             res.append(s.propre(f"== {n} : code {r.returncode}\n{r.stdout}\n=== err\n{r.stderr}"))
         return "\n".join(res)
-    def octets(s, prog): return {n: hashlib.md5(open(p, "rb").read()).hexdigest() for n, p in prog.items()}
+    def octets(s, prog):
+        """ce que l'éditeur de liens a fait de chaque programme, ou aurait fait"""
+        usuels = {os.stat(f[:-6]).st_ino: f for f in glob.glob(s.d + "/inc/**/*.usual", recursive=True) if os.path.exists(f[:-6])}; r = {}
+        for n, p in prog.items():
+            t = open(p, "rb").read(); u = usuels.get(os.stat(p).st_ino)
+            if u: t = open(u, "rb").read(); assert b"raccord_space" not in t, (n, "de la place dans le programme usuel")
+            else: assert b"raccord_space" not in t, (n, "corrigé, et pas comparé")
+            r[n] = hashlib.md5(t).hexdigest()
+        return r
+    def raccords(s):
+        j = open(s.d + "/journal").read() if os.path.exists(s.d + "/journal") else ""; return [len(re.findall(rf"^[^\n]*\t{x}\t", j, re.M)) for x in ("patched", "linked", "same")]
     def en_place(s, etape, inc, froid=True):
         """tous les programmes, contre une recompilation au même endroit"""
         avant = s.octets(inc["prog"]); pb = []; s.refaits = inc["faites"]
@@ -186,6 +206,7 @@ def cas(nom):
     except Exception as e:
         return nom, dict(faites=[], dt=0, relies=0, prog={}, refus=[]), dict(relies=0), "", pb + [f"{type(e).__name__} : {e}"]
     finally:
+        RACCORDS[nom] = s.raccords()
         if not o.garde: shutil.rmtree(s.d, ignore_errors=True); s.vieux and shutil.rmtree(s.vieux, ignore_errors=True)
 
 def hasard(graine):
@@ -209,6 +230,7 @@ def hasard(graine):
         return s.nom, n, rel, tot, pb
     except Exception as e: return s.nom, n, rel, tot, pb + [f"{type(e).__name__} : {e}"]
     finally:
+        RACCORDS[s.nom] = s.raccords()
         if not o.garde: shutil.rmtree(s.d, ignore_errors=True)
 
 mauvais = 0; R1 = R2 = 0
@@ -224,4 +246,4 @@ with concurrent.futures.ThreadPoolExecutor(o.j) as ex:
             for p in pb: print("   ÉCHEC", p.replace("\n", "\n      ")[:2500], flush=True)
             mauvais += bool(pb)
         print(f"{len(noms)} cas, {R1} programmes reliés sans être recompilés sur {R2} refaits, {mauvais} en échec")
-sys.exit(bool(mauvais))
+print("raccord : {} programmes corrigés, {} reliés en entier, {} comparés à celui de l'éditeur de liens".format(*map(sum, zip(*RACCORDS.values())))); sys.exit(bool(mauvais))

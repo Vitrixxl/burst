@@ -11529,7 +11529,7 @@ index b5470d22..fb89f972 100644
  use rustc_middle::util::Providers;
  
 diff --git a/compiler/rustc_incremental/src/persist/file_format.rs b/compiler/rustc_incremental/src/persist/file_format.rs
-index 853a5c9b..f680a845 100644
+index 853a5c9b..bf71a809 100644
 --- a/compiler/rustc_incremental/src/persist/file_format.rs
 +++ b/compiler/rustc_incremental/src/persist/file_format.rs
 @@ -17,6 +17,7 @@ use std::{array, env, fs};
@@ -11548,7 +11548,7 @@ index 853a5c9b..f680a845 100644
 +///
 +/// The high byte tells these files from those of the official compiler with the same version string, whose content is laid
 +/// out differently. Change the low byte along with the layout.
-+const HEADER_FORMAT_VERSION: u16 = 0x5202;
++const HEADER_FORMAT_VERSION: u16 = 0x5203;
  
  pub(crate) fn write_file_header(stream: &mut FileEncoder<'_>, sess: &Session) {
      stream.emit_raw_bytes(FILE_MAGIC);
@@ -23412,7 +23412,7 @@ index a54ca4fa..fb17a6f3 100644
      /// Collect items that are used, i.e., actually needed for codegen.
      ///
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index ddaf12f9..d0610215 100644
+index ddaf12f9..2a82234b 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
 @@ -76,7 +76,7 @@ use rustc_middle::middle::resolve::TypeRelativeDelegationRes;
@@ -23433,14 +23433,15 @@ index ddaf12f9..d0610215 100644
  };
  use crate::query::query_api::{define_query_api, maybe_into_query_key};
  use crate::traits::query::{
-@@ -2476,9 +2476,13 @@ rustc_queries! {
+@@ -2476,9 +2476,14 @@ rustc_queries! {
          separate_provide_extern
      }
  
 +    /// Everything that has to be compiled in this crate, and how it is divided in codegen units.
 +    ///
 +    /// This depends on a good part of the crate, but only through queries whose values rarely
-+    /// change along with the body of a function: `items_of_instance` and `size_estimate`.
++    /// change along with the body of a function or the value of a static: `items_of_instance`, `items_of_static` and
++    /// `size_estimate`.
      query collect_and_partition_mono_items(_: ()) -> MonoItemPartitions<'tcx> {
 -        eval_always
          desc { "collect_and_partition_mono_items" }
@@ -23448,7 +23449,7 @@ index ddaf12f9..d0610215 100644
      }
  
      query is_codegened_item(def_id: DefId) -> bool {
-@@ -2517,6 +2521,23 @@ rustc_queries! {
+@@ -2517,6 +2522,23 @@ rustc_queries! {
          desc { "normalizing `{}`", goal.canonical.value.value }
      }
  
@@ -23472,7 +23473,7 @@ index ddaf12f9..d0610215 100644
      /// <div class="warning">
      ///
      /// Do not call this query directly: Invoke `normalize` instead.
-@@ -2796,14 +2817,16 @@ rustc_queries! {
+@@ -2796,14 +2818,24 @@ rustc_queries! {
          desc { "monomorphization-time checking" }
      }
  
@@ -23481,6 +23482,14 @@ index ddaf12f9..d0610215 100644
          desc { "collecting items used by `{}`", key.0 }
          cache_on_disk
 +        cache_key_on_disk
++    }
++
++    /// The items that the value of a static refers to.
++    ///
++    /// The value often changes without them: each `#[test]` is a static that contains its line number. That must not be a reason
++    /// to collect the items of the whole crate again.
++    query items_of_static(def_id: DefId) -> &'tcx [UsedMonoItem<'tcx>] {
++        desc { "collecting items used by the static `{}`", tcx.def_path_str(def_id) }
      }
  
      query size_estimate(key: ty::Instance<'tcx>) -> usize {
@@ -23490,7 +23499,7 @@ index ddaf12f9..d0610215 100644
      }
  
      query anon_const_kind(def_id: DefId) -> ty::AnonConstKind {
-@@ -2901,6 +2924,8 @@ rustc_queries! {
+@@ -2901,6 +2933,8 @@ rustc_queries! {
      non_query CompileMonoItem
      /// Special task for emitting crate metadata.
      non_query Metadata
@@ -25058,7 +25067,7 @@ index b11c5c8d..ae25ad88 100644
                          // Pointers being unsize coerced should at least implement
                          // `CoerceUnsized`.
 diff --git a/compiler/rustc_monomorphize/src/collector.rs b/compiler/rustc_monomorphize/src/collector.rs
-index bfe3ba91..509c2e8a 100644
+index bfe3ba91..48dcbd3b 100644
 --- a/compiler/rustc_monomorphize/src/collector.rs
 +++ b/compiler/rustc_monomorphize/src/collector.rs
 @@ -207,20 +207,24 @@
@@ -25114,7 +25123,21 @@ index bfe3ba91..509c2e8a 100644
      }
  }
  
-@@ -488,8 +479,8 @@ fn collect_items_rec<'tcx>(
+@@ -438,11 +429,8 @@ fn collect_items_rec<'tcx>(
+                     visit_drop_use(tcx, ty, true, starting_item.span, &mut used_items);
+                 }
+ 
+-                if let Ok(alloc) = tcx.eval_static_initializer(def_id) {
+-                    for &prov in alloc.inner().provenance().ptrs().values() {
+-                        collect_alloc(tcx, prov.alloc_id(), &mut used_items);
+-                    }
+-                }
++                let items = tcx.items_of_static(def_id);
++                used_items.extend(items.iter().map(|used| respan(used.span, used.item)));
+ 
+                 if tcx.needs_thread_local_shim(def_id) {
+                     used_items.push(respan(
+@@ -488,8 +476,8 @@ fn collect_items_rec<'tcx>(
                      def_path_str,
                  });
              };
@@ -25125,7 +25148,7 @@ index bfe3ba91..509c2e8a 100644
          }
          MonoItem::GlobalAsm(item_id) => {
              assert!(
-@@ -637,6 +628,10 @@ fn check_normalization_error<'tcx>(
+@@ -637,6 +625,10 @@ fn check_normalization_error<'tcx>(
          type Result = ControlFlow<()>;
  
          fn visit_ty(&mut self, t: Ty<'tcx>) -> Self::Result {
@@ -25136,7 +25159,7 @@ index bfe3ba91..509c2e8a 100644
              match self.instance.try_instantiate_mir_and_normalize_erasing_regions(
                  self.tcx,
                  ty::TypingEnv::fully_monomorphized(),
-@@ -1394,16 +1389,15 @@ fn collect_items_of_instance<'tcx>(
+@@ -1394,16 +1386,26 @@ fn collect_items_of_instance<'tcx>(
  fn items_of_instance<'tcx>(
      tcx: TyCtxt<'tcx>,
      (instance, mode): (Instance<'tcx>, CollectionMode),
@@ -25149,18 +25172,28 @@ index bfe3ba91..509c2e8a 100644
  
 -    let used_items = tcx.arena.alloc_from_iter(used_items);
 -    let mentioned_items = tcx.arena.alloc_from_iter(mentioned_items);
--
--    Ok((used_items, mentioned_items))
 +    let alloc = |items: MonoItems<'tcx>| {
 +        &*tcx.arena.alloc_from_iter(
 +            items.into_iter().map(|Spanned { node: item, span }| UsedMonoItem { item, span }),
 +        )
 +    };
 +    Ok((alloc(used_items), alloc(mentioned_items)))
++}
+ 
+-    Ok((used_items, mentioned_items))
++fn items_of_static<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> &'tcx [UsedMonoItem<'tcx>] {
++    let mut items = MonoItems::new();
++    if let Ok(alloc) = tcx.eval_static_initializer(def_id) {
++        for &prov in alloc.inner().provenance().ptrs().values() {
++            collect_alloc(tcx, prov.alloc_id(), &mut items);
++        }
++    }
++    let items = items.into_iter();
++    tcx.arena.alloc_from_iter(items.map(|Spanned { node: item, span }| UsedMonoItem { item, span }))
  }
  
  /// `item` must be already monomorphized.
-@@ -1958,6 +1952,112 @@ pub(crate) fn collect_crate_mono_items<'tcx>(
+@@ -1958,7 +1960,114 @@ pub(crate) fn collect_crate_mono_items<'tcx>(
      (mono_items, state.usage_map.into_inner())
  }
  
@@ -25273,6 +25306,8 @@ index bfe3ba91..509c2e8a 100644
  pub(crate) fn provide(providers: &mut Providers) {
      providers.hooks.should_codegen_locally = should_codegen_locally;
      providers.queries.items_of_instance = items_of_instance;
++    providers.queries.items_of_static = items_of_static;
+ }
 diff --git a/compiler/rustc_monomorphize/src/lib.rs b/compiler/rustc_monomorphize/src/lib.rs
 index ec52a837..01285a31 100644
 --- a/compiler/rustc_monomorphize/src/lib.rs
