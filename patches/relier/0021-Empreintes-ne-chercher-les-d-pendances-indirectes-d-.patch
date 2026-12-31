@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 21 insertions(+), 10 deletions(-)
 
 diff --git a/src/tools/cargo/src/compiler/fingerprint/mod.rs b/src/tools/cargo/src/compiler/fingerprint/mod.rs
-index 90625b0..2fbd1db 100644
+index 90625b09..2fbd1db6 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/mod.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/mod.rs
 @@ -1319,7 +1319,8 @@ impl Fingerprint {

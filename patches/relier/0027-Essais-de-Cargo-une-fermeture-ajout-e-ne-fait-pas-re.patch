@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 36 insertions(+)
 
 diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
-index d835c5c..a6541b3 100644
+index d835c5c7..a6541b3a 100644
 --- a/src/tools/cargo/tests/testsuite/interface.rs
 +++ b/src/tools/cargo/tests/testsuite/interface.rs
 @@ -334,3 +334,39 @@ fn proc_macro_helper_behind_reexport() {

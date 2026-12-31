@@ -8,7 +8,7 @@ Subject: [PATCH] Importation manquante
  1 file changed, 1 insertion(+)
 
 diff --git a/compiler/rustc_hir_analysis/src/lib.rs b/compiler/rustc_hir_analysis/src/lib.rs
-index 3c33851..b85e2a5 100644
+index 3c33851a..b85e2a50 100644
 --- a/compiler/rustc_hir_analysis/src/lib.rs
 +++ b/compiler/rustc_hir_analysis/src/lib.rs
 @@ -84,6 +84,7 @@ mod variance;

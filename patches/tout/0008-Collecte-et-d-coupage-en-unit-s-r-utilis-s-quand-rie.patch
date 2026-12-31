@@ -34,7 +34,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  17 files changed, 210 insertions(+), 49 deletions(-)
 
 diff --git a/compiler/rustc_interface/src/tests.rs b/compiler/rustc_interface/src/tests.rs
-index 0d584be..de9dc15 100644
+index 0d584be4..de9dc155 100644
 --- a/compiler/rustc_interface/src/tests.rs
 +++ b/compiler/rustc_interface/src/tests.rs
 @@ -721,7 +721,6 @@ fn test_unstable_options_tracking_hash() {
@@ -70,7 +70,7 @@ index 0d584be..de9dc15 100644
      tracked!(reg_struct_return, true);
      tracked!(regparm, Some(3));
 diff --git a/compiler/rustc_macros/src/query.rs b/compiler/rustc_macros/src/query.rs
-index 3880894..50770e2 100644
+index 38808945..50770e20 100644
 --- a/compiler/rustc_macros/src/query.rs
 +++ b/compiler/rustc_macros/src/query.rs
 @@ -137,6 +137,7 @@ struct Desc {
@@ -153,7 +153,7 @@ index 3880894..50770e2 100644
          add_to_analyzer_stream(&query, &mut analyzer_stream);
      }
 diff --git a/compiler/rustc_middle/src/arena.rs b/compiler/rustc_middle/src/arena.rs
-index a423b6b..64fdf1f 100644
+index a423b6bd..64fdf1f8 100644
 --- a/compiler/rustc_middle/src/arena.rs
 +++ b/compiler/rustc_middle/src/arena.rs
 @@ -2,9 +2,9 @@
@@ -178,7 +178,7 @@ index a423b6b..64fdf1f 100644
      rustc_ast::tokenstream::TokenStream,
      rustc_attr_ir::Attribute,
 diff --git a/compiler/rustc_middle/src/mono.rs b/compiler/rustc_middle/src/mono.rs
-index a54ca4f..fb17a6f 100644
+index a54ca4fa..fb17a6f3 100644
 --- a/compiler/rustc_middle/src/mono.rs
 +++ b/compiler/rustc_middle/src/mono.rs
 @@ -14,6 +14,7 @@ use rustc_hashes::Hash128;
@@ -255,7 +255,7 @@ index a54ca4f..fb17a6f 100644
      /// Collect items that are used, i.e., actually needed for codegen.
      ///
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index f37c9d5..65775f6 100644
+index f37c9d50..65775f61 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
 @@ -76,7 +76,7 @@ use rustc_middle::middle::resolve::TypeRelativeDelegationRes;
@@ -310,7 +310,7 @@ index f37c9d5..65775f6 100644
  
      query anon_const_kind(def_id: DefId) -> ty::AnonConstKind {
 diff --git a/compiler/rustc_middle/src/query/erase.rs b/compiler/rustc_middle/src/query/erase.rs
-index b0281a7..e968d04 100644
+index b0281a70..e968d044 100644
 --- a/compiler/rustc_middle/src/query/erase.rs
 +++ b/compiler/rustc_middle/src/query/erase.rs
 @@ -14,10 +14,10 @@ use rustc_ast::tokenstream::TokenStream;
@@ -336,7 +336,7 @@ index b0281a7..e968d04 100644
      Result<Option<ty::EarlyBinder<'_, ty::Const<'_>>>, ErrorGuaranteed>,
      Result<Option<ty::Instance<'_>>, ErrorGuaranteed>,
 diff --git a/compiler/rustc_middle/src/query/modifiers.rs b/compiler/rustc_middle/src/query/modifiers.rs
-index 4fd91ca..354de35 100644
+index 4fd91caa..354de35a 100644
 --- a/compiler/rustc_middle/src/query/modifiers.rs
 +++ b/compiler/rustc_middle/src/query/modifiers.rs
 @@ -18,6 +18,18 @@
@@ -359,7 +359,7 @@ index 4fd91ca..354de35 100644
  ///
  /// The query's return values are cached to disk, and can be loaded by subsequent
 diff --git a/compiler/rustc_middle/src/query/on_disk_cache.rs b/compiler/rustc_middle/src/query/on_disk_cache.rs
-index 0225216..620b46b 100644
+index 02252167..620b46b0 100644
 --- a/compiler/rustc_middle/src/query/on_disk_cache.rs
 +++ b/compiler/rustc_middle/src/query/on_disk_cache.rs
 @@ -22,19 +22,20 @@ use rustc_span::hygiene::{
@@ -475,7 +475,7 @@ index 0225216..620b46b 100644
          self.encode_tagged(TAG_QUERY_VALUE, value);
      }
 diff --git a/compiler/rustc_middle/src/query/query_api.rs b/compiler/rustc_middle/src/query/query_api.rs
-index 325d8de..8fc95f1 100644
+index 325d8def..8fc95f16 100644
 --- a/compiler/rustc_middle/src/query/query_api.rs
 +++ b/compiler/rustc_middle/src/query/query_api.rs
 @@ -17,6 +17,7 @@ macro_rules! define_query_api {
@@ -487,7 +487,7 @@ index 325d8de..8fc95f1 100644
                      depth_limit: $depth_limit:literal,
                      desc: $desc:expr,
 diff --git a/compiler/rustc_middle/src/query/system.rs b/compiler/rustc_middle/src/query/system.rs
-index e217ee1..d0cddb5 100644
+index e217ee18..d0cddb5c 100644
 --- a/compiler/rustc_middle/src/query/system.rs
 +++ b/compiler/rustc_middle/src/query/system.rs
 @@ -11,7 +11,7 @@ use crate::dep_graph::{
@@ -514,7 +514,7 @@ index e217ee1..d0cddb5 100644
      ///
      /// For `no_hash` queries, this function pointer is None.
 diff --git a/compiler/rustc_monomorphize/src/collector.rs b/compiler/rustc_monomorphize/src/collector.rs
-index 0278172..1325b96 100644
+index 02781727..1325b969 100644
 --- a/compiler/rustc_monomorphize/src/collector.rs
 +++ b/compiler/rustc_monomorphize/src/collector.rs
 @@ -220,7 +220,7 @@ use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrFlags;
@@ -562,7 +562,7 @@ index 0278172..1325b96 100644
  
  /// `item` must be already monomorphized.
 diff --git a/compiler/rustc_monomorphize/src/partitioning.rs b/compiler/rustc_monomorphize/src/partitioning.rs
-index ced740b..e90fd8a 100644
+index ced740b6..e90fd8a3 100644
 --- a/compiler/rustc_monomorphize/src/partitioning.rs
 +++ b/compiler/rustc_monomorphize/src/partitioning.rs
 @@ -107,6 +107,7 @@ use rustc_data_structures::unord::{UnordMap, UnordSet};
@@ -590,7 +590,7 @@ index ced740b..e90fd8a 100644
          MonoItemCollectionStrategy::Eager
      } else {
 diff --git a/compiler/rustc_query_impl/src/dep_kind_vtables.rs b/compiler/rustc_query_impl/src/dep_kind_vtables.rs
-index 5791ca4..87c5509 100644
+index 5791ca47..87c55099 100644
 --- a/compiler/rustc_query_impl/src/dep_kind_vtables.rs
 +++ b/compiler/rustc_query_impl/src/dep_kind_vtables.rs
 @@ -100,6 +100,7 @@ mod non_query {
@@ -640,7 +640,7 @@ index 5791ca4..87c5509 100644
                      $no_force,
                  )
 diff --git a/compiler/rustc_query_impl/src/execution.rs b/compiler/rustc_query_impl/src/execution.rs
-index ca60614..bcad663 100644
+index ca60614b..bcad6631 100644
 --- a/compiler/rustc_query_impl/src/execution.rs
 +++ b/compiler/rustc_query_impl/src/execution.rs
 @@ -664,6 +664,21 @@ pub(super) fn execute_query_incr_inner<'tcx, C: QueryCache>(
@@ -677,7 +677,7 @@ index ca60614..bcad663 100644
          // Tell the caller that we couldn't force the node.
          return false;
 diff --git a/compiler/rustc_query_impl/src/incremental.rs b/compiler/rustc_query_impl/src/incremental.rs
-index a030fe7..e6b0439 100644
+index a030fe71..e6b0439f 100644
 --- a/compiler/rustc_query_impl/src/incremental.rs
 +++ b/compiler/rustc_query_impl/src/incremental.rs
 @@ -2,9 +2,7 @@ use rustc_data_structures::fingerprint::{Fingerprint, PackedFingerprint};
@@ -735,7 +735,7 @@ index a030fe7..e6b0439 100644
 +    tcx.dep_graph.with_query_deserialization(|| on_disk_cache.try_load_query_key(tcx, prev_index))
 +}
 diff --git a/compiler/rustc_query_impl/src/query_vtables.rs b/compiler/rustc_query_impl/src/query_vtables.rs
-index 0d05be1..56a1068 100644
+index 0d05be18..56a10681 100644
 --- a/compiler/rustc_query_impl/src/query_vtables.rs
 +++ b/compiler/rustc_query_impl/src/query_vtables.rs
 @@ -29,6 +29,7 @@ macro_rules! define_queries {
@@ -768,7 +768,7 @@ index 0d05be1..56a1068 100644
                          handle_cycle_error_fn: |tcx, key, cycle, err| {
                              use rustc_middle::query::erase::erase_val;
 diff --git a/compiler/rustc_session/src/options.rs b/compiler/rustc_session/src/options.rs
-index 14a4e0d..d762e24 100644
+index 14a4e0db..d762e241 100644
 --- a/compiler/rustc_session/src/options.rs
 +++ b/compiler/rustc_session/src/options.rs
 @@ -2480,7 +2480,7 @@ options! {

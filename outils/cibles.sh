@@ -39,6 +39,6 @@ X
 H=$(cat $F/profils/hash)
 LTO="-Ctarget-cpu=x86-64-v3 -Zdylib-lto -Clto=thin -Cembed-bitcode=yes -Cprofile-use=$F/profils/$H.profdata -Clink-args=-Wl,-q"
 env PATH=$D/outils:$PATH JEMALLOC_SYS_WITH_MALLOC_CONF=narenas:2 LLVM_PROFILE_FILE=/dev/null CARGO_HOME=$R/cargo-home LD_LIBRARY_PATH=$R/llvm-ci/lib RUSTFLAGS_COMPILATEUR="$LTO" \
-  nice -n 19 ionice -c3 python3 x.py build --stage 1 library --target $W,$G --config $F/conf/cibles.toml -j $J > $R/logs/cibles.log 2>&1 || { grep -aE '^error|panicked' -A8 $R/logs/cibles.log | head -40; tail -15 $R/logs/cibles.log; exit 1; }
+  nice -n 39 ionice -c3 python3 x.py build --stage 1 library --target $W,$G --config $F/conf/cibles.toml -j $J > $R/logs/cibles.log 2>&1 || { grep -aE '^error|panicked' -A8 $R/logs/cibles.log | head -40; tail -15 $R/logs/cibles.log; exit 1; }
 for c in $W $G; do rm -rf $D/$nom/$c; mkdir -p $D/$nom/$c; cp -a build-opt/x86_64-unknown-linux-gnu/stage1/lib/rustlib/$c/lib $D/$nom/$c/; rm -f $D/$nom/$c/lib/std-*.dll $D/$nom/$c/lib/libstd-*.dll.a; done
 grep -aE 'Compiling (rustc_|std |core )|Finished' $R/logs/cibles.log | head; du -sh $D/$nom/*; ls $D/$nom/*/lib | head -80

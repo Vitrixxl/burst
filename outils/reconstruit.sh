@@ -4,4 +4,4 @@ R=~/.cache/rustc-rapide; cd $R/src/patch-uni; git add -A || exit 1; if git diff 
 echo "état $c : $(git diff HEAD $c --shortstat) de plus que $(git log --oneline -1)"
 if [ -z "$2" ]; then cd ../rustc-1.100.1-src; git checkout -q --detach -f $c || exit 1; cd $R; J=${J:-16} ./construit.sh $1; exit; fi
 git push -q --force ssh://$2$R/src/rustc-1.100.1-src $c:refs/heads/recu-$1 || exit 1
-ssh $2 "bash -c 'cd $R/src/rustc-1.100.1-src && git checkout -q -f --detach recu-$1 -- && [ \$(git rev-parse HEAD) = $c ] && cd $R && nice -n 5 ./construit.sh $1'"
+ssh $2 "bash -c 'cd $R/src/rustc-1.100.1-src && git checkout -q -f --detach recu-$1 -- && [ \$(git rev-parse HEAD) = $c ] && cd $R && nice -n 39 ./construit.sh $1'"

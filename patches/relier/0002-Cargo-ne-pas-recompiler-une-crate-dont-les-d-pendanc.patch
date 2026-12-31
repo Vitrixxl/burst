@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
 new file mode 100644
-index 0000000..48534b6
+index 00000000..48534b68
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
 @@ -0,0 +1,267 @@
@@ -295,7 +295,7 @@ index 0000000..48534b6
 +        .collect()
 +}
 diff --git a/src/tools/cargo/src/compiler/fingerprint/mod.rs b/src/tools/cargo/src/compiler/fingerprint/mod.rs
-index ebaa5c3..5b8f9eb 100644
+index ebaa5c34..5b8f9ebb 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/mod.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/mod.rs
 @@ -359,6 +359,19 @@
@@ -588,7 +588,7 @@ index ebaa5c3..5b8f9eb 100644
  }
  
 diff --git a/src/tools/cargo/src/compiler/job_queue/job.rs b/src/tools/cargo/src/compiler/job_queue/job.rs
-index 0c9d302..4a3952c 100644
+index 0c9d302c..4a3952cc 100644
 --- a/src/tools/cargo/src/compiler/job_queue/job.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/job.rs
 @@ -4,7 +4,7 @@ use std::fmt;
@@ -660,7 +660,7 @@ index 0c9d302..4a3952c 100644
      }
  
 diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
-index 47796bd..a178344 100644
+index 47796bdd..a1783446 100644
 --- a/src/tools/cargo/src/compiler/job_queue/mod.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
 @@ -630,7 +630,8 @@ impl<'gctx> DrainState<'gctx> {
@@ -674,7 +674,7 @@ index 47796bd..a178344 100644
              // Print out some nice progress information.
              // NOTE: An error here will drop the job without starting it.
 diff --git a/src/tools/cargo/src/compiler/mod.rs b/src/tools/cargo/src/compiler/mod.rs
-index a2e6f37..7090686 100644
+index a2e6f378..70906868 100644
 --- a/src/tools/cargo/src/compiler/mod.rs
 +++ b/src/tools/cargo/src/compiler/mod.rs
 @@ -242,18 +242,14 @@ fn compile<'gctx>(
@@ -775,7 +775,7 @@ index a2e6f37..7090686 100644
  
 diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
 new file mode 100644
-index 0000000..9cb43cf
+index 00000000..9cb43cf3
 --- /dev/null
 +++ b/src/tools/cargo/tests/testsuite/interface.rs
 @@ -0,0 +1,230 @@
@@ -1010,7 +1010,7 @@ index 0000000..9cb43cf
 +    p.cargo("run").with_stdout_data(str!["2\n"]).run();
 +}
 diff --git a/src/tools/cargo/tests/testsuite/main.rs b/src/tools/cargo/tests/testsuite/main.rs
-index c730427..ca2e47c 100644
+index c7304273..ca2e47c9 100644
 --- a/src/tools/cargo/tests/testsuite/main.rs
 +++ b/src/tools/cargo/tests/testsuite/main.rs
 @@ -121,6 +121,7 @@ mod https;

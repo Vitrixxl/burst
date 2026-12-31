@@ -19,7 +19,7 @@ def source(c):
 def essai(c, llvm):
     d = f"{R}/target/crates/{c}-sources"; shutil.rmtree(d, ignore_errors=True); shutil.copytree(source(c), d)  # des essais réécrivent leurs fichiers
     e = {**os.environ, "RUSTC": f"{R}/tc/{o.tc}/bin/rustc", "RUSTDOC": "/bin/true", "RUSTC_WRAPPER": "", "CARGO_BUILD_RUSTC_WRAPPER": "", "CARGO_MAGASIN": "0", "CARGO_SEMIS": "0", "RUSTFLAGS": "--cap-lints=warn -Clinker-features=-lld", "CARGO_TARGET_DIR": f"{R}/target/crates/{c}{'-llvm' if llvm else ''}", "CARGO_HOME": f"{R}/cargo-home-biblio", **({"RUSTC_DEV_BACKEND": "llvm"} if llvm else {})}
-    try: q = subprocess.run(["nice", "-n", "19", f"{R}/tc/{o.tc}/bin/cargo", "test", "--lib", "--bins", "--tests", "--no-fail-fast", "-j", str(o.jobs)], cwd=d, env=e, capture_output=True, text=True, errors="replace", timeout=1500); t = q.stdout + q.stderr
+    try: q = subprocess.run(["nice", "-n", "39", f"{R}/tc/{o.tc}/bin/cargo", "test", "--lib", "--bins", "--tests", "--no-fail-fast", "-j", str(o.jobs)], cwd=d, env=e, capture_output=True, text=True, errors="replace", timeout=1500); t = q.stdout + q.stderr
     except subprocess.TimeoutExpired as x: t = ((x.stdout or b"") + (x.stderr or b"")).decode(errors="replace") + "\nTROP LONG"
     open(f"{T}/{c}{'-llvm' if llvm else ''}.log", "w").write(t); shutil.rmtree(e["CARGO_TARGET_DIR"], ignore_errors=True); shutil.rmtree(d, ignore_errors=True)
     ok = sum(map(int, re.findall(r"test result: \S+ (\d+) passed", t))); ko = sorted(set(re.findall(r"(?m)^test (\S+) (?:- should panic )?\.\.\. FAILED", t)) | set(re.findall(r"(?m)^error: test failed.*|^error(?:\[E\d+\])?: .*|TROP LONG|signal: .*", t))); return ok, ko

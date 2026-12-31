@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/rustc_incremental/src/persist/save.rs b/compiler/rustc_incremental/src/persist/save.rs
-index 51fd234..aa8a0c7 100644
+index 51fd2344..aa8a0c7d 100644
 --- a/compiler/rustc_incremental/src/persist/save.rs
 +++ b/compiler/rustc_incremental/src/persist/save.rs
 @@ -73,8 +73,12 @@ pub(crate) fn save_dep_graph(tcx: TyCtxt<'_>) {

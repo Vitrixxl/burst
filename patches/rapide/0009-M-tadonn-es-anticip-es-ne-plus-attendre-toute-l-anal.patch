@@ -13,7 +13,7 @@ Content-Transfer-Encoding: 8bit
  1 file changed, 12 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/rustc_metadata/src/rmeta/encoder.rs b/compiler/rustc_metadata/src/rmeta/encoder.rs
-index afa5646..20105fc 100644
+index afa5646b..20105fc4 100644
 --- a/compiler/rustc_metadata/src/rmeta/encoder.rs
 +++ b/compiler/rustc_metadata/src/rmeta/encoder.rs
 @@ -521,8 +521,17 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {

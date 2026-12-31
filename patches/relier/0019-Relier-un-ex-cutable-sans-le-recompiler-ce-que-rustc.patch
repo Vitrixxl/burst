@@ -21,7 +21,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 compiler/rustc_codegen_ssa/src/relink.rs
 
 diff --git a/compiler/rustc_codegen_ssa/src/lib.rs b/compiler/rustc_codegen_ssa/src/lib.rs
-index 4237898..48369e0 100644
+index 4237898c..48369e08 100644
 --- a/compiler/rustc_codegen_ssa/src/lib.rs
 +++ b/compiler/rustc_codegen_ssa/src/lib.rs
 @@ -51,6 +51,7 @@ pub mod diagnostics;
@@ -34,7 +34,7 @@ index 4237898..48369e0 100644
  pub mod traits;
 diff --git a/compiler/rustc_codegen_ssa/src/relink.rs b/compiler/rustc_codegen_ssa/src/relink.rs
 new file mode 100644
-index 0000000..db9e3ee
+index 00000000..db9e3ee9
 --- /dev/null
 +++ b/compiler/rustc_codegen_ssa/src/relink.rs
 @@ -0,0 +1,260 @@
@@ -299,7 +299,7 @@ index 0000000..db9e3ee
 +    Ok((modules, crate_info, metadata, outputs))
 +}
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index c6a2664..b67a4ca 100644
+index c6a26649..b67a4ca1 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
 @@ -265,6 +265,10 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
@@ -314,7 +314,7 @@ index c6a2664..b67a4ca 100644
          // Everything else is parsed during macro expansion.
          let mut krate = passes::parse(sess);
 diff --git a/compiler/rustc_interface/src/queries.rs b/compiler/rustc_interface/src/queries.rs
-index 016fb95..faf566e 100644
+index 016fb954..faf566e3 100644
 --- a/compiler/rustc_interface/src/queries.rs
 +++ b/compiler/rustc_interface/src/queries.rs
 @@ -2,7 +2,7 @@ use std::any::Any;
@@ -342,7 +342,7 @@ index 016fb95..faf566e 100644
          let _timing = sess.timings.section_guard(sess.dcx(), TimingSection::Linking);
  
 diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
-index c2b1db3..6367f26 100644
+index c2b1db33..6367f268 100644
 --- a/compiler/rustc_interface/src/util.rs
 +++ b/compiler/rustc_interface/src/util.rs
 @@ -405,6 +405,8 @@ pub(crate) fn get_hybrid_backend(sess: &EarlySession) -> Option<Box<dyn CodegenB

@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  4 files changed, 59 insertions(+), 5 deletions(-)
 
 diff --git a/compiler/rustc_expand/src/base.rs b/compiler/rustc_expand/src/base.rs
-index fda7531..e2af99c 100644
+index fda75319..e2af99c9 100644
 --- a/compiler/rustc_expand/src/base.rs
 +++ b/compiler/rustc_expand/src/base.rs
 @@ -1032,6 +1032,8 @@ pub struct DeriveResolution {
@@ -32,7 +32,7 @@ index fda7531..e2af99c 100644
      fn resolve_dollar_crates(&self);
      fn visit_ast_fragment_with_placeholders(
 diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
-index 5a2442f..c6a9290 100644
+index 5a2442fb..c6a9290e 100644
 --- a/compiler/rustc_expand/src/expand.rs
 +++ b/compiler/rustc_expand/src/expand.rs
 @@ -571,6 +571,7 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
@@ -85,7 +85,7 @@ index 5a2442f..c6a9290 100644
          let expn_data = self.cx.current_expansion.id.expn_data();
          let suggested_limit = match self.cx.ecfg.recursion_limit {
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 29a82f8..34526b4 100644
+index 29a82f80..34526b4d 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
 @@ -178,6 +178,10 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {
@@ -100,7 +100,7 @@ index 29a82f8..34526b4 100644
          if let Some(id) = self.owners.get(&id).map(|i| i.def_id)
              && self.tcx.def_kind(id).is_module_like()
 diff --git a/compiler/rustc_span/src/lib.rs b/compiler/rustc_span/src/lib.rs
-index d40566c..d39e6a8 100644
+index d40566c8..d39e6a8e 100644
 --- a/compiler/rustc_span/src/lib.rs
 +++ b/compiler/rustc_span/src/lib.rs
 @@ -841,14 +841,27 @@ impl Span {

@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 5 insertions(+)
 
 diff --git a/compiler/rustc_lint/src/async_closures.rs b/compiler/rustc_lint/src/async_closures.rs
-index 36ab33b..2637530 100644
+index 36ab33b4..2637530a 100644
 --- a/compiler/rustc_lint/src/async_closures.rs
 +++ b/compiler/rustc_lint/src/async_closures.rs
 @@ -90,6 +90,11 @@ impl<'tcx> LateLintPass<'tcx> for AsyncClosureUsage {

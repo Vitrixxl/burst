@@ -10,7 +10,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 9 insertions(+)
 
 diff --git a/src/bootstrap/src/core/builder/cargo.rs b/src/bootstrap/src/core/builder/cargo.rs
-index 754f4a5..3df888b 100644
+index 754f4a54..3df888b5 100644
 --- a/src/bootstrap/src/core/builder/cargo.rs
 +++ b/src/bootstrap/src/core/builder/cargo.rs
 @@ -541,6 +541,15 @@ impl From<Cargo> for BootstrapCommand {

@@ -10,7 +10,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 32 insertions(+), 8 deletions(-)
 
 diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
-index 9cb43cf..1e1c73e 100644
+index 9cb43cf3..1e1c73e8 100644
 --- a/src/tools/cargo/tests/testsuite/interface.rs
 +++ b/src/tools/cargo/tests/testsuite/interface.rs
 @@ -48,11 +48,17 @@ const MAIN: &str = r#"fn main() { println!("{}", middle::middle()); }"#;

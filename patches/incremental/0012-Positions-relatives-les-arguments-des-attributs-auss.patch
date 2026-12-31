@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  4 files changed, 70 insertions(+), 15 deletions(-)
 
 diff --git a/compiler/rustc_ast/src/attr/mod.rs b/compiler/rustc_ast/src/attr/mod.rs
-index 40a1b4b..2f2ebad 100644
+index 40a1b4bd..2f2ebada 100644
 --- a/compiler/rustc_ast/src/attr/mod.rs
 +++ b/compiler/rustc_ast/src/attr/mod.rs
 @@ -508,7 +508,7 @@ impl MetaItem {
@@ -51,7 +51,7 @@ index 40a1b4b..2f2ebad 100644
          // but as a parenthesized list. This (and likely `MetaItem`) should be changed in
          // such a way that builtin macros don't accept extraneous `unsafe()`.
 diff --git a/compiler/rustc_ast/src/tokenstream.rs b/compiler/rustc_ast/src/tokenstream.rs
-index 164d1cb..d7f395e 100644
+index 164d1cb8..d7f395ee 100644
 --- a/compiler/rustc_ast/src/tokenstream.rs
 +++ b/compiler/rustc_ast/src/tokenstream.rs
 @@ -14,7 +14,7 @@ use rustc_data_structures::stable_hash::{StableHash, StableHashCtxt, StableHashe
@@ -91,7 +91,7 @@ index 164d1cb..d7f395e 100644
          self.0.len()
      }
 diff --git a/compiler/rustc_ast_pretty/src/pprust/state.rs b/compiler/rustc_ast_pretty/src/pprust/state.rs
-index 6637ed3..5b84e60 100644
+index 6637ed35..5b84e602 100644
 --- a/compiler/rustc_ast_pretty/src/pprust/state.rs
 +++ b/compiler/rustc_ast_pretty/src/pprust/state.rs
 @@ -934,7 +934,10 @@ pub trait PrintState<'a>: std::ops::Deref<Target = pp::Printer> + std::ops::Dere
@@ -107,7 +107,7 @@ index 6637ed3..5b84e60 100644
          for (i, segment) in path.segments[..path.segments.len() - depth].iter().enumerate() {
              if i > 0 {
 diff --git a/compiler/rustc_attr_parsing/src/interface.rs b/compiler/rustc_attr_parsing/src/interface.rs
-index 4808368..c12980b 100644
+index 48083683..c12980b1 100644
 --- a/compiler/rustc_attr_parsing/src/interface.rs
 +++ b/compiler/rustc_attr_parsing/src/interface.rs
 @@ -1,10 +1,12 @@

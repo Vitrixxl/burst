@@ -15,7 +15,7 @@ Subject: [PATCH] Cranelift pour les builds sans optimisation, LLVM quand il le
  create mode 100644 compiler/rustc_interface/src/hybrid.rs
 
 diff --git a/compiler/rustc_codegen_cranelift/Cargo.toml b/compiler/rustc_codegen_cranelift/Cargo.toml
-index ca03be2..48ccd27 100644
+index ca03be20..48ccd27c 100644
 --- a/compiler/rustc_codegen_cranelift/Cargo.toml
 +++ b/compiler/rustc_codegen_cranelift/Cargo.toml
 @@ -42,6 +42,8 @@ smallvec = "1.8.1"
@@ -28,7 +28,7 @@ index ca03be2..48ccd27 100644
  unstable-features = ["jit", "inline_asm_sym"]
  jit = ["cranelift-jit", "libloading"]
 diff --git a/compiler/rustc_hir_analysis/src/lib.rs b/compiler/rustc_hir_analysis/src/lib.rs
-index 9bb3770..3c33851 100644
+index 9bb3770f..3c33851a 100644
 --- a/compiler/rustc_hir_analysis/src/lib.rs
 +++ b/compiler/rustc_hir_analysis/src/lib.rs
 @@ -159,8 +159,14 @@ pub fn check_items(tcx: TyCtxt<'_>) {
@@ -70,7 +70,7 @@ index 9bb3770..3c33851 100644
          // When discarding query call results, use an explicit type to indicate
 diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
 new file mode 100644
-index 0000000..f98401f
+index 00000000..f98401f8
 --- /dev/null
 +++ b/compiler/rustc_interface/src/hybrid.rs
 @@ -0,0 +1,390 @@
@@ -465,7 +465,7 @@ index 0000000..f98401f
 +    }
 +}
 diff --git a/compiler/rustc_interface/src/interface.rs b/compiler/rustc_interface/src/interface.rs
-index 3e73bdb..7532c94 100644
+index 3e73bdbf..7532c941 100644
 --- a/compiler/rustc_interface/src/interface.rs
 +++ b/compiler/rustc_interface/src/interface.rs
 @@ -422,12 +422,15 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
@@ -491,7 +491,7 @@ index 3e73bdb..7532c94 100644
                      // N.B. `make_codegen_backend` takes precedence over
                      // `target.default_codegen_backend`, which is ignored in this case.
 diff --git a/compiler/rustc_interface/src/lib.rs b/compiler/rustc_interface/src/lib.rs
-index 3bbe790..dfbd6bd 100644
+index 3bbe790a..dfbd6bd0 100644
 --- a/compiler/rustc_interface/src/lib.rs
 +++ b/compiler/rustc_interface/src/lib.rs
 @@ -7,6 +7,8 @@
@@ -504,7 +504,7 @@ index 3bbe790..dfbd6bd 100644
  mod limits;
  pub mod passes;
 diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
-index 912f139..c2b1db3 100644
+index 912f1392..c2b1db33 100644
 --- a/compiler/rustc_interface/src/util.rs
 +++ b/compiler/rustc_interface/src/util.rs
 @@ -397,6 +397,35 @@ pub fn get_codegen_backend(

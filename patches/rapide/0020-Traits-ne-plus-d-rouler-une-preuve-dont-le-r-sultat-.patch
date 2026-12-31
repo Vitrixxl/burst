@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  6 files changed, 90 insertions(+), 9 deletions(-)
 
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index ddaf12f..f37c9d5 100644
+index ddaf12f9..f37c9d50 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
 @@ -2517,6 +2517,23 @@ rustc_queries! {
@@ -52,7 +52,7 @@ index ddaf12f..f37c9d5 100644
      ///
      /// Do not call this query directly: Invoke `normalize` instead.
 diff --git a/compiler/rustc_trait_selection/src/traits/fulfill.rs b/compiler/rustc_trait_selection/src/traits/fulfill.rs
-index aae323a..2ba9b94 100644
+index aae323ae..2ba9b945 100644
 --- a/compiler/rustc_trait_selection/src/traits/fulfill.rs
 +++ b/compiler/rustc_trait_selection/src/traits/fulfill.rs
 @@ -26,7 +26,7 @@ use super::effects::{self, HostEffectObligation};
@@ -97,7 +97,7 @@ index aae323a..2ba9b94 100644
                  return ProcessResult::Changed(Default::default());
              } else {
 diff --git a/compiler/rustc_trait_selection/src/traits/mod.rs b/compiler/rustc_trait_selection/src/traits/mod.rs
-index 8ad7fd4..683ed30 100644
+index 8ad7fd4a..683ed30e 100644
 --- a/compiler/rustc_trait_selection/src/traits/mod.rs
 +++ b/compiler/rustc_trait_selection/src/traits/mod.rs
 @@ -839,12 +839,38 @@ fn replace_param_and_infer_args_with_placeholder<'tcx>(
@@ -140,7 +140,7 @@ index 8ad7fd4..683ed30 100644
          .infer_ctxt()
          .with_next_trait_solver(true)
 diff --git a/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs b/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
-index 297bfd4..2bfe7a2 100644
+index 297bfd44..2bfe7a20 100644
 --- a/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
 +++ b/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
 @@ -83,6 +83,24 @@ impl<'tcx> InferCtxt<'tcx> {
@@ -169,7 +169,7 @@ index 297bfd4..2bfe7a2 100644
      fn evaluate_obligation(
          &self,
 diff --git a/compiler/rustc_trait_selection/src/traits/query/normalize.rs b/compiler/rustc_trait_selection/src/traits/query/normalize.rs
-index 7826977..8707758 100644
+index 78269778..87077585 100644
 --- a/compiler/rustc_trait_selection/src/traits/query/normalize.rs
 +++ b/compiler/rustc_trait_selection/src/traits/query/normalize.rs
 @@ -343,7 +343,11 @@ impl<'a, 'tcx> QueryNormalizer<'a, 'tcx> {
@@ -186,7 +186,7 @@ index 7826977..8707758 100644
              ty::AliasTermKind::FreeTy { .. } | ty::AliasTermKind::FreeConst { .. } => {
                  tcx.normalize_canonicalized_free_alias(c_term)
 diff --git a/compiler/rustc_traits/src/normalize_projection_ty.rs b/compiler/rustc_traits/src/normalize_projection_ty.rs
-index c3fe949..880cfe5 100644
+index c3fe949d..880cfe58 100644
 --- a/compiler/rustc_traits/src/normalize_projection_ty.rs
 +++ b/compiler/rustc_traits/src/normalize_projection_ty.rs
 @@ -1,4 +1,4 @@

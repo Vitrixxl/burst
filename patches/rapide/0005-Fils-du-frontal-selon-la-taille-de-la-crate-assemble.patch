@@ -10,7 +10,7 @@ Subject: [PATCH] Fils du frontal selon la taille de la crate ; assembleur en
  2 files changed, 52 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/rustc_codegen_cranelift/src/global_asm.rs b/compiler/rustc_codegen_cranelift/src/global_asm.rs
-index c5b164b..cbc8d3e 100644
+index c5b164b8..cbc8d3e1 100644
 --- a/compiler/rustc_codegen_cranelift/src/global_asm.rs
 +++ b/compiler/rustc_codegen_cranelift/src/global_asm.rs
 @@ -244,6 +244,9 @@ pub(crate) fn compile_global_asm(
@@ -24,7 +24,7 @@ index c5b164b..cbc8d3e 100644
              .arg(&config.target)
              .arg("--crate-type")
 diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
-index 753a4ed..6a381b1 100644
+index 753a4ed0..6a381b1a 100644
 --- a/compiler/rustc_session/src/config.rs
 +++ b/compiler/rustc_session/src/config.rs
 @@ -1754,7 +1754,9 @@ fn parse_jobs_all(

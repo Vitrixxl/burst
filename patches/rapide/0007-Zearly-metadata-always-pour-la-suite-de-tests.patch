@@ -9,7 +9,7 @@ Subject: [PATCH] -Zearly-metadata-always, pour la suite de tests
  2 files changed, 5 insertions(+), 2 deletions(-)
 
 diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
-index 2685a81..573c8ba 100644
+index 2685a813..573c8ba1 100644
 --- a/compiler/rustc_interface/src/passes.rs
 +++ b/compiler/rustc_interface/src/passes.rs
 @@ -1294,11 +1294,12 @@ fn analysis(tcx: TyCtxt<'_>, (): ()) {
@@ -28,7 +28,7 @@ index 2685a81..573c8ba 100644
          || sess.dcx().has_errors_or_delayed_bugs().is_some()
      {
 diff --git a/compiler/rustc_session/src/options.rs b/compiler/rustc_session/src/options.rs
-index e25046e..918fc33 100644
+index e25046e1..918fc333 100644
 --- a/compiler/rustc_session/src/options.rs
 +++ b/compiler/rustc_session/src/options.rs
 @@ -2496,6 +2496,8 @@ options! {

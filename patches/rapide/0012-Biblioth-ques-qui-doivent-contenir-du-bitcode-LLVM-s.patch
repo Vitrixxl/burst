@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 9 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/rustc_codegen_ssa/src/back/write.rs b/compiler/rustc_codegen_ssa/src/back/write.rs
-index 9f239bb..8adb44b 100644
+index 9f239bbb..8adb44b0 100644
 --- a/compiler/rustc_codegen_ssa/src/back/write.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/write.rs
 @@ -402,7 +402,8 @@ enum MaybeLtoModules<B: WriteBackendMethods> {
@@ -29,7 +29,7 @@ index 9f239bb..8adb44b 100644
      sess.opts.cg.embed_bitcode
          && tcx.crate_types().contains(&CrateType::Rlib)
 diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
-index 651e3a2..2a404d3 100644
+index 651e3a2c..2a404d3c 100644
 --- a/compiler/rustc_interface/src/hybrid.rs
 +++ b/compiler/rustc_interface/src/hybrid.rs
 @@ -9,6 +9,7 @@ use std::any::Any;

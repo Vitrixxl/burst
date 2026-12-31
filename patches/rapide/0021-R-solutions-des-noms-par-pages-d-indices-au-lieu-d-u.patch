@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 compiler/rustc_data_structures/src/paged_map/tests.rs
 
 diff --git a/compiler/rustc_data_structures/src/lib.rs b/compiler/rustc_data_structures/src/lib.rs
-index 041763f..35fec6a 100644
+index 041763f5..35fec6a7 100644
 --- a/compiler/rustc_data_structures/src/lib.rs
 +++ b/compiler/rustc_data_structures/src/lib.rs
 @@ -68,6 +68,7 @@ pub mod memmap;
@@ -35,7 +35,7 @@ index 041763f..35fec6a 100644
  pub mod sharded;
 diff --git a/compiler/rustc_data_structures/src/paged_map.rs b/compiler/rustc_data_structures/src/paged_map.rs
 new file mode 100644
-index 0000000..3a6b39c
+index 00000000..3a6b39cb
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/paged_map.rs
 @@ -0,0 +1,73 @@
@@ -114,7 +114,7 @@ index 0000000..3a6b39c
 +mod tests;
 diff --git a/compiler/rustc_data_structures/src/paged_map/tests.rs b/compiler/rustc_data_structures/src/paged_map/tests.rs
 new file mode 100644
-index 0000000..8da36ad
+index 00000000..8da36ad8
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/paged_map/tests.rs
 @@ -0,0 +1,23 @@
@@ -142,7 +142,7 @@ index 0000000..8da36ad
 +    }
 +}
 diff --git a/compiler/rustc_middle/src/middle/resolve.rs b/compiler/rustc_middle/src/middle/resolve.rs
-index c34758e..8da1456 100644
+index c34758e6..8da14568 100644
 --- a/compiler/rustc_middle/src/middle/resolve.rs
 +++ b/compiler/rustc_middle/src/middle/resolve.rs
 @@ -5,6 +5,7 @@ use rustc_ast::node_id::NodeMap;
@@ -190,7 +190,7 @@ index c34758e..8da1456 100644
      pub next_node_id: NodeId,
  
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index 0a96bec..4ea8cca 100644
+index 0a96becf..4ea8ccad 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
 @@ -46,6 +46,7 @@ use rustc_ast::{

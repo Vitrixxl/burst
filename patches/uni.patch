@@ -1,5 +1,5 @@
 diff --git a/compiler/rustc/src/main.rs b/compiler/rustc/src/main.rs
-index 17f768f..91c12ab 100644
+index 17f768f6..91c12ab3 100644
 --- a/compiler/rustc/src/main.rs
 +++ b/compiler/rustc/src/main.rs
 @@ -3,6 +3,8 @@
@@ -21,7 +21,7 @@ index 17f768f..91c12ab 100644
  }
 diff --git a/compiler/rustc/src/watch.rs b/compiler/rustc/src/watch.rs
 new file mode 100644
-index 0000000..6cfdddb
+index 00000000..6cfdddbb
 --- /dev/null
 +++ b/compiler/rustc/src/watch.rs
 @@ -0,0 +1,245 @@
@@ -271,7 +271,7 @@ index 0000000..6cfdddb
 +
 +pub(crate) use imp::install;
 diff --git a/compiler/rustc_ast/src/attr/mod.rs b/compiler/rustc_ast/src/attr/mod.rs
-index 40a1b4b..2f2ebad 100644
+index 40a1b4bd..2f2ebada 100644
 --- a/compiler/rustc_ast/src/attr/mod.rs
 +++ b/compiler/rustc_ast/src/attr/mod.rs
 @@ -508,7 +508,7 @@ impl MetaItem {
@@ -305,7 +305,7 @@ index 40a1b4b..2f2ebad 100644
          // but as a parenthesized list. This (and likely `MetaItem`) should be changed in
          // such a way that builtin macros don't accept extraneous `unsafe()`.
 diff --git a/compiler/rustc_ast/src/tokenstream.rs b/compiler/rustc_ast/src/tokenstream.rs
-index 164d1cb..d7f395e 100644
+index 164d1cb8..d7f395ee 100644
 --- a/compiler/rustc_ast/src/tokenstream.rs
 +++ b/compiler/rustc_ast/src/tokenstream.rs
 @@ -14,7 +14,7 @@ use rustc_data_structures::stable_hash::{StableHash, StableHashCtxt, StableHashe
@@ -345,7 +345,7 @@ index 164d1cb..d7f395e 100644
          self.0.len()
      }
 diff --git a/compiler/rustc_ast_lowering/src/asm.rs b/compiler/rustc_ast_lowering/src/asm.rs
-index 92b3f77..384b120 100644
+index 92b3f77c..384b1201 100644
 --- a/compiler/rustc_ast_lowering/src/asm.rs
 +++ b/compiler/rustc_ast_lowering/src/asm.rs
 @@ -27,6 +27,8 @@ impl<'hir> LoweringContext<'_, 'hir> {
@@ -358,7 +358,7 @@ index 92b3f77..384b120 100644
          // lowering the register constraints in this case.
          let asm_arch =
 diff --git a/compiler/rustc_ast_lowering/src/lib.rs b/compiler/rustc_ast_lowering/src/lib.rs
-index 4bc61a2..abf1843 100644
+index 4bc61a22..abf18435 100644
 --- a/compiler/rustc_ast_lowering/src/lib.rs
 +++ b/compiler/rustc_ast_lowering/src/lib.rs
 @@ -38,6 +38,7 @@
@@ -603,7 +603,7 @@ index 4bc61a2..abf1843 100644
  
          // Skip the `...` (`CVarArgs`) trailing arguments from the AST,
 diff --git a/compiler/rustc_ast_pretty/src/pprust/state.rs b/compiler/rustc_ast_pretty/src/pprust/state.rs
-index 6637ed3..5b84e60 100644
+index 6637ed35..5b84e602 100644
 --- a/compiler/rustc_ast_pretty/src/pprust/state.rs
 +++ b/compiler/rustc_ast_pretty/src/pprust/state.rs
 @@ -934,7 +934,10 @@ pub trait PrintState<'a>: std::ops::Deref<Target = pp::Printer> + std::ops::Dere
@@ -619,7 +619,7 @@ index 6637ed3..5b84e60 100644
          for (i, segment) in path.segments[..path.segments.len() - depth].iter().enumerate() {
              if i > 0 {
 diff --git a/compiler/rustc_attr_parsing/src/context.rs b/compiler/rustc_attr_parsing/src/context.rs
-index 22a4a06..f604a00 100644
+index 22a4a069..f604a00f 100644
 --- a/compiler/rustc_attr_parsing/src/context.rs
 +++ b/compiler/rustc_attr_parsing/src/context.rs
 @@ -91,6 +91,8 @@ pub(super) struct GroupTypeInnerAccept {
@@ -642,7 +642,7 @@ index 22a4a06..f604a00 100644
                              }
                              Entry::Occupied(_) => panic!("Attribute {path:?} has multiple accepters"),
 diff --git a/compiler/rustc_attr_parsing/src/interface.rs b/compiler/rustc_attr_parsing/src/interface.rs
-index 4808368..641eafc 100644
+index 48083683..641eafcd 100644
 --- a/compiler/rustc_attr_parsing/src/interface.rs
 +++ b/compiler/rustc_attr_parsing/src/interface.rs
 @@ -1,13 +1,16 @@
@@ -770,7 +770,7 @@ index 4808368..641eafc 100644
 +    })
 +}
 diff --git a/compiler/rustc_builtin_macros/src/env.rs b/compiler/rustc_builtin_macros/src/env.rs
-index cced54e..1490435 100644
+index cced54e3..1490435f 100644
 --- a/compiler/rustc_builtin_macros/src/env.rs
 +++ b/compiler/rustc_builtin_macros/src/env.rs
 @@ -5,6 +5,7 @@
@@ -804,7 +804,7 @@ index cced54e..1490435 100644
          Err(VarError::NotPresent) => {
              let var_str = var.as_str();
 diff --git a/compiler/rustc_builtin_macros/src/source_util.rs b/compiler/rustc_builtin_macros/src/source_util.rs
-index 61fa31b..c984d12 100644
+index 61fa31b5..c984d122 100644
 --- a/compiler/rustc_builtin_macros/src/source_util.rs
 +++ b/compiler/rustc_builtin_macros/src/source_util.rs
 @@ -3,6 +3,7 @@
@@ -862,7 +862,7 @@ index 61fa31b..c984d12 100644
          return ExpandResult::Retry(());
      };
 diff --git a/compiler/rustc_codegen_cranelift/Cargo.toml b/compiler/rustc_codegen_cranelift/Cargo.toml
-index ca03be2..48ccd27 100644
+index ca03be20..48ccd27c 100644
 --- a/compiler/rustc_codegen_cranelift/Cargo.toml
 +++ b/compiler/rustc_codegen_cranelift/Cargo.toml
 @@ -42,6 +42,8 @@ smallvec = "1.8.1"
@@ -875,7 +875,7 @@ index ca03be2..48ccd27 100644
  unstable-features = ["jit", "inline_asm_sym"]
  jit = ["cranelift-jit", "libloading"]
 diff --git a/compiler/rustc_codegen_cranelift/src/abi/mod.rs b/compiler/rustc_codegen_cranelift/src/abi/mod.rs
-index 7f46b19..4c96569 100644
+index 7f46b19f..4c96569a 100644
 --- a/compiler/rustc_codegen_cranelift/src/abi/mod.rs
 +++ b/compiler/rustc_codegen_cranelift/src/abi/mod.rs
 @@ -28,7 +28,7 @@ use smallvec::{SmallVec, smallvec};
@@ -990,7 +990,7 @@ index 7f46b19..4c96569 100644
                  )],
              ));
 diff --git a/compiler/rustc_codegen_cranelift/src/abi/pass_mode.rs b/compiler/rustc_codegen_cranelift/src/abi/pass_mode.rs
-index 48ffc43..ecc42f3 100644
+index 48ffc43c..ecc42f39 100644
 --- a/compiler/rustc_codegen_cranelift/src/abi/pass_mode.rs
 +++ b/compiler/rustc_codegen_cranelift/src/abi/pass_mode.rs
 @@ -1,10 +1,12 @@
@@ -1175,7 +1175,7 @@ index 48ffc43..ecc42f3 100644
      fn get_abi_param(&self, tcx: TyCtxt<'tcx>) -> SmallVec<[AbiParam; 2]> {
          match self.mode {
 diff --git a/compiler/rustc_codegen_cranelift/src/base.rs b/compiler/rustc_codegen_cranelift/src/base.rs
-index 638463b..46faa5f 100644
+index 638463b5..46faa5f2 100644
 --- a/compiler/rustc_codegen_cranelift/src/base.rs
 +++ b/compiler/rustc_codegen_cranelift/src/base.rs
 @@ -40,6 +40,7 @@ pub(crate) fn codegen_fn<'tcx>(
@@ -1261,7 +1261,7 @@ index 638463b..46faa5f 100644
                      let mut switch = ::cranelift_frontend::Switch::new();
                      for (value, block) in targets.iter() {
 diff --git a/compiler/rustc_codegen_cranelift/src/cast.rs b/compiler/rustc_codegen_cranelift/src/cast.rs
-index abf4326..20f9bb7 100644
+index abf4326f..20f9bb79 100644
 --- a/compiler/rustc_codegen_cranelift/src/cast.rs
 +++ b/compiler/rustc_codegen_cranelift/src/cast.rs
 @@ -109,12 +109,16 @@ pub(crate) fn clif_int_or_float_cast(
@@ -1311,7 +1311,7 @@ index abf4326..20f9bb7 100644
 +    fx.bcx.ins().select(is_too_high, max, val)
 +}
 diff --git a/compiler/rustc_codegen_cranelift/src/common.rs b/compiler/rustc_codegen_cranelift/src/common.rs
-index 30bd2f2..067938b 100644
+index 30bd2f28..067938be 100644
 --- a/compiler/rustc_codegen_cranelift/src/common.rs
 +++ b/compiler/rustc_codegen_cranelift/src/common.rs
 @@ -303,6 +303,13 @@ pub(crate) struct FunctionCx<'m, 'clif, 'tcx: 'm> {
@@ -1329,7 +1329,7 @@ index 30bd2f2..067938b 100644
      }
  }
 diff --git a/compiler/rustc_codegen_cranelift/src/constant.rs b/compiler/rustc_codegen_cranelift/src/constant.rs
-index e2b0035..25736dc 100644
+index e2b00353..25736dce 100644
 --- a/compiler/rustc_codegen_cranelift/src/constant.rs
 +++ b/compiler/rustc_codegen_cranelift/src/constant.rs
 @@ -1,21 +1,28 @@
@@ -1489,7 +1489,7 @@ index e2b0035..25736dc 100644
                                          };
                                      computed_scalar_int = Some(scalar_int);
 diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/gcc_except_table.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/gcc_except_table.rs
-index ff1c6aa..a915fbd 100644
+index ff1c6aac..a915fbd6 100644
 --- a/compiler/rustc_codegen_cranelift/src/debuginfo/gcc_except_table.rs
 +++ b/compiler/rustc_codegen_cranelift/src/debuginfo/gcc_except_table.rs
 @@ -78,7 +78,8 @@ impl GccExceptTable {
@@ -1521,7 +1521,7 @@ index ff1c6aa..a915fbd 100644
  
  pub(super) struct TypeInfoTable {
 diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
-index f35aba7..cb2906a 100644
+index f35aba7d..cb2906a1 100644
 --- a/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
 +++ b/compiler/rustc_codegen_cranelift/src/debuginfo/line_info.rs
 @@ -103,8 +103,13 @@ impl DebugContext {
@@ -1541,7 +1541,7 @@ index f35aba7..cb2906a 100644
                      let file_name = osstr_as_utf8_bytes(file_name);
  
 diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
-index 6ab5c50..2abec92 100644
+index 6ab5c508..2abec925 100644
 --- a/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
 +++ b/compiler/rustc_codegen_cranelift/src/debuginfo/mod.rs
 @@ -22,12 +22,16 @@ use rustc_hir::def_id::DefIdMap;
@@ -1586,7 +1586,7 @@ index 6ab5c50..2abec92 100644
              }
              None => (tcx.crate_name(LOCAL_CRATE).to_string(), None),
 diff --git a/compiler/rustc_codegen_cranelift/src/debuginfo/unwind.rs b/compiler/rustc_codegen_cranelift/src/debuginfo/unwind.rs
-index ad0a15b..381b2aa 100644
+index ad0a15bf..381b2aa6 100644
 --- a/compiler/rustc_codegen_cranelift/src/debuginfo/unwind.rs
 +++ b/compiler/rustc_codegen_cranelift/src/debuginfo/unwind.rs
 @@ -17,6 +17,7 @@ use crate::prelude::*;
@@ -1623,7 +1623,7 @@ index ad0a15b..381b2aa 100644
                                      }
                                  }
 diff --git a/compiler/rustc_codegen_cranelift/src/driver/aot.rs b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
-index 73d4adf..6db649d 100644
+index 73d4adf8..6db649d4 100644
 --- a/compiler/rustc_codegen_cranelift/src/driver/aot.rs
 +++ b/compiler/rustc_codegen_cranelift/src/driver/aot.rs
 @@ -58,9 +58,11 @@ fn make_module(tcx: TyCtxt<'_>, cgu_name: &str) -> AotModule {
@@ -1678,7 +1678,7 @@ index 73d4adf..6db649d 100644
  
      module
 diff --git a/compiler/rustc_codegen_cranelift/src/driver/jit.rs b/compiler/rustc_codegen_cranelift/src/driver/jit.rs
-index 8bf1cd9..57a7dc6 100644
+index 8bf1cd9b..57a7dc64 100644
 --- a/compiler/rustc_codegen_cranelift/src/driver/jit.rs
 +++ b/compiler/rustc_codegen_cranelift/src/driver/jit.rs
 @@ -58,6 +58,7 @@ pub(crate) fn run_jit(tcx: TyCtxt<'_>, target_cpu: String, jit_args: Vec<String>
@@ -1723,7 +1723,7 @@ index 8bf1cd9..57a7dc6 100644
          let mut global_asm = String::new();
          crate::base::compile_fn(
 diff --git a/compiler/rustc_codegen_cranelift/src/global_asm.rs b/compiler/rustc_codegen_cranelift/src/global_asm.rs
-index c5b164b..cbc8d3e 100644
+index c5b164b8..cbc8d3e1 100644
 --- a/compiler/rustc_codegen_cranelift/src/global_asm.rs
 +++ b/compiler/rustc_codegen_cranelift/src/global_asm.rs
 @@ -244,6 +244,9 @@ pub(crate) fn compile_global_asm(
@@ -1737,7 +1737,7 @@ index c5b164b..cbc8d3e 100644
              .arg(&config.target)
              .arg("--crate-type")
 diff --git a/compiler/rustc_codegen_cranelift/src/inline_asm.rs b/compiler/rustc_codegen_cranelift/src/inline_asm.rs
-index cd2b06c..10504d8 100644
+index cd2b06cc..10504d8e 100644
 --- a/compiler/rustc_codegen_cranelift/src/inline_asm.rs
 +++ b/compiler/rustc_codegen_cranelift/src/inline_asm.rs
 @@ -139,7 +139,7 @@ pub(crate) fn codegen_inline_asm_terminator<'tcx>(
@@ -1750,7 +1750,7 @@ index cd2b06c..10504d8 100644
                                  fx.module
                                      .declarations()
 diff --git a/compiler/rustc_codegen_cranelift/src/intrinsics/llvm_x86.rs b/compiler/rustc_codegen_cranelift/src/intrinsics/llvm_x86.rs
-index 136e989..9be1cb9 100644
+index 136e9896..9be1cb99 100644
 --- a/compiler/rustc_codegen_cranelift/src/intrinsics/llvm_x86.rs
 +++ b/compiler/rustc_codegen_cranelift/src/intrinsics/llvm_x86.rs
 @@ -182,7 +182,11 @@ pub(super) fn codegen_x86_llvm_intrinsic_call<'tcx>(
@@ -1856,7 +1856,7 @@ index 136e989..9be1cb9 100644
      let cb_in_as_int = CValue::by_val(cb_in_as_int, fx.layout_of(a.layout().ty));
      let int1 = crate::num::codegen_checked_int_binop(fx, bin_op, c, cb_in_as_int);
 diff --git a/compiler/rustc_codegen_cranelift/src/lib.rs b/compiler/rustc_codegen_cranelift/src/lib.rs
-index 6629cc8..db37f09 100644
+index 6629cc83..db37f093 100644
 --- a/compiler/rustc_codegen_cranelift/src/lib.rs
 +++ b/compiler/rustc_codegen_cranelift/src/lib.rs
 @@ -111,7 +111,8 @@ mod prelude {
@@ -1870,7 +1870,7 @@ index 6629cc8..db37f09 100644
          }
      }
 diff --git a/compiler/rustc_codegen_cranelift/src/main_shim.rs b/compiler/rustc_codegen_cranelift/src/main_shim.rs
-index b69db58..8753d20 100644
+index b69db582..8753d209 100644
 --- a/compiler/rustc_codegen_cranelift/src/main_shim.rs
 +++ b/compiler/rustc_codegen_cranelift/src/main_shim.rs
 @@ -1,4 +1,5 @@
@@ -1918,7 +1918,7 @@ index b69db58..8753d20 100644
 +        .emit_fatal()
 +}
 diff --git a/compiler/rustc_codegen_llvm/src/debuginfo/metadata.rs b/compiler/rustc_codegen_llvm/src/debuginfo/metadata.rs
-index a3bcce3..babf55c 100644
+index a3bcce34..babf55c7 100644
 --- a/compiler/rustc_codegen_llvm/src/debuginfo/metadata.rs
 +++ b/compiler/rustc_codegen_llvm/src/debuginfo/metadata.rs
 @@ -19,7 +19,8 @@ use rustc_middle::ty::{
@@ -1962,7 +1962,7 @@ index a3bcce3..babf55c 100644
  
      let dwarf_version = tcx.sess.dwarf_version();
 diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
-index a9c9df9..ee255c3 100644
+index a9c9df94..ee255c37 100644
 --- a/compiler/rustc_codegen_ssa/src/back/link.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/link.rs
 @@ -399,6 +399,9 @@ pub fn link_binary(
@@ -2036,7 +2036,7 @@ index a9c9df9..ee255c3 100644
  // and is known to behave incorrectly around Rust programs.
  // There have been reports of being unable to bootstrap with gold:
 diff --git a/compiler/rustc_codegen_ssa/src/back/mod.rs b/compiler/rustc_codegen_ssa/src/back/mod.rs
-index 5d7c318..c43ce28 100644
+index 5d7c318b..c43ce28d 100644
 --- a/compiler/rustc_codegen_ssa/src/back/mod.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/mod.rs
 @@ -13,6 +13,7 @@ pub mod rmeta_link;
@@ -2048,7 +2048,7 @@ index 5d7c318..c43ce28 100644
  
  pub use symbol_export::{exported_non_generic_symbols_helper, reachable_non_generics_helper};
 diff --git a/compiler/rustc_codegen_ssa/src/back/symbol_export.rs b/compiler/rustc_codegen_ssa/src/back/symbol_export.rs
-index c0e5254..470ca1b 100644
+index c0e52547..470ca1b1 100644
 --- a/compiler/rustc_codegen_ssa/src/back/symbol_export.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/symbol_export.rs
 @@ -502,9 +502,6 @@ fn upstream_monomorphizations_provider(
@@ -2093,7 +2093,7 @@ index c0e5254..470ca1b 100644
  
 diff --git a/compiler/rustc_codegen_ssa/src/back/workspace_root.rs b/compiler/rustc_codegen_ssa/src/back/workspace_root.rs
 new file mode 100644
-index 0000000..3078c0c
+index 00000000..3078c0c1
 --- /dev/null
 +++ b/compiler/rustc_codegen_ssa/src/back/workspace_root.rs
 @@ -0,0 +1,96 @@
@@ -2195,7 +2195,7 @@ index 0000000..3078c0c
 +}
 diff --git a/compiler/rustc_codegen_ssa/src/back/workspace_root/tests.rs b/compiler/rustc_codegen_ssa/src/back/workspace_root/tests.rs
 new file mode 100644
-index 0000000..b1ae167
+index 00000000..b1ae1677
 --- /dev/null
 +++ b/compiler/rustc_codegen_ssa/src/back/workspace_root/tests.rs
 @@ -0,0 +1,34 @@
@@ -2234,7 +2234,7 @@ index 0000000..b1ae167
 +    assert!(slot_content(Path::new(&"/x".repeat(WORKSPACE_ROOT_SLOT))).is_none());
 +}
 diff --git a/compiler/rustc_codegen_ssa/src/back/write.rs b/compiler/rustc_codegen_ssa/src/back/write.rs
-index 9f239bb..f5c741a 100644
+index 9f239bbb..f5c741aa 100644
 --- a/compiler/rustc_codegen_ssa/src/back/write.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/write.rs
 @@ -3,6 +3,7 @@ use std::num::NonZero;
@@ -2305,7 +2305,7 @@ index 9f239bb..f5c741a 100644
      // Field order below is intended to terminate the coordinator thread before two fields below
      // drop and prematurely close channels used by coordinator thread. See `Coordinator`'s
 diff --git a/compiler/rustc_codegen_ssa/src/base.rs b/compiler/rustc_codegen_ssa/src/base.rs
-index 8743d70..c7bcad0 100644
+index 8743d703..c7bcad04 100644
 --- a/compiler/rustc_codegen_ssa/src/base.rs
 +++ b/compiler/rustc_codegen_ssa/src/base.rs
 @@ -11,7 +11,8 @@ use rustc_ast::expand::allocator::{
@@ -2476,7 +2476,7 @@ index 8743d70..c7bcad0 100644
  
 diff --git a/compiler/rustc_codegen_ssa/src/base/ahead.rs b/compiler/rustc_codegen_ssa/src/base/ahead.rs
 new file mode 100644
-index 0000000..315d6be
+index 00000000..315d6be6
 --- /dev/null
 +++ b/compiler/rustc_codegen_ssa/src/base/ahead.rs
 @@ -0,0 +1,125 @@
@@ -2606,7 +2606,7 @@ index 0000000..315d6be
 +    }
 +}
 diff --git a/compiler/rustc_codegen_ssa/src/lib.rs b/compiler/rustc_codegen_ssa/src/lib.rs
-index 4237898..48369e0 100644
+index 4237898c..48369e08 100644
 --- a/compiler/rustc_codegen_ssa/src/lib.rs
 +++ b/compiler/rustc_codegen_ssa/src/lib.rs
 @@ -51,6 +51,7 @@ pub mod diagnostics;
@@ -2619,7 +2619,7 @@ index 4237898..48369e0 100644
  pub mod traits;
 diff --git a/compiler/rustc_codegen_ssa/src/relink.rs b/compiler/rustc_codegen_ssa/src/relink.rs
 new file mode 100644
-index 0000000..db9e3ee
+index 00000000..db9e3ee9
 --- /dev/null
 +++ b/compiler/rustc_codegen_ssa/src/relink.rs
 @@ -0,0 +1,260 @@
@@ -2884,7 +2884,7 @@ index 0000000..db9e3ee
 +    Ok((modules, crate_info, metadata, outputs))
 +}
 diff --git a/compiler/rustc_crate_store/src/cstore.rs b/compiler/rustc_crate_store/src/cstore.rs
-index c8fe556..96d2116 100644
+index c8fe5562..96d21160 100644
 --- a/compiler/rustc_crate_store/src/cstore.rs
 +++ b/compiler/rustc_crate_store/src/cstore.rs
 @@ -8,8 +8,9 @@ use std::sync::OnceLock;
@@ -2948,7 +2948,7 @@ index c8fe556..96d2116 100644
  impl Untracked {
 diff --git a/compiler/rustc_data_structures/src/interned_set.rs b/compiler/rustc_data_structures/src/interned_set.rs
 new file mode 100644
-index 0000000..185fe9e
+index 00000000..185fe9e4
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/interned_set.rs
 @@ -0,0 +1,116 @@
@@ -3070,7 +3070,7 @@ index 0000000..185fe9e
 +mod tests;
 diff --git a/compiler/rustc_data_structures/src/interned_set/tests.rs b/compiler/rustc_data_structures/src/interned_set/tests.rs
 new file mode 100644
-index 0000000..8076cb6
+index 00000000..8076cb61
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/interned_set/tests.rs
 @@ -0,0 +1,45 @@
@@ -3120,7 +3120,7 @@ index 0000000..8076cb6
 +    }
 +}
 diff --git a/compiler/rustc_data_structures/src/lib.rs b/compiler/rustc_data_structures/src/lib.rs
-index 041763f..d905deb 100644
+index 041763f5..d905deb8 100644
 --- a/compiler/rustc_data_structures/src/lib.rs
 +++ b/compiler/rustc_data_structures/src/lib.rs
 @@ -62,12 +62,14 @@ pub mod frozen;
@@ -3139,7 +3139,7 @@ index 041763f..d905deb 100644
  pub mod range_set;
  pub mod sharded;
 diff --git a/compiler/rustc_data_structures/src/marker.rs b/compiler/rustc_data_structures/src/marker.rs
-index 505a7a4..292321a 100644
+index 505a7a4c..292321ab 100644
 --- a/compiler/rustc_data_structures/src/marker.rs
 +++ b/compiler/rustc_data_structures/src/marker.rs
 @@ -62,7 +62,7 @@ already_send!(
@@ -3161,7 +3161,7 @@ index 505a7a4..292321a 100644
  );
  
 diff --git a/compiler/rustc_data_structures/src/memmap.rs b/compiler/rustc_data_structures/src/memmap.rs
-index d64a586..9fef65f 100644
+index d64a5862..9fef65f4 100644
 --- a/compiler/rustc_data_structures/src/memmap.rs
 +++ b/compiler/rustc_data_structures/src/memmap.rs
 @@ -70,6 +70,17 @@ impl MmapMut {
@@ -3202,7 +3202,7 @@ index d64a586..9fef65f 100644
  
 diff --git a/compiler/rustc_data_structures/src/paged_map.rs b/compiler/rustc_data_structures/src/paged_map.rs
 new file mode 100644
-index 0000000..3a6b39c
+index 00000000..3a6b39cb
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/paged_map.rs
 @@ -0,0 +1,73 @@
@@ -3281,7 +3281,7 @@ index 0000000..3a6b39c
 +mod tests;
 diff --git a/compiler/rustc_data_structures/src/paged_map/tests.rs b/compiler/rustc_data_structures/src/paged_map/tests.rs
 new file mode 100644
-index 0000000..8da36ad
+index 00000000..8da36ad8
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/paged_map/tests.rs
 @@ -0,0 +1,23 @@
@@ -3309,7 +3309,7 @@ index 0000000..8da36ad
 +    }
 +}
 diff --git a/compiler/rustc_data_structures/src/sharded.rs b/compiler/rustc_data_structures/src/sharded.rs
-index 022d837..d51fc86 100644
+index 022d8374..d51fc861 100644
 --- a/compiler/rustc_data_structures/src/sharded.rs
 +++ b/compiler/rustc_data_structures/src/sharded.rs
 @@ -6,7 +6,9 @@ use either::Either;
@@ -3400,7 +3400,7 @@ index 022d837..d51fc86 100644
  
          match table_entry(&mut shard, hash, &value) {
 diff --git a/compiler/rustc_data_structures/src/steal.rs b/compiler/rustc_data_structures/src/steal.rs
-index 6af6107..480c611 100644
+index 6af61076..480c6116 100644
 --- a/compiler/rustc_data_structures/src/steal.rs
 +++ b/compiler/rustc_data_structures/src/steal.rs
 @@ -1,5 +1,7 @@
@@ -3471,7 +3471,7 @@ index 6af6107..480c611 100644
      /// handle these errors gracefully.
      ///
 diff --git a/compiler/rustc_data_structures/src/sync.rs b/compiler/rustc_data_structures/src/sync.rs
-index 85e030c..1afd358 100644
+index 85e030c8..1afd3587 100644
 --- a/compiler/rustc_data_structures/src/sync.rs
 +++ b/compiler/rustc_data_structures/src/sync.rs
 @@ -32,8 +32,10 @@ pub use parking_lot::{
@@ -3507,7 +3507,7 @@ index 85e030c..1afd358 100644
  
 diff --git a/compiler/rustc_data_structures/src/sync/index_set.rs b/compiler/rustc_data_structures/src/sync/index_set.rs
 new file mode 100644
-index 0000000..ea540d6
+index 00000000..ea540d6b
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/sync/index_set.rs
 @@ -0,0 +1,194 @@
@@ -3707,7 +3707,7 @@ index 0000000..ea540d6
 +mod tests;
 diff --git a/compiler/rustc_data_structures/src/sync/index_set/tests.rs b/compiler/rustc_data_structures/src/sync/index_set/tests.rs
 new file mode 100644
-index 0000000..27840db
+index 00000000..27840dbb
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/sync/index_set/tests.rs
 @@ -0,0 +1,46 @@
@@ -3758,7 +3758,7 @@ index 0000000..27840db
 +    assert_eq!(vec.get(2999), 8997);
 +}
 diff --git a/compiler/rustc_data_structures/src/sync/parallel.rs b/compiler/rustc_data_structures/src/sync/parallel.rs
-index f8ddde4..aee1e6f 100644
+index f8ddde42..aee1e6f9 100644
 --- a/compiler/rustc_data_structures/src/sync/parallel.rs
 +++ b/compiler/rustc_data_structures/src/sync/parallel.rs
 @@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -3848,7 +3848,7 @@ index f8ddde4..aee1e6f 100644
          let results = rustc_thread_pool::broadcast(|context| op.derive(op(context.index())));
 diff --git a/compiler/rustc_data_structures/src/sync/speculation.rs b/compiler/rustc_data_structures/src/sync/speculation.rs
 new file mode 100644
-index 0000000..28ac048
+index 00000000..28ac0486
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/sync/speculation.rs
 @@ -0,0 +1,312 @@
@@ -4165,7 +4165,7 @@ index 0000000..28ac048
 +    })
 +}
 diff --git a/compiler/rustc_driver_impl/src/allocator.rs b/compiler/rustc_driver_impl/src/allocator.rs
-index 767f714..b5dc831 100644
+index 767f714a..b5dc8313 100644
 --- a/compiler/rustc_driver_impl/src/allocator.rs
 +++ b/compiler/rustc_driver_impl/src/allocator.rs
 @@ -12,7 +12,25 @@ macro_rules! override_c_allocator_in_binary {
@@ -4205,7 +4205,7 @@ index 767f714..b5dc831 100644
 +    };
  }
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 210f04a..fc0e90a 100644
+index 210f04a1..fc0e90a3 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
 @@ -40,7 +40,9 @@ use rustc_feature::find_gated_cfg;
@@ -4299,7 +4299,7 @@ index 210f04a..fc0e90a 100644
      let exit_code =
          catch_with_exit_code(|| run_compiler(&args::raw_args(&early_dcx), &mut callbacks));
 diff --git a/compiler/rustc_errors/src/lib.rs b/compiler/rustc_errors/src/lib.rs
-index 4cc5d5c..81c92d9 100644
+index 4cc5d5c2..81c92d9c 100644
 --- a/compiler/rustc_errors/src/lib.rs
 +++ b/compiler/rustc_errors/src/lib.rs
 @@ -45,7 +45,7 @@ use rustc_ast::attr::version::RustcVersion;
@@ -4399,7 +4399,7 @@ index 4cc5d5c..81c92d9 100644
      }
  
 diff --git a/compiler/rustc_expand/src/base.rs b/compiler/rustc_expand/src/base.rs
-index fda7531..c709d74 100644
+index fda75319..c709d74c 100644
 --- a/compiler/rustc_expand/src/base.rs
 +++ b/compiler/rustc_expand/src/base.rs
 @@ -1032,6 +1032,15 @@ pub struct DeriveResolution {
@@ -4419,7 +4419,7 @@ index fda7531..c709d74 100644
      fn resolve_dollar_crates(&self);
      fn visit_ast_fragment_with_placeholders(
 diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
-index 5a2442f..5755508 100644
+index 5a2442fb..57555087 100644
 --- a/compiler/rustc_expand/src/expand.rs
 +++ b/compiler/rustc_expand/src/expand.rs
 @@ -488,6 +488,8 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
@@ -4585,7 +4585,7 @@ index 5a2442f..5755508 100644
          let expn_data = self.cx.current_expansion.id.expn_data();
          let suggested_limit = match self.cx.ecfg.recursion_limit {
 diff --git a/compiler/rustc_expand/src/lib.rs b/compiler/rustc_expand/src/lib.rs
-index c81d9eb..67af916 100644
+index c81d9eb1..67af9164 100644
 --- a/compiler/rustc_expand/src/lib.rs
 +++ b/compiler/rustc_expand/src/lib.rs
 @@ -23,3 +23,4 @@ pub mod config;
@@ -4594,7 +4594,7 @@ index c81d9eb..67af916 100644
  pub mod proc_macro;
 +pub mod watch;
 diff --git a/compiler/rustc_expand/src/module.rs b/compiler/rustc_expand/src/module.rs
-index 8e1641c..84507c5 100644
+index 8e1641c8..84507c56 100644
 --- a/compiler/rustc_expand/src/module.rs
 +++ b/compiler/rustc_expand/src/module.rs
 @@ -5,8 +5,7 @@ use rustc_ast::{AttrVec, Attribute, Inline, Item, ModSpans};
@@ -4629,7 +4629,7 @@ index 8e1641c..84507c5 100644
  
      // (1) ...instead, we return a dummy module.
 diff --git a/compiler/rustc_expand/src/proc_macro.rs b/compiler/rustc_expand/src/proc_macro.rs
-index 5e01b85..d589f24 100644
+index 5e01b851..d589f240 100644
 --- a/compiler/rustc_expand/src/proc_macro.rs
 +++ b/compiler/rustc_expand/src/proc_macro.rs
 @@ -8,10 +8,10 @@ use rustc_proc_macro as pm;
@@ -4767,7 +4767,7 @@ index 5e01b85..d589f24 100644
          Err(e) => {
              let invoc_expn_data = invoc_id.expn_data();
 diff --git a/compiler/rustc_expand/src/proc_macro_server.rs b/compiler/rustc_expand/src/proc_macro_server.rs
-index ce6a0d7..e887cda 100644
+index ce6a0d75..e887cda2 100644
 --- a/compiler/rustc_expand/src/proc_macro_server.rs
 +++ b/compiler/rustc_expand/src/proc_macro_server.rs
 @@ -487,11 +487,7 @@ impl server::Server for Rustc<'_, '_> {
@@ -4785,7 +4785,7 @@ index ce6a0d7..e887cda 100644
      fn track_path(&mut self, path: &str) {
 diff --git a/compiler/rustc_expand/src/watch.rs b/compiler/rustc_expand/src/watch.rs
 new file mode 100644
-index 0000000..5bf0a5a
+index 00000000..5bf0a5a3
 --- /dev/null
 +++ b/compiler/rustc_expand/src/watch.rs
 @@ -0,0 +1,102 @@
@@ -4892,7 +4892,7 @@ index 0000000..5bf0a5a
 +        .collect()
 +}
 diff --git a/compiler/rustc_hir_analysis/src/lib.rs b/compiler/rustc_hir_analysis/src/lib.rs
-index dbbf068..b85e2a5 100644
+index dbbf0681..b85e2a50 100644
 --- a/compiler/rustc_hir_analysis/src/lib.rs
 +++ b/compiler/rustc_hir_analysis/src/lib.rs
 @@ -84,6 +84,7 @@ mod variance;
@@ -4976,7 +4976,7 @@ index dbbf068..b85e2a5 100644
      tcx.par_hir_body_owners(|item_def_id| {
          let def_kind = tcx.def_kind(item_def_id);
 diff --git a/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs b/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs
-index b384a7b..0d58ea1 100644
+index b384a7bc..0d58ea1a 100644
 --- a/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs
 +++ b/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs
 @@ -417,6 +417,27 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
@@ -5016,7 +5016,7 @@ index b384a7b..0d58ea1 100644
                      && self
                          .type_implements_trait(trait_def_id, [arg_ty], self.param_env)
 diff --git a/compiler/rustc_hir_typeck/src/loops.rs b/compiler/rustc_hir_typeck/src/loops.rs
-index 3ce6c34..5acdc75 100644
+index 3ce6c341..5acdc757 100644
 --- a/compiler/rustc_hir_typeck/src/loops.rs
 +++ b/compiler/rustc_hir_typeck/src/loops.rs
 @@ -279,16 +279,25 @@ impl<'hir> Visitor<'hir> for CheckLoopVisitor<'hir> {
@@ -5054,7 +5054,7 @@ index 3ce6c34..5acdc75 100644
                  self.require_break_cx(
                      BreakContextKind::Break,
 diff --git a/compiler/rustc_incremental/src/lib.rs b/compiler/rustc_incremental/src/lib.rs
-index b5470d2..fb89f97 100644
+index b5470d22..fb89f972 100644
 --- a/compiler/rustc_incremental/src/lib.rs
 +++ b/compiler/rustc_incremental/src/lib.rs
 @@ -12,7 +12,8 @@ mod persist;
@@ -5068,7 +5068,7 @@ index b5470d2..fb89f97 100644
  use rustc_middle::util::Providers;
  
 diff --git a/compiler/rustc_incremental/src/persist/file_format.rs b/compiler/rustc_incremental/src/persist/file_format.rs
-index 853a5c9..f680a84 100644
+index 853a5c9b..f680a845 100644
 --- a/compiler/rustc_incremental/src/persist/file_format.rs
 +++ b/compiler/rustc_incremental/src/persist/file_format.rs
 @@ -17,6 +17,7 @@ use std::{array, env, fs};
@@ -5110,7 +5110,7 @@ index 853a5c9..f680a84 100644
      }
  }
 diff --git a/compiler/rustc_incremental/src/persist/fs.rs b/compiler/rustc_incremental/src/persist/fs.rs
-index 3f89658..698a3b2 100644
+index 3f896584..698a3b23 100644
 --- a/compiler/rustc_incremental/src/persist/fs.rs
 +++ b/compiler/rustc_incremental/src/persist/fs.rs
 @@ -95,6 +95,7 @@
@@ -5290,7 +5290,7 @@ index 3f89658..698a3b2 100644
  where
      I: Iterator<Item = PathBuf>,
 diff --git a/compiler/rustc_incremental/src/persist/load.rs b/compiler/rustc_incremental/src/persist/load.rs
-index 76e0bf9..0b1e626 100644
+index 76e0bf92..0b1e6265 100644
 --- a/compiler/rustc_incremental/src/persist/load.rs
 +++ b/compiler/rustc_incremental/src/persist/load.rs
 @@ -1,9 +1,11 @@
@@ -5390,7 +5390,7 @@ index 76e0bf9..0b1e626 100644
 +    }
  }
 diff --git a/compiler/rustc_incremental/src/persist/mod.rs b/compiler/rustc_incremental/src/persist/mod.rs
-index fb31835..9f793dc 100644
+index fb318357..9f793dce 100644
 --- a/compiler/rustc_incremental/src/persist/mod.rs
 +++ b/compiler/rustc_incremental/src/persist/mod.rs
 @@ -10,7 +10,10 @@ mod load;
@@ -5406,7 +5406,7 @@ index fb31835..9f793dc 100644
  pub(crate) use save::save_dep_graph;
  pub use save::save_work_product_index;
 diff --git a/compiler/rustc_incremental/src/persist/save.rs b/compiler/rustc_incremental/src/persist/save.rs
-index 46f47d6..ca9ae40 100644
+index 46f47d6c..ca9ae404 100644
 --- a/compiler/rustc_incremental/src/persist/save.rs
 +++ b/compiler/rustc_incremental/src/persist/save.rs
 @@ -2,7 +2,7 @@ use std::fs;
@@ -5485,7 +5485,7 @@ index 46f47d6..ca9ae40 100644
              },
          );
 diff --git a/compiler/rustc_infer/src/infer/mod.rs b/compiler/rustc_infer/src/infer/mod.rs
-index 267c366..bbc5e7a 100644
+index 267c3665..bbc5e7a5 100644
 --- a/compiler/rustc_infer/src/infer/mod.rs
 +++ b/compiler/rustc_infer/src/infer/mod.rs
 @@ -360,6 +360,11 @@ pub struct InferCtxt<'tcx> {
@@ -5502,7 +5502,7 @@ index 267c366..bbc5e7a 100644
  
 diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
 new file mode 100644
-index 0000000..0644e7e
+index 00000000..0644e7ee
 --- /dev/null
 +++ b/compiler/rustc_interface/src/hybrid.rs
 @@ -0,0 +1,500 @@
@@ -6007,7 +6007,7 @@ index 0000000..0644e7e
 +    }
 +}
 diff --git a/compiler/rustc_interface/src/interface.rs b/compiler/rustc_interface/src/interface.rs
-index 3e73bdb..c420e1d 100644
+index 3e73bdbf..c420e1df 100644
 --- a/compiler/rustc_interface/src/interface.rs
 +++ b/compiler/rustc_interface/src/interface.rs
 @@ -381,6 +381,9 @@ pub fn run_compiler<R: Send>(config: Config, f: impl FnOnce(&Compiler) -> R + Se
@@ -6043,7 +6043,7 @@ index 3e73bdb..c420e1d 100644
                      // N.B. `make_codegen_backend` takes precedence over
                      // `target.default_codegen_backend`, which is ignored in this case.
 diff --git a/compiler/rustc_interface/src/lib.rs b/compiler/rustc_interface/src/lib.rs
-index 3bbe790..b1b316d 100644
+index 3bbe790a..b1b316dc 100644
 --- a/compiler/rustc_interface/src/lib.rs
 +++ b/compiler/rustc_interface/src/lib.rs
 @@ -7,6 +7,8 @@
@@ -6065,7 +6065,7 @@ index 3bbe790..b1b316d 100644
  #[cfg(test)]
  mod tests;
 diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
-index da0ebce..46a430f 100644
+index da0ebce5..46a430f7 100644
 --- a/compiler/rustc_interface/src/passes.rs
 +++ b/compiler/rustc_interface/src/passes.rs
 @@ -2,7 +2,9 @@ use std::any::Any;
@@ -6489,7 +6489,7 @@ index da0ebce..46a430f 100644
      // have been instantiated.
      if tcx.sess.opts.unstable_opts.print_type_sizes {
 diff --git a/compiler/rustc_interface/src/queries.rs b/compiler/rustc_interface/src/queries.rs
-index 759297b..faf566e 100644
+index 759297bc..faf566e3 100644
 --- a/compiler/rustc_interface/src/queries.rs
 +++ b/compiler/rustc_interface/src/queries.rs
 @@ -2,7 +2,8 @@ use std::any::Any;
@@ -6561,7 +6561,7 @@ index 759297b..faf566e 100644
              sess,
              compiled_modules,
 diff --git a/compiler/rustc_interface/src/tests.rs b/compiler/rustc_interface/src/tests.rs
-index 0d584be..de9dc15 100644
+index 0d584be4..de9dc155 100644
 --- a/compiler/rustc_interface/src/tests.rs
 +++ b/compiler/rustc_interface/src/tests.rs
 @@ -721,7 +721,6 @@ fn test_unstable_options_tracking_hash() {
@@ -6597,7 +6597,7 @@ index 0d584be..de9dc15 100644
      tracked!(reg_struct_return, true);
      tracked!(regparm, Some(3));
 diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
-index 912f139..7bc2898 100644
+index 912f1392..7bc2898b 100644
 --- a/compiler/rustc_interface/src/util.rs
 +++ b/compiler/rustc_interface/src/util.rs
 @@ -227,7 +227,10 @@ pub(crate) fn run_in_thread_pool_with_globals<F: FnOnce(CurrentGcx) -> R + Send,
@@ -6651,7 +6651,7 @@ index 912f139..7bc2898 100644
  
  impl CodegenBackend for DummyCodegenBackend {
 diff --git a/compiler/rustc_lint/src/async_closures.rs b/compiler/rustc_lint/src/async_closures.rs
-index 36ab33b..2637530 100644
+index 36ab33b4..2637530a 100644
 --- a/compiler/rustc_lint/src/async_closures.rs
 +++ b/compiler/rustc_lint/src/async_closures.rs
 @@ -90,6 +90,11 @@ impl<'tcx> LateLintPass<'tcx> for AsyncClosureUsage {
@@ -6667,7 +6667,7 @@ index 36ab33b..2637530 100644
  
          cx.tcx.emit_node_span_lint(
 diff --git a/compiler/rustc_macros/src/query.rs b/compiler/rustc_macros/src/query.rs
-index 3880894..50770e2 100644
+index 38808945..50770e20 100644
 --- a/compiler/rustc_macros/src/query.rs
 +++ b/compiler/rustc_macros/src/query.rs
 @@ -137,6 +137,7 @@ struct Desc {
@@ -6750,7 +6750,7 @@ index 3880894..50770e2 100644
          add_to_analyzer_stream(&query, &mut analyzer_stream);
      }
 diff --git a/compiler/rustc_metadata/src/creader.rs b/compiler/rustc_metadata/src/creader.rs
-index aea843a..b9ba6e8 100644
+index aea843ac..b9ba6e86 100644
 --- a/compiler/rustc_metadata/src/creader.rs
 +++ b/compiler/rustc_metadata/src/creader.rs
 @@ -244,7 +244,7 @@ impl CStore {
@@ -6785,7 +6785,7 @@ index aea843a..b9ba6e8 100644
                  info!("load success, going to previous cnum: {}", cnum);
                  result = LoadResult::Previous(cnum);
 diff --git a/compiler/rustc_metadata/src/lib.rs b/compiler/rustc_metadata/src/lib.rs
-index dd963fc..4d7ff5e 100644
+index dd963fc8..4d7ff5e8 100644
 --- a/compiler/rustc_metadata/src/lib.rs
 +++ b/compiler/rustc_metadata/src/lib.rs
 @@ -27,4 +27,7 @@ pub mod locator;
@@ -6798,7 +6798,7 @@ index dd963fc..4d7ff5e 100644
 +    write_interface_uses,
 +};
 diff --git a/compiler/rustc_metadata/src/locator.rs b/compiler/rustc_metadata/src/locator.rs
-index 38da656..b11f4a4 100644
+index 38da6561..b11f4a46 100644
 --- a/compiler/rustc_metadata/src/locator.rs
 +++ b/compiler/rustc_metadata/src/locator.rs
 @@ -724,7 +724,8 @@ impl<'a> CrateLocator<'a> {
@@ -6812,7 +6812,7 @@ index 38da656..b11f4a4 100644
              if hash != expected_hash {
                  info!("Rejecting via hash: expected {} got {}", expected_hash, hash);
 diff --git a/compiler/rustc_metadata/src/rmeta/decoder.rs b/compiler/rustc_metadata/src/rmeta/decoder.rs
-index 27b36c2..20f216b 100644
+index 27b36c23..20f216be 100644
 --- a/compiler/rustc_metadata/src/rmeta/decoder.rs
 +++ b/compiler/rustc_metadata/src/rmeta/decoder.rs
 @@ -3,7 +3,7 @@
@@ -7038,7 +7038,7 @@ index 27b36c2..20f216b 100644
          self.root.tables.adt_async_destructor.len > 0
      }
 diff --git a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
-index 154cf4f..0b2ea6f 100644
+index 154cf4f0..0b2ea6fb 100644
 --- a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 +++ b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 @@ -25,7 +25,7 @@ use rustc_span::{Span, Symbol, bug, kw};
@@ -7111,7 +7111,7 @@ index 154cf4f..0b2ea6f 100644
      /// parent `DefId` as well as some idea of what kind of data the
      /// `DefId` refers to.
 diff --git a/compiler/rustc_metadata/src/rmeta/def_path_hash_map.rs b/compiler/rustc_metadata/src/rmeta/def_path_hash_map.rs
-index 949d763..a892b9e 100644
+index 949d7630..a892b9ec 100644
 --- a/compiler/rustc_metadata/src/rmeta/def_path_hash_map.rs
 +++ b/compiler/rustc_metadata/src/rmeta/def_path_hash_map.rs
 @@ -9,6 +9,8 @@ use crate::rmeta::decoder::BlobDecodeContext;
@@ -7157,7 +7157,7 @@ index 949d763..a892b9e 100644
  }
  
 diff --git a/compiler/rustc_metadata/src/rmeta/encoder.rs b/compiler/rustc_metadata/src/rmeta/encoder.rs
-index afa5646..69f0265 100644
+index afa5646b..69f0265f 100644
 --- a/compiler/rustc_metadata/src/rmeta/encoder.rs
 +++ b/compiler/rustc_metadata/src/rmeta/encoder.rs
 @@ -6,15 +6,17 @@ use std::io::{Read, Seek, SeekFrom, Write};
@@ -8954,7 +8954,7 @@ index afa5646..69f0265 100644
          doc_link_resolutions: |tcx, def_id| {
 diff --git a/compiler/rustc_metadata/src/rmeta/interface.rs b/compiler/rustc_metadata/src/rmeta/interface.rs
 new file mode 100644
-index 0000000..4478331
+index 00000000..44783315
 --- /dev/null
 +++ b/compiler/rustc_metadata/src/rmeta/interface.rs
 @@ -0,0 +1,916 @@
@@ -9875,7 +9875,7 @@ index 0000000..4478331
 +    let _ = std::fs::File::create(&uses.path).and_then(|mut file| file.write_all(&bytes));
 +}
 diff --git a/compiler/rustc_metadata/src/rmeta/mod.rs b/compiler/rustc_metadata/src/rmeta/mod.rs
-index e3f3257..021e3b1 100644
+index e3f3257a..021e3b19 100644
 --- a/compiler/rustc_metadata/src/rmeta/mod.rs
 +++ b/compiler/rustc_metadata/src/rmeta/mod.rs
 @@ -6,7 +6,9 @@ use decoder::LazyDecoder;
@@ -10001,7 +10001,7 @@ index e3f3257..021e3b1 100644
      args_known_to_outlive_alias_params: Table<DefIndex, LazyValue<Vec<(usize, DenseBitSet<u32>)>>>,
      mut_restriction: Table<DefIndex, LazyValue<ty::RestrictionKind>>,
 diff --git a/compiler/rustc_metadata/src/rmeta/table.rs b/compiler/rustc_metadata/src/rmeta/table.rs
-index 7b53ebb..091dac7 100644
+index 7b53ebba..091dac75 100644
 --- a/compiler/rustc_metadata/src/rmeta/table.rs
 +++ b/compiler/rustc_metadata/src/rmeta/table.rs
 @@ -2,6 +2,7 @@ use rustc_hir::def::CtorOf;
@@ -10143,7 +10143,7 @@ index 7b53ebb..091dac7 100644
  }
  
 diff --git a/compiler/rustc_middle/src/arena.rs b/compiler/rustc_middle/src/arena.rs
-index a423b6b..64fdf1f 100644
+index a423b6bd..64fdf1f8 100644
 --- a/compiler/rustc_middle/src/arena.rs
 +++ b/compiler/rustc_middle/src/arena.rs
 @@ -2,9 +2,9 @@
@@ -10168,7 +10168,7 @@ index a423b6b..64fdf1f 100644
      rustc_ast::tokenstream::TokenStream,
      rustc_attr_ir::Attribute,
 diff --git a/compiler/rustc_middle/src/dep_graph/dep_node.rs b/compiler/rustc_middle/src/dep_graph/dep_node.rs
-index 6abec9a..2bce022 100644
+index 6abec9a4..2bce0223 100644
 --- a/compiler/rustc_middle/src/dep_graph/dep_node.rs
 +++ b/compiler/rustc_middle/src/dep_graph/dep_node.rs
 @@ -48,9 +48,10 @@
@@ -10200,7 +10200,7 @@ index 6abec9a..2bce022 100644
      pub(crate) const NUM_VARIANTS: usize = std::mem::variant_count::<DepKind>();
  
 diff --git a/compiler/rustc_middle/src/dep_graph/edges.rs b/compiler/rustc_middle/src/dep_graph/edges.rs
-index bcd12f8..5498597 100644
+index bcd12f8c..5498597d 100644
 --- a/compiler/rustc_middle/src/dep_graph/edges.rs
 +++ b/compiler/rustc_middle/src/dep_graph/edges.rs
 @@ -1,7 +1,6 @@
@@ -10349,7 +10349,7 @@ index bcd12f8..5498597 100644
 +mod tests;
 diff --git a/compiler/rustc_middle/src/dep_graph/edges/tests.rs b/compiler/rustc_middle/src/dep_graph/edges/tests.rs
 new file mode 100644
-index 0000000..f2f0ca3
+index 00000000..f2f0ca34
 --- /dev/null
 +++ b/compiler/rustc_middle/src/dep_graph/edges/tests.rs
 @@ -0,0 +1,28 @@
@@ -10382,7 +10382,7 @@ index 0000000..f2f0ca3
 +    }
 +}
 diff --git a/compiler/rustc_middle/src/dep_graph/graph.rs b/compiler/rustc_middle/src/dep_graph/graph.rs
-index dcb5775..4acb652 100644
+index dcb5775f..4acb652b 100644
 --- a/compiler/rustc_middle/src/dep_graph/graph.rs
 +++ b/compiler/rustc_middle/src/dep_graph/graph.rs
 @@ -1,16 +1,16 @@
@@ -10998,7 +10998,7 @@ index dcb5775..4acb652 100644
          }
      }
 diff --git a/compiler/rustc_middle/src/dep_graph/mod.rs b/compiler/rustc_middle/src/dep_graph/mod.rs
-index e63a281..8957feb 100644
+index e63a2810..8957feb3 100644
 --- a/compiler/rustc_middle/src/dep_graph/mod.rs
 +++ b/compiler/rustc_middle/src/dep_graph/mod.rs
 @@ -22,6 +22,7 @@ mod edges;
@@ -11021,7 +11021,7 @@ index e63a281..8957feb 100644
                      }
                      panic::resume_unwind(value)
 diff --git a/compiler/rustc_middle/src/dep_graph/serialized.rs b/compiler/rustc_middle/src/dep_graph/serialized.rs
-index 1c476fc..de4b074 100644
+index 1c476fc9..de4b074a 100644
 --- a/compiler/rustc_middle/src/dep_graph/serialized.rs
 +++ b/compiler/rustc_middle/src/dep_graph/serialized.rs
 @@ -1,16 +1,16 @@
@@ -12138,7 +12138,7 @@ index 1c476fc..de4b074 100644
  }
 diff --git a/compiler/rustc_middle/src/dep_graph/store.rs b/compiler/rustc_middle/src/dep_graph/store.rs
 new file mode 100644
-index 0000000..f761d5e
+index 00000000..f761d5e5
 --- /dev/null
 +++ b/compiler/rustc_middle/src/dep_graph/store.rs
 @@ -0,0 +1,487 @@
@@ -12631,7 +12631,7 @@ index 0000000..f761d5e
 +}
 diff --git a/compiler/rustc_middle/src/dep_graph/store/tests.rs b/compiler/rustc_middle/src/dep_graph/store/tests.rs
 new file mode 100644
-index 0000000..d4533be
+index 00000000..d4533be3
 --- /dev/null
 +++ b/compiler/rustc_middle/src/dep_graph/store/tests.rs
 @@ -0,0 +1,64 @@
@@ -12700,7 +12700,7 @@ index 0000000..d4533be
 +    fs::remove_dir_all(&dir).unwrap();
 +}
 diff --git a/compiler/rustc_middle/src/hir/map.rs b/compiler/rustc_middle/src/hir/map.rs
-index ea266e0..3b15089 100644
+index ea266e00..3b15089c 100644
 --- a/compiler/rustc_middle/src/hir/map.rs
 +++ b/compiler/rustc_middle/src/hir/map.rs
 @@ -921,7 +921,7 @@ impl<'tcx> TyCtxt<'tcx> {
@@ -12713,7 +12713,7 @@ index ea266e0..3b15089 100644
                  outer
              }
 diff --git a/compiler/rustc_middle/src/ich.rs b/compiler/rustc_middle/src/ich.rs
-index 6e0a855..3668ac0 100644
+index 6e0a8557..3668ac09 100644
 --- a/compiler/rustc_middle/src/ich.rs
 +++ b/compiler/rustc_middle/src/ich.rs
 @@ -1,3 +1,4 @@
@@ -12760,7 +12760,7 @@ index 6e0a855..3668ac0 100644
  
      /// Assert that the provided `StableHashCtxt` is configured with the default
 diff --git a/compiler/rustc_middle/src/middle/exported_symbols.rs b/compiler/rustc_middle/src/middle/exported_symbols.rs
-index e23ad3c..d60c287 100644
+index e23ad3c8..d60c2879 100644
 --- a/compiler/rustc_middle/src/middle/exported_symbols.rs
 +++ b/compiler/rustc_middle/src/middle/exported_symbols.rs
 @@ -1,3 +1,5 @@
@@ -12812,7 +12812,7 @@ index e23ad3c..d60c287 100644
  
  pub fn metadata_symbol_name(tcx: TyCtxt<'_>) -> String {
 diff --git a/compiler/rustc_middle/src/middle/region.rs b/compiler/rustc_middle/src/middle/region.rs
-index e7903e0..d112246 100644
+index e7903e06..d1122463 100644
 --- a/compiler/rustc_middle/src/middle/region.rs
 +++ b/compiler/rustc_middle/src/middle/region.rs
 @@ -195,8 +195,8 @@ impl Scope {
@@ -12827,7 +12827,7 @@ index e7903e0..d112246 100644
          }
          span
 diff --git a/compiler/rustc_middle/src/middle/resolve.rs b/compiler/rustc_middle/src/middle/resolve.rs
-index c34758e..bf5a1e9 100644
+index c34758e6..bf5a1e98 100644
 --- a/compiler/rustc_middle/src/middle/resolve.rs
 +++ b/compiler/rustc_middle/src/middle/resolve.rs
 @@ -5,6 +5,7 @@ use rustc_ast::node_id::NodeMap;
@@ -12884,7 +12884,7 @@ index c34758e..bf5a1e9 100644
      pub lint_buffer: Steal<LintBuffer>,
  
 diff --git a/compiler/rustc_middle/src/mir/interpret/mod.rs b/compiler/rustc_middle/src/mir/interpret/mod.rs
-index 10aa953..43a1222 100644
+index 10aa9532..43a12224 100644
 --- a/compiler/rustc_middle/src/mir/interpret/mod.rs
 +++ b/compiler/rustc_middle/src/mir/interpret/mod.rs
 @@ -10,13 +10,15 @@ mod value;
@@ -12940,7 +12940,7 @@ index 10aa953..43a1222 100644
  }
  
 diff --git a/compiler/rustc_middle/src/mono.rs b/compiler/rustc_middle/src/mono.rs
-index a54ca4f..fb17a6f 100644
+index a54ca4fa..fb17a6f3 100644
 --- a/compiler/rustc_middle/src/mono.rs
 +++ b/compiler/rustc_middle/src/mono.rs
 @@ -14,6 +14,7 @@ use rustc_hashes::Hash128;
@@ -13017,7 +13017,7 @@ index a54ca4f..fb17a6f 100644
      /// Collect items that are used, i.e., actually needed for codegen.
      ///
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index ddaf12f..65775f6 100644
+index ddaf12f9..65775f61 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
 @@ -76,7 +76,7 @@ use rustc_middle::middle::resolve::TypeRelativeDelegationRes;
@@ -13096,7 +13096,7 @@ index ddaf12f..65775f6 100644
  
      query anon_const_kind(def_id: DefId) -> ty::AnonConstKind {
 diff --git a/compiler/rustc_middle/src/query/calls.rs b/compiler/rustc_middle/src/query/calls.rs
-index 8c7d35d..537ce34 100644
+index 8c7d35de..537ce345 100644
 --- a/compiler/rustc_middle/src/query/calls.rs
 +++ b/compiler/rustc_middle/src/query/calls.rs
 @@ -210,6 +210,10 @@ where
@@ -13120,7 +13120,7 @@ index 8c7d35d..537ce34 100644
      match try_get_cached(tcx, &query.cache, key) {
          Some(old) => {
 diff --git a/compiler/rustc_middle/src/query/erase.rs b/compiler/rustc_middle/src/query/erase.rs
-index b0281a7..e968d04 100644
+index b0281a70..e968d044 100644
 --- a/compiler/rustc_middle/src/query/erase.rs
 +++ b/compiler/rustc_middle/src/query/erase.rs
 @@ -14,10 +14,10 @@ use rustc_ast::tokenstream::TokenStream;
@@ -13146,7 +13146,7 @@ index b0281a7..e968d04 100644
      Result<Option<ty::EarlyBinder<'_, ty::Const<'_>>>, ErrorGuaranteed>,
      Result<Option<ty::Instance<'_>>, ErrorGuaranteed>,
 diff --git a/compiler/rustc_middle/src/query/job.rs b/compiler/rustc_middle/src/query/job.rs
-index 99ae3ca..b8b5787 100644
+index 99ae3cac..b8b5787c 100644
 --- a/compiler/rustc_middle/src/query/job.rs
 +++ b/compiler/rustc_middle/src/query/job.rs
 @@ -2,6 +2,7 @@ use std::fmt::Debug;
@@ -13188,7 +13188,7 @@ index 99ae3ca..b8b5787 100644
  
  #[derive(Clone, Debug)]
 diff --git a/compiler/rustc_middle/src/query/mod.rs b/compiler/rustc_middle/src/query/mod.rs
-index e67826e..c5716bf 100644
+index e67826e7..c5716bf3 100644
 --- a/compiler/rustc_middle/src/query/mod.rs
 +++ b/compiler/rustc_middle/src/query/mod.rs
 @@ -1,5 +1,5 @@
@@ -13199,7 +13199,7 @@ index e67826e..c5716bf 100644
  pub use self::job::{
      ActiveKeyStatus, QueryCycle, QueryJob, QueryJobId, QueryLatch, QueryStackFrame, QueryState,
 diff --git a/compiler/rustc_middle/src/query/modifiers.rs b/compiler/rustc_middle/src/query/modifiers.rs
-index 4fd91ca..354de35 100644
+index 4fd91caa..354de35a 100644
 --- a/compiler/rustc_middle/src/query/modifiers.rs
 +++ b/compiler/rustc_middle/src/query/modifiers.rs
 @@ -18,6 +18,18 @@
@@ -13222,7 +13222,7 @@ index 4fd91ca..354de35 100644
  ///
  /// The query's return values are cached to disk, and can be loaded by subsequent
 diff --git a/compiler/rustc_middle/src/query/on_disk_cache.rs b/compiler/rustc_middle/src/query/on_disk_cache.rs
-index 20c1c5c..620b46b 100644
+index 20c1c5c1..620b46b0 100644
 --- a/compiler/rustc_middle/src/query/on_disk_cache.rs
 +++ b/compiler/rustc_middle/src/query/on_disk_cache.rs
 @@ -12,6 +12,7 @@ use rustc_data_structures::unord::{UnordMap, UnordSet};
@@ -13845,7 +13845,7 @@ index 20c1c5c..620b46b 100644
  
      // copy&paste impl from rustc_metadata
 diff --git a/compiler/rustc_middle/src/query/query_api.rs b/compiler/rustc_middle/src/query/query_api.rs
-index 325d8de..8fc95f1 100644
+index 325d8def..8fc95f16 100644
 --- a/compiler/rustc_middle/src/query/query_api.rs
 +++ b/compiler/rustc_middle/src/query/query_api.rs
 @@ -17,6 +17,7 @@ macro_rules! define_query_api {
@@ -13857,7 +13857,7 @@ index 325d8de..8fc95f1 100644
                      depth_limit: $depth_limit:literal,
                      desc: $desc:expr,
 diff --git a/compiler/rustc_middle/src/query/system.rs b/compiler/rustc_middle/src/query/system.rs
-index e217ee1..d0cddb5 100644
+index e217ee18..d0cddb5c 100644
 --- a/compiler/rustc_middle/src/query/system.rs
 +++ b/compiler/rustc_middle/src/query/system.rs
 @@ -11,7 +11,7 @@ use crate::dep_graph::{
@@ -13884,7 +13884,7 @@ index e217ee1..d0cddb5 100644
      ///
      /// For `no_hash` queries, this function pointer is None.
 diff --git a/compiler/rustc_middle/src/ty/codec.rs b/compiler/rustc_middle/src/ty/codec.rs
-index 81462e2..20b9273 100644
+index 81462e21..20b92734 100644
 --- a/compiler/rustc_middle/src/ty/codec.rs
 +++ b/compiler/rustc_middle/src/ty/codec.rs
 @@ -37,6 +37,23 @@ pub trait TyEncoder<'tcx>: SpanEncoder {
@@ -13964,7 +13964,7 @@ index 81462e2..20b9273 100644
      let existing_shorthand = cache(encoder).get(value).copied();
      if let Some(shorthand) = existing_shorthand {
 diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
-index 5cd7322..216deda 100644
+index 5cd7322c..216deda3 100644
 --- a/compiler/rustc_middle/src/ty/context.rs
 +++ b/compiler/rustc_middle/src/ty/context.rs
 @@ -23,12 +23,13 @@ use rustc_crate_store::{CrateStoreDyn, Untracked};
@@ -14127,7 +14127,7 @@ index 5cd7322..216deda 100644
  
      /// Whether this def is one of the special bin crate entrypoint functions that must have a
 diff --git a/compiler/rustc_middle/src/ty/generics.rs b/compiler/rustc_middle/src/ty/generics.rs
-index 353ac74..8dad80f 100644
+index 353ac74b..8dad80f9 100644
 --- a/compiler/rustc_middle/src/ty/generics.rs
 +++ b/compiler/rustc_middle/src/ty/generics.rs
 @@ -1,7 +1,7 @@
@@ -14162,7 +14162,7 @@ index 353ac74..8dad80f 100644
          stabilized_hashmap.sort_by_key(|(_, v)| **v);
          f.debug_struct("Generics")
 diff --git a/compiler/rustc_middle/src/ty/instance.rs b/compiler/rustc_middle/src/ty/instance.rs
-index 1a00293..f178ea8 100644
+index 1a00293f..f178ea81 100644
 --- a/compiler/rustc_middle/src/ty/instance.rs
 +++ b/compiler/rustc_middle/src/ty/instance.rs
 @@ -13,6 +13,7 @@ use tracing::{debug, instrument};
@@ -14204,7 +14204,7 @@ index 1a00293..f178ea8 100644
  }
  
 diff --git a/compiler/rustc_mir_build/src/builder/matches/mod.rs b/compiler/rustc_mir_build/src/builder/matches/mod.rs
-index f9c3997..0e297b7 100644
+index f9c39979..0e297b7e 100644
 --- a/compiler/rustc_mir_build/src/builder/matches/mod.rs
 +++ b/compiler/rustc_mir_build/src/builder/matches/mod.rs
 @@ -21,7 +21,7 @@ use rustc_middle::ty::consts::ConstExt;
@@ -14228,7 +14228,7 @@ index f9c3997..0e297b7 100644
              let block = &self.cfg.basic_blocks[arm_block];
              let last_location = block.statements.last().map(|s| s.source_info);
 diff --git a/compiler/rustc_mir_build/src/check_unsafety.rs b/compiler/rustc_mir_build/src/check_unsafety.rs
-index e8cc5dc..d3a2f5b 100644
+index e8cc5dc0..d3a2f5b0 100644
 --- a/compiler/rustc_mir_build/src/check_unsafety.rs
 +++ b/compiler/rustc_mir_build/src/check_unsafety.rs
 @@ -185,7 +185,7 @@ impl<'tcx> UnsafetyVisitor<'_, 'tcx> {
@@ -14250,7 +14250,7 @@ index e8cc5dc..d3a2f5b 100644
  
      let hir_id = tcx.local_def_id_to_hir_id(def);
 diff --git a/compiler/rustc_mir_build/src/thir/cx/block.rs b/compiler/rustc_mir_build/src/thir/cx/block.rs
-index ea27252..f4b57de 100644
+index ea27252a..f4b57dec 100644
 --- a/compiler/rustc_mir_build/src/thir/cx/block.rs
 +++ b/compiler/rustc_mir_build/src/thir/cx/block.rs
 @@ -79,7 +79,7 @@ impl<'tcx> ThirBuildCx<'tcx> {
@@ -14263,7 +14263,7 @@ index ea27252..f4b57de 100644
                              Some(_) | None => local.span,
                          };
 diff --git a/compiler/rustc_mir_build/src/thir/pattern/mod.rs b/compiler/rustc_mir_build/src/thir/pattern/mod.rs
-index f5e44d7..24cf5ec 100644
+index f5e44d76..24cf5ecb 100644
 --- a/compiler/rustc_mir_build/src/thir/pattern/mod.rs
 +++ b/compiler/rustc_mir_build/src/thir/pattern/mod.rs
 @@ -367,7 +367,7 @@ impl<'tcx, 'ptcx> PatCtxt<'tcx, 'ptcx> {
@@ -14276,7 +14276,7 @@ index f5e44d7..24cf5ec 100644
  
                  let mode = *self
 diff --git a/compiler/rustc_mir_transform/src/lib.rs b/compiler/rustc_mir_transform/src/lib.rs
-index 95a708f..6c30aa3 100644
+index 95a708f1..6c30aa3f 100644
 --- a/compiler/rustc_mir_transform/src/lib.rs
 +++ b/compiler/rustc_mir_transform/src/lib.rs
 @@ -464,7 +464,7 @@ fn mir_promoted(
@@ -14325,7 +14325,7 @@ index 95a708f..6c30aa3 100644
      for body in &mut promoted {
          run_analysis_to_runtime_passes(tcx, body);
 diff --git a/compiler/rustc_monomorphize/src/collector.rs b/compiler/rustc_monomorphize/src/collector.rs
-index bfe3ba9..850eeb6 100644
+index bfe3ba91..850eeb66 100644
 --- a/compiler/rustc_monomorphize/src/collector.rs
 +++ b/compiler/rustc_monomorphize/src/collector.rs
 @@ -207,20 +207,24 @@
@@ -14526,7 +14526,7 @@ index bfe3ba9..850eeb6 100644
      providers.hooks.should_codegen_locally = should_codegen_locally;
      providers.queries.items_of_instance = items_of_instance;
 diff --git a/compiler/rustc_monomorphize/src/lib.rs b/compiler/rustc_monomorphize/src/lib.rs
-index ec52a83..01285a3 100644
+index ec52a837..01285a31 100644
 --- a/compiler/rustc_monomorphize/src/lib.rs
 +++ b/compiler/rustc_monomorphize/src/lib.rs
 @@ -22,6 +22,7 @@ mod util;
@@ -14538,7 +14538,7 @@ index ec52a83..01285a3 100644
  
  fn custom_coerce_unsize_info<'tcx>(
 diff --git a/compiler/rustc_monomorphize/src/partitioning.rs b/compiler/rustc_monomorphize/src/partitioning.rs
-index 43ce963..af3d739 100644
+index 43ce9634..af3d7390 100644
 --- a/compiler/rustc_monomorphize/src/partitioning.rs
 +++ b/compiler/rustc_monomorphize/src/partitioning.rs
 @@ -95,18 +95,22 @@
@@ -14782,7 +14782,7 @@ index 43ce963..af3d739 100644
  
      collector::provide(providers);
 diff --git a/compiler/rustc_parse/src/lib.rs b/compiler/rustc_parse/src/lib.rs
-index 8a73215..1e96fa6 100644
+index 8a732153..1e96fa68 100644
 --- a/compiler/rustc_parse/src/lib.rs
 +++ b/compiler/rustc_parse/src/lib.rs
 @@ -17,12 +17,13 @@ use rustc_ast as ast;
@@ -14878,7 +14878,7 @@ index 8a73215..1e96fa6 100644
  ///
  /// On failure, the errors must be consumed via `unwrap_or_emit_fatal`, `emit`, `cancel`,
 diff --git a/compiler/rustc_query_impl/src/dep_kind_vtables.rs b/compiler/rustc_query_impl/src/dep_kind_vtables.rs
-index 5791ca4..87c5509 100644
+index 5791ca47..87c55099 100644
 --- a/compiler/rustc_query_impl/src/dep_kind_vtables.rs
 +++ b/compiler/rustc_query_impl/src/dep_kind_vtables.rs
 @@ -100,6 +100,7 @@ mod non_query {
@@ -14928,7 +14928,7 @@ index 5791ca4..87c5509 100644
                      $no_force,
                  )
 diff --git a/compiler/rustc_query_impl/src/execution.rs b/compiler/rustc_query_impl/src/execution.rs
-index ca60614..b0ef68b 100644
+index ca60614b..b0ef68b1 100644
 --- a/compiler/rustc_query_impl/src/execution.rs
 +++ b/compiler/rustc_query_impl/src/execution.rs
 @@ -2,16 +2,18 @@ use std::hash::Hash;
@@ -15260,7 +15260,7 @@ index ca60614..b0ef68b 100644
          // Tell the caller that we couldn't force the node.
          return false;
 diff --git a/compiler/rustc_query_impl/src/incremental.rs b/compiler/rustc_query_impl/src/incremental.rs
-index a030fe7..e6b0439 100644
+index a030fe71..e6b0439f 100644
 --- a/compiler/rustc_query_impl/src/incremental.rs
 +++ b/compiler/rustc_query_impl/src/incremental.rs
 @@ -2,9 +2,7 @@ use rustc_data_structures::fingerprint::{Fingerprint, PackedFingerprint};
@@ -15318,7 +15318,7 @@ index a030fe7..e6b0439 100644
 +    tcx.dep_graph.with_query_deserialization(|| on_disk_cache.try_load_query_key(tcx, prev_index))
 +}
 diff --git a/compiler/rustc_query_impl/src/job.rs b/compiler/rustc_query_impl/src/job.rs
-index e0eaefa..3f807f8 100644
+index e0eaefa7..3f807f8a 100644
 --- a/compiler/rustc_query_impl/src/job.rs
 +++ b/compiler/rustc_query_impl/src/job.rs
 @@ -1,11 +1,12 @@
@@ -15364,7 +15364,7 @@ index e0eaefa..3f807f8 100644
      let waiter = job_map
          .map
 diff --git a/compiler/rustc_query_impl/src/query_vtables.rs b/compiler/rustc_query_impl/src/query_vtables.rs
-index 0d05be1..56a1068 100644
+index 0d05be18..56a10681 100644
 --- a/compiler/rustc_query_impl/src/query_vtables.rs
 +++ b/compiler/rustc_query_impl/src/query_vtables.rs
 @@ -29,6 +29,7 @@ macro_rules! define_queries {
@@ -15397,7 +15397,7 @@ index 0d05be1..56a1068 100644
                          handle_cycle_error_fn: |tcx, key, cycle, err| {
                              use rustc_middle::query::erase::erase_val;
 diff --git a/compiler/rustc_resolve/src/late.rs b/compiler/rustc_resolve/src/late.rs
-index e1787ea..fbcdf0f 100644
+index e1787ead..fbcdf0fd 100644
 --- a/compiler/rustc_resolve/src/late.rs
 +++ b/compiler/rustc_resolve/src/late.rs
 @@ -2206,6 +2206,7 @@ impl<'a, 'ast, 'ra, 'tcx> LateResolutionVisitor<'a, 'ast, 'ra, 'tcx> {
@@ -15409,7 +15409,7 @@ index e1787ea..fbcdf0f 100644
      }
  
 diff --git a/compiler/rustc_resolve/src/lib.rs b/compiler/rustc_resolve/src/lib.rs
-index 0a96bec..5171d54 100644
+index 0a96becf..5171d547 100644
 --- a/compiler/rustc_resolve/src/lib.rs
 +++ b/compiler/rustc_resolve/src/lib.rs
 @@ -46,6 +46,7 @@ use rustc_ast::{
@@ -15477,7 +15477,7 @@ index 0a96bec..5171d54 100644
              disambiguators,
          };
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 29a82f8..395f749 100644
+index 29a82f80..395f7491 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
 @@ -178,6 +178,55 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {
@@ -15571,7 +15571,7 @@ index 29a82f8..395f749 100644
          Ok(Arc::clone(ext))
      }
 diff --git a/compiler/rustc_serialize/src/opaque.rs b/compiler/rustc_serialize/src/opaque.rs
-index 4a644d3..6caf672 100644
+index 4a644d3b..6caf6726 100644
 --- a/compiler/rustc_serialize/src/opaque.rs
 +++ b/compiler/rustc_serialize/src/opaque.rs
 @@ -41,7 +41,8 @@ pub struct FileEncoder<'a> {
@@ -15647,7 +15647,7 @@ index 4a644d3..6caf672 100644
                      f(buf);
                  }
 diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
-index 753a4ed..d00b9d7 100644
+index 753a4ed0..d00b9d78 100644
 --- a/compiler/rustc_session/src/config.rs
 +++ b/compiler/rustc_session/src/config.rs
 @@ -10,7 +10,9 @@ use std::hash::Hash;
@@ -15930,7 +15930,7 @@ index 753a4ed..d00b9d7 100644
          verbose,
          target_modifiers: collected_options.target_modifiers,
 diff --git a/compiler/rustc_session/src/options.rs b/compiler/rustc_session/src/options.rs
-index 0e06713..dd2006a 100644
+index 0e067130..dd2006a8 100644
 --- a/compiler/rustc_session/src/options.rs
 +++ b/compiler/rustc_session/src/options.rs
 @@ -435,6 +435,11 @@ top_level_options!(
@@ -15984,7 +15984,7 @@ index 0e06713..dd2006a 100644
      print_type_sizes: bool = (false, parse_bool, [UNTRACKED],
          "print layout information for each type encountered (default: no)"),
 diff --git a/compiler/rustc_session/src/parse.rs b/compiler/rustc_session/src/parse.rs
-index b9555e6..ebbfec0 100644
+index b9555e65..ebbfec0d 100644
 --- a/compiler/rustc_session/src/parse.rs
 +++ b/compiler/rustc_session/src/parse.rs
 @@ -1,14 +1,16 @@
@@ -16095,7 +16095,7 @@ index b9555e6..ebbfec0 100644
          let sm = Arc::new(SourceMap::new(FilePathMapping::empty()));
          let emitter = Box::new(AnnotateSnippetEmitter::new(stderr_destination(ColorConfig::Auto)));
 diff --git a/compiler/rustc_session/src/session.rs b/compiler/rustc_session/src/session.rs
-index 060e614..da04da9 100644
+index 060e614e..da04da98 100644
 --- a/compiler/rustc_session/src/session.rs
 +++ b/compiler/rustc_session/src/session.rs
 @@ -521,6 +521,13 @@ pub struct Session {
@@ -16154,7 +16154,7 @@ index 060e614..da04da9 100644
          target_filesearch,
          host_filesearch,
 diff --git a/compiler/rustc_span/src/hygiene.rs b/compiler/rustc_span/src/hygiene.rs
-index a081bd1..a6bc677 100644
+index a081bd1b..a6bc6771 100644
 --- a/compiler/rustc_span/src/hygiene.rs
 +++ b/compiler/rustc_span/src/hygiene.rs
 @@ -24,9 +24,10 @@
@@ -16421,7 +16421,7 @@ index a081bd1..a6bc677 100644
              transparency.stable_hash(hcx, hasher);
          }
 diff --git a/compiler/rustc_span/src/lib.rs b/compiler/rustc_span/src/lib.rs
-index 20950c1..62dafa7 100644
+index 20950c1a..62dafa72 100644
 --- a/compiler/rustc_span/src/lib.rs
 +++ b/compiler/rustc_span/src/lib.rs
 @@ -116,11 +116,12 @@ pub fn dummy_spanned<T>(t: T) -> Spanned<T> {
@@ -16713,7 +16713,7 @@ index 20950c1..62dafa7 100644
          match self.lookup_line(pos) {
              Some(a) => {
 diff --git a/compiler/rustc_span/src/source_map.rs b/compiler/rustc_span/src/source_map.rs
-index f394765..3f38a60 100644
+index f394765a..3f38a60b 100644
 --- a/compiler/rustc_span/src/source_map.rs
 +++ b/compiler/rustc_span/src/source_map.rs
 @@ -174,6 +174,17 @@ struct SourceMapFiles {
@@ -16879,7 +16879,7 @@ index f394765..3f38a60 100644
                      // If either the embeddable name or the working directory was
                      // remapped, then the filename was remapped
 diff --git a/compiler/rustc_span/src/span_encoding.rs b/compiler/rustc_span/src/span_encoding.rs
-index 64280d5..4326e64 100644
+index 64280d5c..4326e643 100644
 --- a/compiler/rustc_span/src/span_encoding.rs
 +++ b/compiler/rustc_span/src/span_encoding.rs
 @@ -1,5 +1,5 @@
@@ -16997,7 +16997,7 @@ index 64280d5..4326e64 100644
 +    crate::with_session_globals(|session_globals| f(&session_globals.span_interner))
  }
 diff --git a/compiler/rustc_span/src/symbol.rs b/compiler/rustc_span/src/symbol.rs
-index e62ad42..6fe0b43 100644
+index e62ad428..6fe0b437 100644
 --- a/compiler/rustc_span/src/symbol.rs
 +++ b/compiler/rustc_span/src/symbol.rs
 @@ -9,7 +9,7 @@ use rustc_arena::DroplessArena;
@@ -17127,7 +17127,7 @@ index e62ad42..6fe0b43 100644
  }
  
 diff --git a/compiler/rustc_trait_selection/src/traits/fulfill.rs b/compiler/rustc_trait_selection/src/traits/fulfill.rs
-index aae323a..2ba9b94 100644
+index aae323ae..2ba9b945 100644
 --- a/compiler/rustc_trait_selection/src/traits/fulfill.rs
 +++ b/compiler/rustc_trait_selection/src/traits/fulfill.rs
 @@ -26,7 +26,7 @@ use super::effects::{self, HostEffectObligation};
@@ -17172,7 +17172,7 @@ index aae323a..2ba9b94 100644
                  return ProcessResult::Changed(Default::default());
              } else {
 diff --git a/compiler/rustc_trait_selection/src/traits/mod.rs b/compiler/rustc_trait_selection/src/traits/mod.rs
-index 8ad7fd4..20babbf 100644
+index 8ad7fd4a..20babbf3 100644
 --- a/compiler/rustc_trait_selection/src/traits/mod.rs
 +++ b/compiler/rustc_trait_selection/src/traits/mod.rs
 @@ -839,12 +839,34 @@ fn replace_param_and_infer_args_with_placeholder<'tcx>(
@@ -17211,7 +17211,7 @@ index 8ad7fd4..20babbf 100644
          .infer_ctxt()
          .with_next_trait_solver(true)
 diff --git a/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs b/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
-index 297bfd4..2bfe7a2 100644
+index 297bfd44..2bfe7a20 100644
 --- a/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
 +++ b/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
 @@ -83,6 +83,24 @@ impl<'tcx> InferCtxt<'tcx> {
@@ -17240,7 +17240,7 @@ index 297bfd4..2bfe7a2 100644
      fn evaluate_obligation(
          &self,
 diff --git a/compiler/rustc_trait_selection/src/traits/query/normalize.rs b/compiler/rustc_trait_selection/src/traits/query/normalize.rs
-index 7826977..8707758 100644
+index 78269778..87077585 100644
 --- a/compiler/rustc_trait_selection/src/traits/query/normalize.rs
 +++ b/compiler/rustc_trait_selection/src/traits/query/normalize.rs
 @@ -343,7 +343,11 @@ impl<'a, 'tcx> QueryNormalizer<'a, 'tcx> {
@@ -17257,7 +17257,7 @@ index 7826977..8707758 100644
              ty::AliasTermKind::FreeTy { .. } | ty::AliasTermKind::FreeConst { .. } => {
                  tcx.normalize_canonicalized_free_alias(c_term)
 diff --git a/compiler/rustc_traits/src/normalize_projection_ty.rs b/compiler/rustc_traits/src/normalize_projection_ty.rs
-index c3fe949..880cfe5 100644
+index c3fe949d..880cfe58 100644
 --- a/compiler/rustc_traits/src/normalize_projection_ty.rs
 +++ b/compiler/rustc_traits/src/normalize_projection_ty.rs
 @@ -1,4 +1,4 @@
@@ -17302,7 +17302,7 @@ index c3fe949..880cfe5 100644
          |ocx, ParamEnvAnd { param_env, value: goal }| {
              debug_assert!(!ocx.infcx.next_trait_solver());
 diff --git a/src/bootstrap/src/core/build_steps/compile.rs b/src/bootstrap/src/core/build_steps/compile.rs
-index b1157ef..e5d5414 100644
+index b1157ef3..e5d5414a 100644
 --- a/src/bootstrap/src/core/build_steps/compile.rs
 +++ b/src/bootstrap/src/core/build_steps/compile.rs
 @@ -2909,7 +2909,12 @@ pub fn strip_debug(builder: &Builder<'_>, target: TargetSelection, path: &Path)
@@ -17320,7 +17320,7 @@ index b1157ef..e5d5414 100644
      t!(stamp.write());
  
 diff --git a/src/bootstrap/src/core/builder/cargo.rs b/src/bootstrap/src/core/builder/cargo.rs
-index 754f4a5..3df888b 100644
+index 754f4a54..3df888b5 100644
 --- a/src/bootstrap/src/core/builder/cargo.rs
 +++ b/src/bootstrap/src/core/builder/cargo.rs
 @@ -541,6 +541,15 @@ impl From<Cargo> for BootstrapCommand {
@@ -17340,7 +17340,7 @@ index 754f4a5..3df888b 100644
  
          if cargo.build_compiler_stage == 0 {
 diff --git a/src/bootstrap/src/core/session.rs b/src/bootstrap/src/core/session.rs
-index 4ad04df..b55fdae 100644
+index 4ad04df7..b55fdaee 100644
 --- a/src/bootstrap/src/core/session.rs
 +++ b/src/bootstrap/src/core/session.rs
 @@ -969,7 +969,10 @@ impl Session {
@@ -17357,7 +17357,7 @@ index 4ad04df..b55fdae 100644
              RemapScheme::Compiler => {
 diff --git a/src/tools/cargo/src/bin/cargo/alloc.rs b/src/tools/cargo/src/bin/cargo/alloc.rs
 new file mode 100644
-index 0000000..7574930
+index 00000000..75749308
 --- /dev/null
 +++ b/src/tools/cargo/src/bin/cargo/alloc.rs
 @@ -0,0 +1,235 @@
@@ -17597,7 +17597,7 @@ index 0000000..7574930
 +    }
 +}
 diff --git a/src/tools/cargo/src/bin/cargo/cli.rs b/src/tools/cargo/src/bin/cargo/cli.rs
-index 3205bed..64fe052 100644
+index 3205bedf..64fe0522 100644
 --- a/src/tools/cargo/src/bin/cargo/cli.rs
 +++ b/src/tools/cargo/src/bin/cargo/cli.rs
 @@ -94,7 +94,7 @@ pub fn main(gctx: &mut GlobalContext) -> CliResult {
@@ -17610,7 +17610,7 @@ index 3205bed..64fe052 100644
          exec.exec(gctx, subcommand_args)?;
      }
 diff --git a/src/tools/cargo/src/bin/cargo/main.rs b/src/tools/cargo/src/bin/cargo/main.rs
-index 77dd77c..3fb9ae3 100644
+index 77dd77c8..3fb9ae38 100644
 --- a/src/tools/cargo/src/bin/cargo/main.rs
 +++ b/src/tools/cargo/src/bin/cargo/main.rs
 @@ -9,11 +9,17 @@ use std::ffi::OsStr;
@@ -17632,7 +17632,7 @@ index 77dd77c..3fb9ae3 100644
      let _guard = setup_logger();
  
 diff --git a/src/tools/cargo/src/compiler/build_runner/compilation_files.rs b/src/tools/cargo/src/compiler/build_runner/compilation_files.rs
-index ee2b660..3314f7e 100644
+index ee2b6601..3314f7e7 100644
 --- a/src/tools/cargo/src/compiler/build_runner/compilation_files.rs
 +++ b/src/tools/cargo/src/compiler/build_runner/compilation_files.rs
 @@ -10,6 +10,7 @@ use std::sync::Arc;
@@ -17765,7 +17765,7 @@ index ee2b660..3314f7e 100644
  
      // Unique metadata per (name, source, version) triple. This'll allow us
 diff --git a/src/tools/cargo/src/compiler/build_runner/mod.rs b/src/tools/cargo/src/compiler/build_runner/mod.rs
-index 4bf69f6..5a42529 100644
+index 4bf69f65..5a425299 100644
 --- a/src/tools/cargo/src/compiler/build_runner/mod.rs
 +++ b/src/tools/cargo/src/compiler/build_runner/mod.rs
 @@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
@@ -17867,7 +17867,7 @@ index 4bf69f6..5a42529 100644
          // ourselves are building an rlib,
          !parent.requires_upstream_objects()
 diff --git a/src/tools/cargo/src/compiler/compilation.rs b/src/tools/cargo/src/compiler/compilation.rs
-index d24caee..9a9ae22 100644
+index d24caee8..9a9ae22e 100644
 --- a/src/tools/cargo/src/compiler/compilation.rs
 +++ b/src/tools/cargo/src/compiler/compilation.rs
 @@ -141,6 +141,9 @@ pub struct Compilation<'gctx> {
@@ -17889,7 +17889,7 @@ index d24caee..9a9ae22 100644
      }
  
 diff --git a/src/tools/cargo/src/compiler/custom_build.rs b/src/tools/cargo/src/compiler/custom_build.rs
-index e23a2ec..385f5a4 100644
+index e23a2ecc..385f5a46 100644
 --- a/src/tools/cargo/src/compiler/custom_build.rs
 +++ b/src/tools/cargo/src/compiler/custom_build.rs
 @@ -31,7 +31,7 @@
@@ -18201,7 +18201,7 @@ index e23a2ec..385f5a4 100644
              root.join("stdout")
          } else {
 diff --git a/src/tools/cargo/src/compiler/fingerprint/dep_info.rs b/src/tools/cargo/src/compiler/fingerprint/dep_info.rs
-index 3051f8f..300a65c 100644
+index 3051f8f5..300a65ce 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/dep_info.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/dep_info.rs
 @@ -428,7 +428,8 @@ pub fn parse_rustc_dep_info(rustc_dep_info: &Path) -> CargoResult<RustcDepInfo>
@@ -18216,7 +18216,7 @@ index 3051f8f..300a65c 100644
  
 diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
 new file mode 100644
-index 0000000..2043736
+index 00000000..2043736f
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
 @@ -0,0 +1,323 @@
@@ -18544,7 +18544,7 @@ index 0000000..2043736
 +        .collect()
 +}
 diff --git a/src/tools/cargo/src/compiler/fingerprint/mod.rs b/src/tools/cargo/src/compiler/fingerprint/mod.rs
-index ebaa5c3..38496bb 100644
+index ebaa5c34..38496bb6 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/mod.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/mod.rs
 @@ -359,6 +359,23 @@
@@ -18994,7 +18994,7 @@ index ebaa5c3..38496bb 100644
  }
  
 diff --git a/src/tools/cargo/src/compiler/job_queue/job.rs b/src/tools/cargo/src/compiler/job_queue/job.rs
-index 0c9d302..73b2134 100644
+index 0c9d302c..73b2134b 100644
 --- a/src/tools/cargo/src/compiler/job_queue/job.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/job.rs
 @@ -4,7 +4,7 @@ use std::fmt;
@@ -19072,7 +19072,7 @@ index 0c9d302..73b2134 100644
      }
  
 diff --git a/src/tools/cargo/src/compiler/job_queue/job_state.rs b/src/tools/cargo/src/compiler/job_queue/job_state.rs
-index b866821..a753c7b 100644
+index b8668213..a753c7b9 100644
 --- a/src/tools/cargo/src/compiler/job_queue/job_state.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/job_state.rs
 @@ -55,6 +55,12 @@ pub struct JobState<'a, 'gctx> {
@@ -19165,7 +19165,7 @@ index b866821..a753c7b 100644
              warning,
 diff --git a/src/tools/cargo/src/compiler/job_queue/memory.rs b/src/tools/cargo/src/compiler/job_queue/memory.rs
 new file mode 100644
-index 0000000..2a3f838
+index 00000000..2a3f838e
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/job_queue/memory.rs
 @@ -0,0 +1,60 @@
@@ -19230,7 +19230,7 @@ index 0000000..2a3f838
 +    }
 +}
 diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
-index a581e11..c6e1da3 100644
+index a581e113..c6e1da36 100644
 --- a/src/tools/cargo/src/compiler/job_queue/mod.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
 @@ -112,6 +112,8 @@
@@ -19863,7 +19863,7 @@ index a581e11..c6e1da3 100644
          match self.count {
 diff --git a/src/tools/cargo/src/compiler/job_queue/order.rs b/src/tools/cargo/src/compiler/job_queue/order.rs
 new file mode 100644
-index 0000000..e756393
+index 00000000..e7563937
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/job_queue/order.rs
 @@ -0,0 +1,251 @@
@@ -20120,7 +20120,7 @@ index 0000000..e756393
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/binary.rs b/src/tools/cargo/src/compiler/magasin/binary.rs
 new file mode 100644
-index 0000000..ddc1add
+index 00000000..ddc1addf
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/binary.rs
 @@ -0,0 +1,181 @@
@@ -20307,7 +20307,7 @@ index 0000000..ddc1add
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/cleanup.rs b/src/tools/cargo/src/compiler/magasin/cleanup.rs
 new file mode 100644
-index 0000000..9a0b2f7
+index 00000000..9a0b2f76
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/cleanup.rs
 @@ -0,0 +1,142 @@
@@ -20455,7 +20455,7 @@ index 0000000..9a0b2f7
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/entry.rs b/src/tools/cargo/src/compiler/magasin/entry.rs
 new file mode 100644
-index 0000000..c662b09
+index 00000000..c662b096
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/entry.rs
 @@ -0,0 +1,415 @@
@@ -20876,7 +20876,7 @@ index 0000000..c662b09
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/key.rs b/src/tools/cargo/src/compiler/magasin/key.rs
 new file mode 100644
-index 0000000..5dbec64
+index 00000000..5dbec64e
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/key.rs
 @@ -0,0 +1,242 @@
@@ -21124,7 +21124,7 @@ index 0000000..5dbec64
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/mod.rs b/src/tools/cargo/src/compiler/magasin/mod.rs
 new file mode 100644
-index 0000000..d71f8a8
+index 00000000..d71f8a8f
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/mod.rs
 @@ -0,0 +1,1660 @@
@@ -22790,7 +22790,7 @@ index 0000000..d71f8a8
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/script.rs b/src/tools/cargo/src/compiler/magasin/script.rs
 new file mode 100644
-index 0000000..fa1544e
+index 00000000..fa1544e0
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/script.rs
 @@ -0,0 +1,138 @@
@@ -22934,7 +22934,7 @@ index 0000000..fa1544e
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/sources.rs b/src/tools/cargo/src/compiler/magasin/sources.rs
 new file mode 100644
-index 0000000..17536d7
+index 00000000..17536d72
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/sources.rs
 @@ -0,0 +1,216 @@
@@ -23156,7 +23156,7 @@ index 0000000..17536d7
 +}
 diff --git a/src/tools/cargo/src/compiler/magasin/surroundings.rs b/src/tools/cargo/src/compiler/magasin/surroundings.rs
 new file mode 100644
-index 0000000..c64d85a
+index 00000000..c64d85a5
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/magasin/surroundings.rs
 @@ -0,0 +1,417 @@
@@ -23578,7 +23578,7 @@ index 0000000..c64d85a
 +    std::env::join_paths(dirs).unwrap_or_else(|_| list.to_os_string())
 +}
 diff --git a/src/tools/cargo/src/compiler/mod.rs b/src/tools/cargo/src/compiler/mod.rs
-index a2e6f37..79b7c55 100644
+index a2e6f378..79b7c553 100644
 --- a/src/tools/cargo/src/compiler/mod.rs
 +++ b/src/tools/cargo/src/compiler/mod.rs
 @@ -43,9 +43,12 @@ pub(crate) mod layout;
@@ -24147,7 +24147,7 @@ index a2e6f37..79b7c55 100644
  fn descriptive_pkg_name(name: &str, target: &Target, mode: &CompileMode) -> String {
 diff --git a/src/tools/cargo/src/compiler/relink.rs b/src/tools/cargo/src/compiler/relink.rs
 new file mode 100644
-index 0000000..0638313
+index 00000000..06383139
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/relink.rs
 @@ -0,0 +1,174 @@
@@ -24327,7 +24327,7 @@ index 0000000..0638313
 +}
 diff --git a/src/tools/cargo/src/compiler/semis/content.rs b/src/tools/cargo/src/compiler/semis/content.rs
 new file mode 100644
-index 0000000..04f48ef
+index 00000000..04f48efa
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/semis/content.rs
 @@ -0,0 +1,214 @@
@@ -24547,7 +24547,7 @@ index 0000000..04f48ef
 +}
 diff --git a/src/tools/cargo/src/compiler/semis/history.rs b/src/tools/cargo/src/compiler/semis/history.rs
 new file mode 100644
-index 0000000..c54ed99
+index 00000000..c54ed99a
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/semis/history.rs
 @@ -0,0 +1,79 @@
@@ -24632,7 +24632,7 @@ index 0000000..c54ed99
 +}
 diff --git a/src/tools/cargo/src/compiler/semis/mod.rs b/src/tools/cargo/src/compiler/semis/mod.rs
 new file mode 100644
-index 0000000..75c057c
+index 00000000..75c057c0
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/semis/mod.rs
 @@ -0,0 +1,1407 @@
@@ -26045,7 +26045,7 @@ index 0000000..75c057c
 +}
 diff --git a/src/tools/cargo/src/compiler/semis/neighbors.rs b/src/tools/cargo/src/compiler/semis/neighbors.rs
 new file mode 100644
-index 0000000..277b240
+index 00000000..277b2406
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/semis/neighbors.rs
 @@ -0,0 +1,138 @@
@@ -26189,7 +26189,7 @@ index 0000000..277b240
 +}
 diff --git a/src/tools/cargo/src/compiler/semis/strays.rs b/src/tools/cargo/src/compiler/semis/strays.rs
 new file mode 100644
-index 0000000..abf61fa
+index 00000000..abf61faf
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/semis/strays.rs
 @@ -0,0 +1,152 @@
@@ -26346,7 +26346,7 @@ index 0000000..abf61fa
 +    }
 +}
 diff --git a/src/tools/cargo/src/context/mod.rs b/src/tools/cargo/src/context/mod.rs
-index 146bf1d..6521334 100644
+index 146bf1d5..65213344 100644
 --- a/src/tools/cargo/src/context/mod.rs
 +++ b/src/tools/cargo/src/context/mod.rs
 @@ -88,6 +88,7 @@ use crate::util::restricted_names::is_glob_pattern;
@@ -26387,7 +26387,7 @@ index 146bf1d..6521334 100644
      pub fn deferred_global_last_use(&self) -> CargoResult<MutexGuard<'_, DeferredGlobalLastUse>> {
          let deferred = self
 diff --git a/src/tools/cargo/src/ops/cargo_clean.rs b/src/tools/cargo/src/ops/cargo_clean.rs
-index fa33bb2..47a0d10 100644
+index fa33bb27..47a0d109 100644
 --- a/src/tools/cargo/src/ops/cargo_clean.rs
 +++ b/src/tools/cargo/src/ops/cargo_clean.rs
 @@ -1,3 +1,4 @@
@@ -26427,7 +26427,7 @@ index fa33bb2..47a0d10 100644
              // Remove intermediate artifacts
              for (_compile_kind, layout) in &layouts_with_host {
 diff --git a/src/tools/cargo/src/ops/cargo_compile/mod.rs b/src/tools/cargo/src/ops/cargo_compile/mod.rs
-index bf55ba1..11c5d3e 100644
+index bf55ba18..11c5d3e5 100644
 --- a/src/tools/cargo/src/ops/cargo_compile/mod.rs
 +++ b/src/tools/cargo/src/ops/cargo_compile/mod.rs
 @@ -40,6 +40,7 @@ use std::hash::{Hash, Hasher};
@@ -26469,7 +26469,7 @@ index bf55ba1..11c5d3e 100644
  
  /// Executes `rustc --print <VALUE>`.
 diff --git a/src/tools/cargo/src/ops/cargo_fix/mod.rs b/src/tools/cargo/src/ops/cargo_fix/mod.rs
-index 90aeb7a..922b575 100644
+index 90aeb7a4..922b5752 100644
 --- a/src/tools/cargo/src/ops/cargo_fix/mod.rs
 +++ b/src/tools/cargo/src/ops/cargo_fix/mod.rs
 @@ -238,6 +238,7 @@ fn check_version_control(gctx: &GlobalContext, opts: &FixOptions) -> CargoResult
@@ -26481,7 +26481,7 @@ index 90aeb7a..922b575 100644
          let mut repo_opts = git2::StatusOptions::new();
          repo_opts.include_ignored(false);
 diff --git a/src/tools/cargo/src/sources/git/mod.rs b/src/tools/cargo/src/sources/git/mod.rs
-index 8c4d960..f522265 100644
+index 8c4d9605..f5222650 100644
 --- a/src/tools/cargo/src/sources/git/mod.rs
 +++ b/src/tools/cargo/src/sources/git/mod.rs
 @@ -7,10 +7,12 @@
@@ -26498,7 +26498,7 @@ index 8c4d960..f522265 100644
  mod utils;
  
 diff --git a/src/tools/cargo/src/sources/git/oxide.rs b/src/tools/cargo/src/sources/git/oxide.rs
-index 2bc4abf..6337052 100644
+index 2bc4abfd..63370525 100644
 --- a/src/tools/cargo/src/sources/git/oxide.rs
 +++ b/src/tools/cargo/src/sources/git/oxide.rs
 @@ -365,6 +365,7 @@ pub fn cargo_config_to_gitoxide_overrides(gctx: &GlobalContext) -> CargoResult<V
@@ -26511,7 +26511,7 @@ index 2bc4abf..6337052 100644
          // we really don't want to use them yet they insist on being used. See #6240
 diff --git a/src/tools/cargo/src/sources/git/setup.rs b/src/tools/cargo/src/sources/git/setup.rs
 new file mode 100644
-index 0000000..fde7f3c
+index 00000000..fde7f3c1
 --- /dev/null
 +++ b/src/tools/cargo/src/sources/git/setup.rs
 @@ -0,0 +1,22 @@
@@ -26538,7 +26538,7 @@ index 0000000..fde7f3c
 +    }
 +}
 diff --git a/src/tools/cargo/src/sources/git/utils.rs b/src/tools/cargo/src/sources/git/utils.rs
-index 1594ac4..92d3f26 100644
+index 1594ac4f..92d3f269 100644
 --- a/src/tools/cargo/src/sources/git/utils.rs
 +++ b/src/tools/cargo/src/sources/git/utils.rs
 @@ -2,6 +2,7 @@
@@ -26598,7 +26598,7 @@ index 1594ac4..92d3f26 100644
      // Skip anything related to templates, they just call all sorts of issues as
      // we really don't want to use them yet they insist on being used. See #6240
 diff --git a/src/tools/cargo/src/sources/registry/git_remote.rs b/src/tools/cargo/src/sources/registry/git_remote.rs
-index b030ee5..d38e295 100644
+index b030ee5d..d38e2955 100644
 --- a/src/tools/cargo/src/sources/registry/git_remote.rs
 +++ b/src/tools/cargo/src/sources/registry/git_remote.rs
 @@ -113,6 +113,7 @@ impl<'gctx> GitRegistry<'gctx> {
@@ -26610,7 +26610,7 @@ index b030ee5..d38e295 100644
                  Ok(repo) => repo,
                  Err(_) => {
 diff --git a/src/tools/cargo/src/sources/registry/mod.rs b/src/tools/cargo/src/sources/registry/mod.rs
-index 1e84ee4..842e380 100644
+index 1e84ee40..842e3802 100644
 --- a/src/tools/cargo/src/sources/registry/mod.rs
 +++ b/src/tools/cargo/src/sources/registry/mod.rs
 @@ -673,8 +673,21 @@ impl<'gctx> RegistrySource<'gctx> {
@@ -26636,7 +26636,7 @@ index 1e84ee4..842e380 100644
          &self,
          dep: &Dependency,
 diff --git a/src/tools/cargo/src/sources/replaced.rs b/src/tools/cargo/src/sources/replaced.rs
-index 14e891a..cc0d46b 100644
+index 14e891a3..cc0d46b0 100644
 --- a/src/tools/cargo/src/sources/replaced.rs
 +++ b/src/tools/cargo/src/sources/replaced.rs
 @@ -1,3 +1,5 @@
@@ -26658,7 +26658,7 @@ index 14e891a..cc0d46b 100644
          let id = id.with_source_id(self.replace_with);
          let pkg = self.inner.download(id).await.map_err(|e| {
 diff --git a/src/tools/cargo/src/sources/source.rs b/src/tools/cargo/src/sources/source.rs
-index 071c3b9..0faa64e 100644
+index 071c3b95..0faa64e6 100644
 --- a/src/tools/cargo/src/sources/source.rs
 +++ b/src/tools/cargo/src/sources/source.rs
 @@ -3,6 +3,7 @@
@@ -26693,7 +26693,7 @@ index 071c3b9..0faa64e 100644
          &self,
          dep: &Dependency,
 diff --git a/src/tools/cargo/src/util/dependency_queue.rs b/src/tools/cargo/src/util/dependency_queue.rs
-index 1f5aebe..1e8c058 100644
+index 1f5aebe9..1e8c058a 100644
 --- a/src/tools/cargo/src/util/dependency_queue.rs
 +++ b/src/tools/cargo/src/util/dependency_queue.rs
 @@ -36,6 +36,14 @@ pub struct DependencyQueue<N: Hash + Eq, E: Hash + Eq, V> {
@@ -26807,7 +26807,7 @@ index 1f5aebe..1e8c058 100644
 +    }
  }
 diff --git a/src/tools/cargo/src/util/flock.rs b/src/tools/cargo/src/util/flock.rs
-index 14a2fde..06ce7ce 100644
+index 14a2fde5..06ce7ceb 100644
 --- a/src/tools/cargo/src/util/flock.rs
 +++ b/src/tools/cargo/src/util/flock.rs
 @@ -21,9 +21,7 @@ use cargo_util::paths;
@@ -26821,7 +26821,7 @@ index 14a2fde..06ce7ce 100644
  pub(crate) use self::imp::unlock;
  
 diff --git a/src/tools/cargo/src/util/rustc.rs b/src/tools/cargo/src/util/rustc.rs
-index 209ada4..eb16859 100644
+index 209ada41..eb168593 100644
 --- a/src/tools/cargo/src/util/rustc.rs
 +++ b/src/tools/cargo/src/util/rustc.rs
 @@ -117,6 +117,15 @@ impl Rustc {
@@ -26841,7 +26841,7 @@ index 209ada4..eb16859 100644
      pub fn process(&self) -> ProcessBuilder {
          let mut cmd = ProcessBuilder::new(self.path.as_path()).wrapped(self.wrapper.as_ref());
 diff --git a/src/tools/cargo/src/util/vcs.rs b/src/tools/cargo/src/util/vcs.rs
-index 2d747e1..c105892 100644
+index 2d747e10..c105892a 100644
 --- a/src/tools/cargo/src/util/vcs.rs
 +++ b/src/tools/cargo/src/util/vcs.rs
 @@ -32,10 +32,12 @@ pub struct FossilRepo;
@@ -26858,7 +26858,7 @@ index 2d747e1..c105892 100644
      }
  }
 diff --git a/src/tools/cargo/src/workspace/global_cache_tracker.rs b/src/tools/cargo/src/workspace/global_cache_tracker.rs
-index 27adaa6..530e72c 100644
+index 27adaa61..530e72c2 100644
 --- a/src/tools/cargo/src/workspace/global_cache_tracker.rs
 +++ b/src/tools/cargo/src/workspace/global_cache_tracker.rs
 @@ -355,9 +355,25 @@ impl GlobalCacheTracker {
@@ -26927,7 +26927,7 @@ index 27adaa6..530e72c 100644
  #[tracing::instrument]
  fn du_git_checkout(path: &Path) -> CargoResult<u64> {
 diff --git a/src/tools/cargo/src/workspace/package.rs b/src/tools/cargo/src/workspace/package.rs
-index 378e9fd..6eb5d49 100644
+index 378e9fdb..6eb5d49a 100644
 --- a/src/tools/cargo/src/workspace/package.rs
 +++ b/src/tools/cargo/src/workspace/package.rs
 @@ -701,6 +701,18 @@ impl<'gctx> PackageSet<'gctx> {
@@ -26951,7 +26951,7 @@ index 378e9fd..6eb5d49 100644
      }
 diff --git a/src/tools/cargo/src/workspace/parser/ahead.rs b/src/tools/cargo/src/workspace/parser/ahead.rs
 new file mode 100644
-index 0000000..94deda4
+index 00000000..94deda42
 --- /dev/null
 +++ b/src/tools/cargo/src/workspace/parser/ahead.rs
 @@ -0,0 +1,142 @@
@@ -27098,7 +27098,7 @@ index 0000000..94deda4
 +    super::deserialize_toml(&document).ok()
 +}
 diff --git a/src/tools/cargo/src/workspace/parser/mod.rs b/src/tools/cargo/src/workspace/parser/mod.rs
-index 5f59a7f..49d20d9 100644
+index 5f59a7f7..49d20d9b 100644
 --- a/src/tools/cargo/src/workspace/parser/mod.rs
 +++ b/src/tools/cargo/src/workspace/parser/mod.rs
 @@ -43,6 +43,7 @@ use crate::workspace::{
@@ -27181,7 +27181,7 @@ index 5f59a7f..49d20d9 100644
                  features,
 diff --git a/src/tools/cargo/tests/testsuite/check_order.rs b/src/tools/cargo/tests/testsuite/check_order.rs
 new file mode 100644
-index 0000000..38deb91
+index 00000000..38deb91f
 --- /dev/null
 +++ b/src/tools/cargo/tests/testsuite/check_order.rs
 @@ -0,0 +1,497 @@
@@ -27683,7 +27683,7 @@ index 0000000..38deb91
 +        .run();
 +}
 diff --git a/src/tools/cargo/tests/testsuite/freshness.rs b/src/tools/cargo/tests/testsuite/freshness.rs
-index 25906f5..9fce3f4 100644
+index 25906f56..9fce3f4d 100644
 --- a/src/tools/cargo/tests/testsuite/freshness.rs
 +++ b/src/tools/cargo/tests/testsuite/freshness.rs
 @@ -2043,3 +2043,40 @@ fn changing_linker() {
@@ -27729,7 +27729,7 @@ index 25906f5..9fce3f4 100644
 +}
 diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
 new file mode 100644
-index 0000000..caea879
+index 00000000..caea8795
 --- /dev/null
 +++ b/src/tools/cargo/tests/testsuite/interface.rs
 @@ -0,0 +1,374 @@
@@ -28109,7 +28109,7 @@ index 0000000..caea879
 +}
 diff --git a/src/tools/cargo/tests/testsuite/magasin.rs b/src/tools/cargo/tests/testsuite/magasin.rs
 new file mode 100644
-index 0000000..a29563f
+index 00000000..a29563f8
 --- /dev/null
 +++ b/src/tools/cargo/tests/testsuite/magasin.rs
 @@ -0,0 +1,310 @@
@@ -28424,7 +28424,7 @@ index 0000000..a29563f
 +    run(&p, &[], "1", &["a", "bar"], &["low"]);
 +}
 diff --git a/src/tools/cargo/tests/testsuite/main.rs b/src/tools/cargo/tests/testsuite/main.rs
-index c730427..a417305 100644
+index c7304273..a4173052 100644
 --- a/src/tools/cargo/tests/testsuite/main.rs
 +++ b/src/tools/cargo/tests/testsuite/main.rs
 @@ -74,6 +74,7 @@ mod cargo_yank;
@@ -28469,7 +28469,7 @@ index c730427..a417305 100644
  mod ssh;
 diff --git a/src/tools/cargo/tests/testsuite/relink.rs b/src/tools/cargo/tests/testsuite/relink.rs
 new file mode 100644
-index 0000000..c9b7d62
+index 00000000..c9b7d620
 --- /dev/null
 +++ b/src/tools/cargo/tests/testsuite/relink.rs
 @@ -0,0 +1,192 @@
@@ -28667,7 +28667,7 @@ index 0000000..c9b7d62
 +}
 diff --git a/src/tools/cargo/tests/testsuite/semis.rs b/src/tools/cargo/tests/testsuite/semis.rs
 new file mode 100644
-index 0000000..6b33014
+index 00000000..6b330143
 --- /dev/null
 +++ b/src/tools/cargo/tests/testsuite/semis.rs
 @@ -0,0 +1,470 @@

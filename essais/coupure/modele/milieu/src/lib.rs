@@ -30,3 +30,22 @@ pub fn vecteurs() -> usize {
     let v: Vec<u32> = (0..5).collect();
     v.len()
 }
+
+#[allow(dead_code)]
+fn masquee() -> i32 {
+    1000
+}
+#[allow(dead_code)]
+const MASQUE: i32 = 3000;
+trait Masque {
+    #[allow(dead_code)]
+    fn masque(&self) -> i32 {
+        2000
+    }
+}
+impl Masque for Carre {}
+pub fn vue(c: &Carre) -> String {
+    #[allow(unused_imports)]
+    use bas::*;
+    format!("{} {} {} {}", masquee(), MASQUE, c.masque(), bas::encore(1i16))
+}

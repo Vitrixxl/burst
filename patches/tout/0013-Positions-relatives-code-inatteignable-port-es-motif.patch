@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  8 files changed, 53 insertions(+), 19 deletions(-)
 
 diff --git a/compiler/rustc_hir_typeck/src/loops.rs b/compiler/rustc_hir_typeck/src/loops.rs
-index 3ce6c34..5acdc75 100644
+index 3ce6c341..5acdc757 100644
 --- a/compiler/rustc_hir_typeck/src/loops.rs
 +++ b/compiler/rustc_hir_typeck/src/loops.rs
 @@ -279,16 +279,25 @@ impl<'hir> Visitor<'hir> for CheckLoopVisitor<'hir> {
@@ -62,7 +62,7 @@ index 3ce6c34..5acdc75 100644
                  self.require_break_cx(
                      BreakContextKind::Break,
 diff --git a/compiler/rustc_middle/src/hir/map.rs b/compiler/rustc_middle/src/hir/map.rs
-index ea266e0..3b15089 100644
+index ea266e00..3b15089c 100644
 --- a/compiler/rustc_middle/src/hir/map.rs
 +++ b/compiler/rustc_middle/src/hir/map.rs
 @@ -921,7 +921,7 @@ impl<'tcx> TyCtxt<'tcx> {
@@ -75,7 +75,7 @@ index ea266e0..3b15089 100644
                  outer
              }
 diff --git a/compiler/rustc_middle/src/middle/region.rs b/compiler/rustc_middle/src/middle/region.rs
-index e7903e0..d112246 100644
+index e7903e06..d1122463 100644
 --- a/compiler/rustc_middle/src/middle/region.rs
 +++ b/compiler/rustc_middle/src/middle/region.rs
 @@ -195,8 +195,8 @@ impl Scope {
@@ -90,7 +90,7 @@ index e7903e0..d112246 100644
          }
          span
 diff --git a/compiler/rustc_mir_build/src/builder/matches/mod.rs b/compiler/rustc_mir_build/src/builder/matches/mod.rs
-index f9c3997..0e297b7 100644
+index f9c39979..0e297b7e 100644
 --- a/compiler/rustc_mir_build/src/builder/matches/mod.rs
 +++ b/compiler/rustc_mir_build/src/builder/matches/mod.rs
 @@ -21,7 +21,7 @@ use rustc_middle::ty::consts::ConstExt;
@@ -114,7 +114,7 @@ index f9c3997..0e297b7 100644
              let block = &self.cfg.basic_blocks[arm_block];
              let last_location = block.statements.last().map(|s| s.source_info);
 diff --git a/compiler/rustc_mir_build/src/thir/cx/block.rs b/compiler/rustc_mir_build/src/thir/cx/block.rs
-index ea27252..f4b57de 100644
+index ea27252a..f4b57dec 100644
 --- a/compiler/rustc_mir_build/src/thir/cx/block.rs
 +++ b/compiler/rustc_mir_build/src/thir/cx/block.rs
 @@ -79,7 +79,7 @@ impl<'tcx> ThirBuildCx<'tcx> {
@@ -127,7 +127,7 @@ index ea27252..f4b57de 100644
                              Some(_) | None => local.span,
                          };
 diff --git a/compiler/rustc_mir_build/src/thir/pattern/mod.rs b/compiler/rustc_mir_build/src/thir/pattern/mod.rs
-index f5e44d7..24cf5ec 100644
+index f5e44d76..24cf5ecb 100644
 --- a/compiler/rustc_mir_build/src/thir/pattern/mod.rs
 +++ b/compiler/rustc_mir_build/src/thir/pattern/mod.rs
 @@ -367,7 +367,7 @@ impl<'tcx, 'ptcx> PatCtxt<'tcx, 'ptcx> {
@@ -140,7 +140,7 @@ index f5e44d7..24cf5ec 100644
  
                  let mode = *self
 diff --git a/compiler/rustc_span/src/lib.rs b/compiler/rustc_span/src/lib.rs
-index 165fa82..4e292fb 100644
+index 165fa825..4e292fbe 100644
 --- a/compiler/rustc_span/src/lib.rs
 +++ b/compiler/rustc_span/src/lib.rs
 @@ -747,7 +747,8 @@ impl PartialOrd for Span {
@@ -186,7 +186,7 @@ index 165fa82..4e292fb 100644
      pub fn overlaps(self, other: Span) -> bool {
          let (span, other) = self.data_to_compare(other);
 diff --git a/compiler/rustc_span/src/source_map.rs b/compiler/rustc_span/src/source_map.rs
-index f394765..037dfe4 100644
+index f394765a..037dfe49 100644
 --- a/compiler/rustc_span/src/source_map.rs
 +++ b/compiler/rustc_span/src/source_map.rs
 @@ -968,7 +968,8 @@ impl SourceMap {

@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  7 files changed, 376 insertions(+), 83 deletions(-)
 
 diff --git a/compiler/rustc_incremental/src/persist/file_format.rs b/compiler/rustc_incremental/src/persist/file_format.rs
-index 853a5c9..876b8e8 100644
+index 853a5c9b..876b8e87 100644
 --- a/compiler/rustc_incremental/src/persist/file_format.rs
 +++ b/compiler/rustc_incremental/src/persist/file_format.rs
 @@ -26,7 +26,10 @@ use crate::diagnostics;
@@ -39,7 +39,7 @@ index 853a5c9..876b8e8 100644
  pub(crate) fn write_file_header(stream: &mut FileEncoder<'_>, sess: &Session) {
      stream.emit_raw_bytes(FILE_MAGIC);
 diff --git a/compiler/rustc_incremental/src/persist/fs.rs b/compiler/rustc_incremental/src/persist/fs.rs
-index 3f89658..82f8d6a 100644
+index 3f896584..82f8d6ab 100644
 --- a/compiler/rustc_incremental/src/persist/fs.rs
 +++ b/compiler/rustc_incremental/src/persist/fs.rs
 @@ -123,6 +123,7 @@ const DEP_GRAPH_FILENAME: &str = "dep-graph.bin";
@@ -70,7 +70,7 @@ index 3f89658..82f8d6a 100644
  fn lock_file_path(session_dir: &Path) -> PathBuf {
      let crate_dir = session_dir.parent().unwrap();
 diff --git a/compiler/rustc_incremental/src/persist/load.rs b/compiler/rustc_incremental/src/persist/load.rs
-index 76e0bf9..28ab586 100644
+index 76e0bf92..28ab586c 100644
 --- a/compiler/rustc_incremental/src/persist/load.rs
 +++ b/compiler/rustc_incremental/src/persist/load.rs
 @@ -134,7 +134,13 @@ pub fn load_query_result_cache(
@@ -89,7 +89,7 @@ index 76e0bf9..28ab586 100644
                  OnDiskCache::new_empty()
              });
 diff --git a/compiler/rustc_incremental/src/persist/save.rs b/compiler/rustc_incremental/src/persist/save.rs
-index 46f47d6..51fd234 100644
+index 46f47d6c..51fd2344 100644
 --- a/compiler/rustc_incremental/src/persist/save.rs
 +++ b/compiler/rustc_incremental/src/persist/save.rs
 @@ -2,7 +2,7 @@ use std::fs;
@@ -151,7 +151,7 @@ index 46f47d6..51fd234 100644
                      });
                  });
 diff --git a/compiler/rustc_middle/src/dep_graph/graph.rs b/compiler/rustc_middle/src/dep_graph/graph.rs
-index dcb5775..49515a7 100644
+index dcb5775f..49515a7d 100644
 --- a/compiler/rustc_middle/src/dep_graph/graph.rs
 +++ b/compiler/rustc_middle/src/dep_graph/graph.rs
 @@ -143,6 +143,10 @@ pub struct DepGraphData {
@@ -236,7 +236,7 @@ index dcb5775..49515a7 100644
                  DepNodeColor::Green(dep_node_index) => {
                      let dep_node = data.previous.index_to_node(prev_index);
 diff --git a/compiler/rustc_middle/src/dep_graph/serialized.rs b/compiler/rustc_middle/src/dep_graph/serialized.rs
-index 1c476fc..78a22bd 100644
+index 1c476fc9..78a22bdc 100644
 --- a/compiler/rustc_middle/src/dep_graph/serialized.rs
 +++ b/compiler/rustc_middle/src/dep_graph/serialized.rs
 @@ -67,6 +67,7 @@ use super::{DepKind, DepNode, DepNodeIndex};
@@ -248,7 +248,7 @@ index 1c476fc..78a22bd 100644
      pub struct SerializedDepNodeIndex {}
  }
 diff --git a/compiler/rustc_middle/src/query/on_disk_cache.rs b/compiler/rustc_middle/src/query/on_disk_cache.rs
-index 20c1c5c..0225216 100644
+index 20c1c5c1..02252167 100644
 --- a/compiler/rustc_middle/src/query/on_disk_cache.rs
 +++ b/compiler/rustc_middle/src/query/on_disk_cache.rs
 @@ -12,6 +12,7 @@ use rustc_data_structures::unord::{UnordMap, UnordSet};

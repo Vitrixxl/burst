@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/src/tools/cargo/src/bin/cargo/alloc.rs b/src/tools/cargo/src/bin/cargo/alloc.rs
 new file mode 100644
-index 0000000..7574930
+index 00000000..75749308
 --- /dev/null
 +++ b/src/tools/cargo/src/bin/cargo/alloc.rs
 @@ -0,0 +1,235 @@
@@ -260,7 +260,7 @@ index 0000000..7574930
 +    }
 +}
 diff --git a/src/tools/cargo/src/bin/cargo/main.rs b/src/tools/cargo/src/bin/cargo/main.rs
-index 77dd77c..3fb9ae3 100644
+index 77dd77c8..3fb9ae38 100644
 --- a/src/tools/cargo/src/bin/cargo/main.rs
 +++ b/src/tools/cargo/src/bin/cargo/main.rs
 @@ -9,11 +9,17 @@ use std::ffi::OsStr;
@@ -282,7 +282,7 @@ index 77dd77c..3fb9ae3 100644
      let _guard = setup_logger();
  
 diff --git a/src/tools/cargo/src/ops/cargo_compile/mod.rs b/src/tools/cargo/src/ops/cargo_compile/mod.rs
-index bf55ba1..c59a32d 100644
+index bf55ba18..c59a32dd 100644
 --- a/src/tools/cargo/src/ops/cargo_compile/mod.rs
 +++ b/src/tools/cargo/src/ops/cargo_compile/mod.rs
 @@ -203,11 +203,16 @@ fn compile_ws<'a>(

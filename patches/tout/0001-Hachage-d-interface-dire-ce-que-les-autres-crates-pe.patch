@@ -28,7 +28,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 compiler/rustc_metadata/src/rmeta/interface.rs
 
 diff --git a/compiler/rustc_codegen_ssa/src/back/symbol_export.rs b/compiler/rustc_codegen_ssa/src/back/symbol_export.rs
-index c0e5254..470ca1b 100644
+index c0e52547..470ca1b1 100644
 --- a/compiler/rustc_codegen_ssa/src/back/symbol_export.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/symbol_export.rs
 @@ -502,9 +502,6 @@ fn upstream_monomorphizations_provider(
@@ -72,7 +72,7 @@ index c0e5254..470ca1b 100644
              let args_map = instances.entry(def_id).or_default();
  
 diff --git a/compiler/rustc_crate_store/src/cstore.rs b/compiler/rustc_crate_store/src/cstore.rs
-index c8fe556..7251395 100644
+index c8fe5562..72513956 100644
 --- a/compiler/rustc_crate_store/src/cstore.rs
 +++ b/compiler/rustc_crate_store/src/cstore.rs
 @@ -8,8 +8,9 @@ use std::sync::OnceLock;
@@ -134,7 +134,7 @@ index c8fe556..7251395 100644
  
  impl Untracked {
 diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
-index 24f3aa2..bda0713 100644
+index 24f3aa28..bda0713b 100644
 --- a/compiler/rustc_interface/src/passes.rs
 +++ b/compiler/rustc_interface/src/passes.rs
 @@ -966,6 +966,8 @@ pub fn create_and_enter_global_ctxt<T, F: for<'tcx> FnOnce(TyCtxt<'tcx>) -> T>(
@@ -157,7 +157,7 @@ index 24f3aa2..bda0713 100644
      // have been instantiated.
      if tcx.sess.opts.unstable_opts.print_type_sizes {
 diff --git a/compiler/rustc_metadata/src/creader.rs b/compiler/rustc_metadata/src/creader.rs
-index aea843a..b9ba6e8 100644
+index aea843ac..b9ba6e86 100644
 --- a/compiler/rustc_metadata/src/creader.rs
 +++ b/compiler/rustc_metadata/src/creader.rs
 @@ -244,7 +244,7 @@ impl CStore {
@@ -192,7 +192,7 @@ index aea843a..b9ba6e8 100644
                  info!("load success, going to previous cnum: {}", cnum);
                  result = LoadResult::Previous(cnum);
 diff --git a/compiler/rustc_metadata/src/lib.rs b/compiler/rustc_metadata/src/lib.rs
-index dd963fc..ad6671c 100644
+index dd963fc8..ad6671cf 100644
 --- a/compiler/rustc_metadata/src/lib.rs
 +++ b/compiler/rustc_metadata/src/lib.rs
 @@ -27,4 +27,7 @@ pub mod locator;
@@ -205,7 +205,7 @@ index dd963fc..ad6671c 100644
 +    write_interface_uses,
 +};
 diff --git a/compiler/rustc_metadata/src/locator.rs b/compiler/rustc_metadata/src/locator.rs
-index 38da656..b11f4a4 100644
+index 38da6561..b11f4a46 100644
 --- a/compiler/rustc_metadata/src/locator.rs
 +++ b/compiler/rustc_metadata/src/locator.rs
 @@ -724,7 +724,8 @@ impl<'a> CrateLocator<'a> {
@@ -219,7 +219,7 @@ index 38da656..b11f4a4 100644
              if hash != expected_hash {
                  info!("Rejecting via hash: expected {} got {}", expected_hash, hash);
 diff --git a/compiler/rustc_metadata/src/rmeta/decoder.rs b/compiler/rustc_metadata/src/rmeta/decoder.rs
-index 27b36c2..ed17b91 100644
+index 27b36c23..ed17b91d 100644
 --- a/compiler/rustc_metadata/src/rmeta/decoder.rs
 +++ b/compiler/rustc_metadata/src/rmeta/decoder.rs
 @@ -3,7 +3,7 @@
@@ -429,7 +429,7 @@ index 27b36c2..ed17b91 100644
          self.root.tables.adt_async_destructor.len > 0
      }
 diff --git a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
-index 154cf4f..d5031c9 100644
+index 154cf4f0..d5031c98 100644
 --- a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 +++ b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 @@ -25,7 +25,7 @@ use rustc_span::{Span, Symbol, bug, kw};
@@ -479,7 +479,7 @@ index 154cf4f..d5031c9 100644
      /// parent `DefId` as well as some idea of what kind of data the
      /// `DefId` refers to.
 diff --git a/compiler/rustc_metadata/src/rmeta/def_path_hash_map.rs b/compiler/rustc_metadata/src/rmeta/def_path_hash_map.rs
-index 949d763..a892b9e 100644
+index 949d7630..a892b9ec 100644
 --- a/compiler/rustc_metadata/src/rmeta/def_path_hash_map.rs
 +++ b/compiler/rustc_metadata/src/rmeta/def_path_hash_map.rs
 @@ -9,6 +9,8 @@ use crate::rmeta::decoder::BlobDecodeContext;
@@ -525,7 +525,7 @@ index 949d763..a892b9e 100644
  }
  
 diff --git a/compiler/rustc_metadata/src/rmeta/encoder.rs b/compiler/rustc_metadata/src/rmeta/encoder.rs
-index 20105fc..c4c8cab 100644
+index 20105fc4..c4c8cabe 100644
 --- a/compiler/rustc_metadata/src/rmeta/encoder.rs
 +++ b/compiler/rustc_metadata/src/rmeta/encoder.rs
 @@ -25,11 +25,12 @@ use rustc_index::IndexVec;
@@ -1510,7 +1510,7 @@ index 20105fc..c4c8cab 100644
          doc_link_resolutions: |tcx, def_id| {
 diff --git a/compiler/rustc_metadata/src/rmeta/interface.rs b/compiler/rustc_metadata/src/rmeta/interface.rs
 new file mode 100644
-index 0000000..6b6e68d
+index 00000000..6b6e68da
 --- /dev/null
 +++ b/compiler/rustc_metadata/src/rmeta/interface.rs
 @@ -0,0 +1,891 @@
@@ -2406,7 +2406,7 @@ index 0000000..6b6e68d
 +    let _ = std::fs::File::create(&uses.path).and_then(|mut file| file.write_all(&bytes));
 +}
 diff --git a/compiler/rustc_metadata/src/rmeta/mod.rs b/compiler/rustc_metadata/src/rmeta/mod.rs
-index e3f3257..834dec1 100644
+index e3f3257a..834dec12 100644
 --- a/compiler/rustc_metadata/src/rmeta/mod.rs
 +++ b/compiler/rustc_metadata/src/rmeta/mod.rs
 @@ -7,6 +7,8 @@ pub(crate) use decoder::{CrateMetadata, CrateNumMap, MetadataBlob, TargetModifie
@@ -2507,7 +2507,7 @@ index e3f3257..834dec1 100644
      }
  }
 diff --git a/compiler/rustc_metadata/src/rmeta/table.rs b/compiler/rustc_metadata/src/rmeta/table.rs
-index 7b53ebb..3b4031e 100644
+index 7b53ebba..3b4031ec 100644
 --- a/compiler/rustc_metadata/src/rmeta/table.rs
 +++ b/compiler/rustc_metadata/src/rmeta/table.rs
 @@ -2,6 +2,7 @@ use rustc_hir::def::CtorOf;
@@ -2618,7 +2618,7 @@ index 7b53ebb..3b4031e 100644
  }
  
 diff --git a/compiler/rustc_middle/src/middle/exported_symbols.rs b/compiler/rustc_middle/src/middle/exported_symbols.rs
-index e23ad3c..d60c287 100644
+index e23ad3c8..d60c2879 100644
 --- a/compiler/rustc_middle/src/middle/exported_symbols.rs
 +++ b/compiler/rustc_middle/src/middle/exported_symbols.rs
 @@ -1,3 +1,5 @@
@@ -2670,7 +2670,7 @@ index e23ad3c..d60c287 100644
  
  pub fn metadata_symbol_name(tcx: TyCtxt<'_>) -> String {
 diff --git a/compiler/rustc_middle/src/ty/codec.rs b/compiler/rustc_middle/src/ty/codec.rs
-index 81462e2..20b9273 100644
+index 81462e21..20b92734 100644
 --- a/compiler/rustc_middle/src/ty/codec.rs
 +++ b/compiler/rustc_middle/src/ty/codec.rs
 @@ -37,6 +37,23 @@ pub trait TyEncoder<'tcx>: SpanEncoder {
@@ -2750,7 +2750,7 @@ index 81462e2..20b9273 100644
      let existing_shorthand = cache(encoder).get(value).copied();
      if let Some(shorthand) = existing_shorthand {
 diff --git a/compiler/rustc_middle/src/ty/instance.rs b/compiler/rustc_middle/src/ty/instance.rs
-index 1a00293..7d8dd93 100644
+index 1a00293f..7d8dd936 100644
 --- a/compiler/rustc_middle/src/ty/instance.rs
 +++ b/compiler/rustc_middle/src/ty/instance.rs
 @@ -13,6 +13,7 @@ use tracing::{debug, instrument};
@@ -2792,7 +2792,7 @@ index 1a00293..7d8dd93 100644
  }
  
 diff --git a/compiler/rustc_span/src/hygiene.rs b/compiler/rustc_span/src/hygiene.rs
-index a081bd1..1bb3292 100644
+index a081bd1b..1bb32923 100644
 --- a/compiler/rustc_span/src/hygiene.rs
 +++ b/compiler/rustc_span/src/hygiene.rs
 @@ -159,6 +159,11 @@ impl ExpnHash {
@@ -2808,7 +2808,7 @@ index a081bd1..1bb3292 100644
  
  /// A property of a macro expansion that determines how identifiers
 diff --git a/compiler/rustc_span/src/lib.rs b/compiler/rustc_span/src/lib.rs
-index 20950c1..9238435 100644
+index 20950c1a..9238435c 100644
 --- a/compiler/rustc_span/src/lib.rs
 +++ b/compiler/rustc_span/src/lib.rs
 @@ -2135,6 +2135,11 @@ impl fmt::Debug for SourceFile {

@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 src/tools/cargo/src/workspace/parser/ahead.rs
 
 diff --git a/src/tools/cargo/src/context/mod.rs b/src/tools/cargo/src/context/mod.rs
-index 146bf1d..6521334 100644
+index 146bf1d5..65213344 100644
 --- a/src/tools/cargo/src/context/mod.rs
 +++ b/src/tools/cargo/src/context/mod.rs
 @@ -88,6 +88,7 @@ use crate::util::restricted_names::is_glob_pattern;
@@ -64,7 +64,7 @@ index 146bf1d..6521334 100644
      pub fn deferred_global_last_use(&self) -> CargoResult<MutexGuard<'_, DeferredGlobalLastUse>> {
          let deferred = self
 diff --git a/src/tools/cargo/src/sources/registry/mod.rs b/src/tools/cargo/src/sources/registry/mod.rs
-index 1e84ee4..842e380 100644
+index 1e84ee40..842e3802 100644
 --- a/src/tools/cargo/src/sources/registry/mod.rs
 +++ b/src/tools/cargo/src/sources/registry/mod.rs
 @@ -673,8 +673,21 @@ impl<'gctx> RegistrySource<'gctx> {
@@ -90,7 +90,7 @@ index 1e84ee4..842e380 100644
          &self,
          dep: &Dependency,
 diff --git a/src/tools/cargo/src/sources/replaced.rs b/src/tools/cargo/src/sources/replaced.rs
-index 14e891a..9254c2a 100644
+index 14e891a3..9254c2a6 100644
 --- a/src/tools/cargo/src/sources/replaced.rs
 +++ b/src/tools/cargo/src/sources/replaced.rs
 @@ -1,3 +1,5 @@
@@ -111,7 +111,7 @@ index 14e891a..9254c2a 100644
          let id = id.with_source_id(self.replace_with);
          let pkg = self.inner.download(id).await.map_err(|e| {
 diff --git a/src/tools/cargo/src/sources/source.rs b/src/tools/cargo/src/sources/source.rs
-index 071c3b9..0faa64e 100644
+index 071c3b95..0faa64e6 100644
 --- a/src/tools/cargo/src/sources/source.rs
 +++ b/src/tools/cargo/src/sources/source.rs
 @@ -3,6 +3,7 @@
@@ -146,7 +146,7 @@ index 071c3b9..0faa64e 100644
          &self,
          dep: &Dependency,
 diff --git a/src/tools/cargo/src/workspace/package.rs b/src/tools/cargo/src/workspace/package.rs
-index 378e9fd..6d66173 100644
+index 378e9fdb..6d66173f 100644
 --- a/src/tools/cargo/src/workspace/package.rs
 +++ b/src/tools/cargo/src/workspace/package.rs
 @@ -701,6 +701,14 @@ impl<'gctx> PackageSet<'gctx> {
@@ -166,7 +166,7 @@ index 378e9fd..6d66173 100644
      }
 diff --git a/src/tools/cargo/src/workspace/parser/ahead.rs b/src/tools/cargo/src/workspace/parser/ahead.rs
 new file mode 100644
-index 0000000..c05c273
+index 00000000..c05c2734
 --- /dev/null
 +++ b/src/tools/cargo/src/workspace/parser/ahead.rs
 @@ -0,0 +1,139 @@
@@ -310,7 +310,7 @@ index 0000000..c05c273
 +    super::deserialize_toml(&document).ok()
 +}
 diff --git a/src/tools/cargo/src/workspace/parser/mod.rs b/src/tools/cargo/src/workspace/parser/mod.rs
-index 5f59a7f..f88b725 100644
+index 5f59a7f7..f88b725f 100644
 --- a/src/tools/cargo/src/workspace/parser/mod.rs
 +++ b/src/tools/cargo/src/workspace/parser/mod.rs
 @@ -43,6 +43,7 @@ use crate::workspace::{

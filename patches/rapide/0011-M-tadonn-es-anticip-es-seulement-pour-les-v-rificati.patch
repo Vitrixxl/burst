@@ -13,7 +13,7 @@ Content-Transfer-Encoding: 8bit
  1 file changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
-index 573c8ba..24f3aa2 100644
+index 573c8ba1..24f3aa28 100644
 --- a/compiler/rustc_interface/src/passes.rs
 +++ b/compiler/rustc_interface/src/passes.rs
 @@ -1289,7 +1289,7 @@ fn analysis(tcx: TyCtxt<'_>, (): ()) {

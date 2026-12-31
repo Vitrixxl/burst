@@ -1,5 +1,5 @@
 #!/bin/bash
 # suites.sh <nom> <ui|inc|cargo|unit> : une suite officielle sur l'arbre de construction courant ; elles partagent build/, donc une à la fois
 cd ~/.cache/rustc-rapide; case $2 in ui) p="tests/ui";; inc) p="tests/incremental tests/codegen-units tests/mir-opt";; cargo) p="src/tools/cargo";; unit) p="compiler/rustc_data_structures compiler/rustc_incremental compiler/rustc_middle compiler/rustc_interface compiler/rustc_metadata compiler/rustc_span compiler/rustc_session compiler/rustc_serialize compiler/rustc_ast_lowering";; esac
-python3 -c 'import signal,os,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.pthread_sigmask(signal.SIG_SETMASK, []); os.execvp(sys.argv[1], sys.argv[1:])' nice -n 5 ./x.sh $2-$1 test $p --stage 1 -j ${J:-16} --no-fail-fast > logs/$2-$1.suivi 2>&1
+python3 -c 'import signal,os,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); signal.pthread_sigmask(signal.SIG_SETMASK, []); os.execvp(sys.argv[1], sys.argv[1:])' nice -n 39 ./x.sh $2-$1 test $p --stage 1 -j ${J:-16} --no-fail-fast > logs/$2-$1.suivi 2>&1
 echo "$2 : $(grep -a '^test result' logs/$2-$1.log | awk '{p+=$4;f+=$6;i+=$8} END {print p+0" passés, "f+0" échecs, "i+0" ignorés"}')"; grep -a "^    \[ui\]\|^    \[.*\] tests\|^    [a-z_:0-9]*$" logs/$2-$1.log | sort -u | head -${N:-12}

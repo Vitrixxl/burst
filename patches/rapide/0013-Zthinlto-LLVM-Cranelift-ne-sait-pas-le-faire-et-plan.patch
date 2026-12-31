@@ -9,7 +9,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 1 insertion(+)
 
 diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
-index 2a404d3..4e15c97 100644
+index 2a404d3c..4e15c97f 100644
 --- a/compiler/rustc_interface/src/hybrid.rs
 +++ b/compiler/rustc_interface/src/hybrid.rs
 @@ -224,6 +224,7 @@ impl HybridBackend {

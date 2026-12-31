@@ -10,7 +10,7 @@ Subject: [PATCH] Assembleur et fonctions variadiques : toujours LLVM
  3 files changed, 59 insertions(+), 4 deletions(-)
 
 diff --git a/compiler/rustc_ast_lowering/src/asm.rs b/compiler/rustc_ast_lowering/src/asm.rs
-index 92b3f77..384b120 100644
+index 92b3f77c..384b1201 100644
 --- a/compiler/rustc_ast_lowering/src/asm.rs
 +++ b/compiler/rustc_ast_lowering/src/asm.rs
 @@ -27,6 +27,8 @@ impl<'hir> LoweringContext<'_, 'hir> {
@@ -23,7 +23,7 @@ index 92b3f77..384b120 100644
          // lowering the register constraints in this case.
          let asm_arch =
 diff --git a/compiler/rustc_ast_lowering/src/lib.rs b/compiler/rustc_ast_lowering/src/lib.rs
-index 4bc61a2..5b716e7 100644
+index 4bc61a22..5b716e79 100644
 --- a/compiler/rustc_ast_lowering/src/lib.rs
 +++ b/compiler/rustc_ast_lowering/src/lib.rs
 @@ -278,6 +278,11 @@ impl<'a, 'hir> PerOwnerLoweringState<'a, 'hir> {
@@ -49,7 +49,7 @@ index 4bc61a2..5b716e7 100644
  
          // Skip the `...` (`CVarArgs`) trailing arguments from the AST,
 diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
-index f98401f..b0e0dcc 100644
+index f98401f8..b0e0dcc0 100644
 --- a/compiler/rustc_interface/src/hybrid.rs
 +++ b/compiler/rustc_interface/src/hybrid.rs
 @@ -6,6 +6,8 @@

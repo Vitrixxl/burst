@@ -85,7 +85,7 @@ FIN
 }
 x() { # x <journal> <conf> <options du compilateur> <args x.py…>
   local j=$1 c=$2 o=$3; shift 3
-  env JEMALLOC_SYS_WITH_MALLOC_CONF=$MALLOC LLVM_PROFILE_FILE=/dev/null CARGO_HOME=$R/cargo-home LD_LIBRARY_PATH=$R/llvm-ci/lib RUSTFLAGS_COMPILATEUR="$o" nice -n 5 python3 x.py "$@" --config $F/conf/$c.toml -j $J > $R/logs/final-$j.log 2>&1
+  env JEMALLOC_SYS_WITH_MALLOC_CONF=$MALLOC LLVM_PROFILE_FILE=/dev/null CARGO_HOME=$R/cargo-home LD_LIBRARY_PATH=$R/llvm-ci/lib RUSTFLAGS_COMPILATEUR="$o" nice -n 39 python3 x.py "$@" --config $F/conf/$c.toml -j $J > $R/logs/final-$j.log 2>&1
   local r=$?; [ $r = 0 ] || { grep -aE '^error' -A8 $R/logs/final-$j.log | head -40; tail -n 5 $R/logs/final-$j.log; }; return $r; }
 pose() { # pose <build-dir> <chaîne> : le compilateur du stage 1, déplaçable
   local b=$S/$1/$T d=$R/tc/$2; rm -rf $d; mkdir -p $d/bin $d/lib/rustlib
@@ -114,7 +114,7 @@ fusionne() { du -sh $RAW; $R/llvm-ci/bin/llvm-profdata merge -o $F/profils/neuf.
   local h; h=$(sha256sum $F/profils/neuf.profdata | cut -c1-10); mv $F/profils/neuf.profdata $F/profils/$h.profdata; echo $h > $F/profils/hash; echo $C > $F/profils/commit; rm -rf $RAW; }
 # Les groupes n'ont rien en commun sur le disque, sauf hub et release, qui modifient ou lisent les mêmes sources : trois files côte à côte
 f_entraine() { rm -rf $RAW; mkdir -p $RAW; export CARGO_BUILD_JOBS=$(( (J + 2) / 3 )); local L=$R/logs/final-entraine g p=() e=0; : > $L.log
-  for g in "hub release" "fleet" "apps natif"; do ( for x in $g; do nice -n 5 python3 $F/entraine.py instr pgo $x > $L-$x.log 2>&1 || exit 1; done ) & p+=($!); done
+  for g in "hub release" "fleet" "apps natif"; do ( for x in $g; do nice -n 39 python3 $F/entraine.py instr pgo $x > $L-$x.log 2>&1 || exit 1; done ) & p+=($!); done
   for g in "${p[@]}"; do wait $g || e=1; done; cat $L-{hub,release,fleet,apps,natif}.log >> $L.log; [ $e = 0 ] || { grep -a -A3 -E 'ÉCHEC|Error' $L.log | tail -12; return 1; }; fusionne; }
 if profil_bon; then echo "profil gardé : $(cat $F/profils/hash) (pris au commit $(cat $F/profils/commit))"; else etape instr "$ARBRE" f_instr; etape entraine "$ARBRE $(cat $F/entraine.py | sha256sum | cut -c1-8)" f_entraine; fi
 H=$(cat $F/profils/hash 2>/dev/null); USE="-Cprofile-use=$F/profils/$H.profdata"
@@ -139,7 +139,7 @@ f_bolt() {
   rdock image inspect rustc-bolt > /dev/null 2>&1 || rdock build -t rustc-bolt $R/bolt > $R/logs/final-bolt-image.log 2>&1 || return 1
   local d; d=$(cd $R/tc/opt && ls lib/librustc_driver-*.so); local L=$R/logs/final-bolt P=$HOME/.cache/rustc-rapide-inc/dl/perf/usr so n; : > $L.log
   # Un entraînement normal, échantillonné : la version instrumentée de rustc_driver demande plus de 16 Go à BOLT, et ralentit tout
-  LD_LIBRARY_PATH=$P/lib CARGO_BUILD_JOBS=$J nice -n 5 $P/bin/perf record -q -e cycles:u -j any,u -F ${FREQ:-499} -o $F/perf.data -- python3 $F/entraine.py opt bolt > $R/logs/final-bolt-entraine.log 2>&1 \
+  LD_LIBRARY_PATH=$P/lib CARGO_BUILD_JOBS=$J nice -n 39 $P/bin/perf record -q -e cycles:u -j any,u -F ${FREQ:-499} -o $F/perf.data -- python3 $F/entraine.py opt bolt > $R/logs/final-bolt-entraine.log 2>&1 \
     || { tail -5 $R/logs/final-bolt-entraine.log; return 1; }
   echo "  échantillons : $(du -h $F/perf.data | cut -f1)"
   rm -rf $R/tc/bolt; cp -a $R/tc/opt $R/tc/bolt

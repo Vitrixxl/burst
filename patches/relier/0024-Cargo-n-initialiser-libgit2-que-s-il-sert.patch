@@ -22,7 +22,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 src/tools/cargo/src/sources/git/setup.rs
 
 diff --git a/src/tools/cargo/src/bin/cargo/cli.rs b/src/tools/cargo/src/bin/cargo/cli.rs
-index 3205bed..64fe052 100644
+index 3205bedf..64fe0522 100644
 --- a/src/tools/cargo/src/bin/cargo/cli.rs
 +++ b/src/tools/cargo/src/bin/cargo/cli.rs
 @@ -94,7 +94,7 @@ pub fn main(gctx: &mut GlobalContext) -> CliResult {
@@ -35,7 +35,7 @@ index 3205bed..64fe052 100644
          exec.exec(gctx, subcommand_args)?;
      }
 diff --git a/src/tools/cargo/src/ops/cargo_fix/mod.rs b/src/tools/cargo/src/ops/cargo_fix/mod.rs
-index 90aeb7a..922b575 100644
+index 90aeb7a4..922b5752 100644
 --- a/src/tools/cargo/src/ops/cargo_fix/mod.rs
 +++ b/src/tools/cargo/src/ops/cargo_fix/mod.rs
 @@ -238,6 +238,7 @@ fn check_version_control(gctx: &GlobalContext, opts: &FixOptions) -> CargoResult
@@ -47,7 +47,7 @@ index 90aeb7a..922b575 100644
          let mut repo_opts = git2::StatusOptions::new();
          repo_opts.include_ignored(false);
 diff --git a/src/tools/cargo/src/sources/git/mod.rs b/src/tools/cargo/src/sources/git/mod.rs
-index 8c4d960..f522265 100644
+index 8c4d9605..f5222650 100644
 --- a/src/tools/cargo/src/sources/git/mod.rs
 +++ b/src/tools/cargo/src/sources/git/mod.rs
 @@ -7,10 +7,12 @@
@@ -64,7 +64,7 @@ index 8c4d960..f522265 100644
  mod utils;
  
 diff --git a/src/tools/cargo/src/sources/git/oxide.rs b/src/tools/cargo/src/sources/git/oxide.rs
-index 2bc4abf..6337052 100644
+index 2bc4abfd..63370525 100644
 --- a/src/tools/cargo/src/sources/git/oxide.rs
 +++ b/src/tools/cargo/src/sources/git/oxide.rs
 @@ -365,6 +365,7 @@ pub fn cargo_config_to_gitoxide_overrides(gctx: &GlobalContext) -> CargoResult<V
@@ -77,7 +77,7 @@ index 2bc4abf..6337052 100644
          // we really don't want to use them yet they insist on being used. See #6240
 diff --git a/src/tools/cargo/src/sources/git/setup.rs b/src/tools/cargo/src/sources/git/setup.rs
 new file mode 100644
-index 0000000..fde7f3c
+index 00000000..fde7f3c1
 --- /dev/null
 +++ b/src/tools/cargo/src/sources/git/setup.rs
 @@ -0,0 +1,22 @@
@@ -104,7 +104,7 @@ index 0000000..fde7f3c
 +    }
 +}
 diff --git a/src/tools/cargo/src/sources/git/utils.rs b/src/tools/cargo/src/sources/git/utils.rs
-index 1594ac4..92d3f26 100644
+index 1594ac4f..92d3f269 100644
 --- a/src/tools/cargo/src/sources/git/utils.rs
 +++ b/src/tools/cargo/src/sources/git/utils.rs
 @@ -2,6 +2,7 @@
@@ -164,7 +164,7 @@ index 1594ac4..92d3f26 100644
      // Skip anything related to templates, they just call all sorts of issues as
      // we really don't want to use them yet they insist on being used. See #6240
 diff --git a/src/tools/cargo/src/sources/registry/git_remote.rs b/src/tools/cargo/src/sources/registry/git_remote.rs
-index b030ee5..d38e295 100644
+index b030ee5d..d38e2955 100644
 --- a/src/tools/cargo/src/sources/registry/git_remote.rs
 +++ b/src/tools/cargo/src/sources/registry/git_remote.rs
 @@ -113,6 +113,7 @@ impl<'gctx> GitRegistry<'gctx> {
@@ -176,7 +176,7 @@ index b030ee5..d38e295 100644
                  Ok(repo) => repo,
                  Err(_) => {
 diff --git a/src/tools/cargo/src/util/vcs.rs b/src/tools/cargo/src/util/vcs.rs
-index 2d747e1..c105892 100644
+index 2d747e10..c105892a 100644
 --- a/src/tools/cargo/src/util/vcs.rs
 +++ b/src/tools/cargo/src/util/vcs.rs
 @@ -32,10 +32,12 @@ pub struct FossilRepo;

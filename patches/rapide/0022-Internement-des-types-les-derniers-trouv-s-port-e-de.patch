@@ -23,7 +23,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/compiler/rustc_data_structures/src/interned_set.rs b/compiler/rustc_data_structures/src/interned_set.rs
 new file mode 100644
-index 0000000..185fe9e
+index 00000000..185fe9e4
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/interned_set.rs
 @@ -0,0 +1,116 @@
@@ -145,7 +145,7 @@ index 0000000..185fe9e
 +mod tests;
 diff --git a/compiler/rustc_data_structures/src/interned_set/tests.rs b/compiler/rustc_data_structures/src/interned_set/tests.rs
 new file mode 100644
-index 0000000..144529b
+index 00000000..144529b9
 --- /dev/null
 +++ b/compiler/rustc_data_structures/src/interned_set/tests.rs
 @@ -0,0 +1,44 @@
@@ -194,7 +194,7 @@ index 0000000..144529b
 +    }
 +}
 diff --git a/compiler/rustc_data_structures/src/lib.rs b/compiler/rustc_data_structures/src/lib.rs
-index 35fec6a..d905deb 100644
+index 35fec6a7..d905deb8 100644
 --- a/compiler/rustc_data_structures/src/lib.rs
 +++ b/compiler/rustc_data_structures/src/lib.rs
 @@ -62,6 +62,7 @@ pub mod frozen;
@@ -206,7 +206,7 @@ index 35fec6a..d905deb 100644
  pub mod marker;
  pub mod memmap;
 diff --git a/compiler/rustc_data_structures/src/sharded.rs b/compiler/rustc_data_structures/src/sharded.rs
-index 022d837..0ea6b75 100644
+index 022d8374..0ea6b75f 100644
 --- a/compiler/rustc_data_structures/src/sharded.rs
 +++ b/compiler/rustc_data_structures/src/sharded.rs
 @@ -211,13 +211,18 @@ impl<K: Eq + Hash, V> ShardedHashMap<K, V> {
@@ -247,7 +247,7 @@ index 022d837..0ea6b75 100644
  
          match table_entry(&mut shard, hash, &value) {
 diff --git a/compiler/rustc_middle/src/ty/context.rs b/compiler/rustc_middle/src/ty/context.rs
-index 32556ca..58bad21 100644
+index 32556ca6..58bad215 100644
 --- a/compiler/rustc_middle/src/ty/context.rs
 +++ b/compiler/rustc_middle/src/ty/context.rs
 @@ -23,8 +23,9 @@ use rustc_crate_store::{CrateStoreDyn, Untracked};

@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  3 files changed, 8 insertions(+), 3 deletions(-)
 
 diff --git a/src/tools/cargo/src/compiler/relink.rs b/src/tools/cargo/src/compiler/relink.rs
-index 6d13558..0638313 100644
+index 6d13558e..06383139 100644
 --- a/src/tools/cargo/src/compiler/relink.rs
 +++ b/src/tools/cargo/src/compiler/relink.rs
 @@ -47,8 +47,11 @@ pub fn is_relinkable(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> bool {
@@ -33,7 +33,7 @@ index 6d13558..0638313 100644
          // for nothing on a machine that builds everything only once.
          && (unit.profile.incremental || !is_ci())
 diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
-index a6541b3..caea879 100644
+index a6541b3a..caea8795 100644
 --- a/src/tools/cargo/tests/testsuite/interface.rs
 +++ b/src/tools/cargo/tests/testsuite/interface.rs
 @@ -349,7 +349,9 @@ fn closure_in_private_body() {
@@ -48,7 +48,7 @@ index a6541b3..caea879 100644
      p.cargo("build").run();
  
 diff --git a/src/tools/cargo/tests/testsuite/relink.rs b/src/tools/cargo/tests/testsuite/relink.rs
-index f5328e1..c9b7d62 100644
+index f5328e10..c9b7d620 100644
 --- a/src/tools/cargo/tests/testsuite/relink.rs
 +++ b/src/tools/cargo/tests/testsuite/relink.rs
 @@ -128,7 +128,7 @@ fn tests_and_examples() {

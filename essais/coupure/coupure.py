@@ -78,11 +78,58 @@ CAS = {
  "fonction privée appelée par un générique, corps": [(L, "    x - 100\n", "    x - 200\n")],
  "fonction privée appelée par un générique, signature": [(L, "fn auxiliaire(x: i32)", "fn auxiliaire(_y: u8, x: i32)"), (L, "auxiliaire(x.into())", "auxiliaire(0, x.into())")],
  "deux fermetures, deux fichiers": [(I, "    0\n}", "    (|| 0)()\n}"), (L, "    x + 1\n}", "    (|y: i32| y + 6)(x)\n}")],
+ "cachée : rendue publique":   [(L, "fn masquee()", "pub fn masquee()")],
+ "cachée : corps":              [(L, "    61\n", "    62\n")],
+ "cachée : signature":          [(L, "masquee() -> i32 {\n    6", "masquee() -> i32 where u8: Copy {\n    6")],
+ "cachée : appelée par un générique": [(L, "    x.into() - 7\n", "    x.into() - masquee()\n")],
+ "cachée : constante publique": [(L, "const MASQUE:", "pub const MASQUE:")],
+ "cachée : constante":          [(L, "MASQUE: i32 = 81", "MASQUE: i32 = 82")],
+ "cachée : méthode publique":   [(L, "fn masque(&self)", "pub fn masque(&self)")],
+ "cachée : méthode, corps":     [(L, "        71\n", "        72\n")],
  "crate du milieu, corps":       [("milieu/src/lib.rs", "bas::multiplie(2i16)", "bas::multiplie(3i16)")],
  "avertissement changé":         [("milieu/src/lib.rs", "let inutile = 3;", "let superflu = 3;")],
 }
 # Ce qui se passe entre la modification et le build comparé : + ou - une modification, un build (arguments), ou un build tué après t secondes.
 ETAPES = {
+ 'montrée puis changée : fonction': ['+cachée : rendue publique', '', '+cachée : corps'],
+ 'montrée puis cachée : fonction': ['+cachée : rendue publique', '', '-cachée : rendue publique'],
+ 'changée puis montrée : fonction': ['+cachée : corps', '', '+cachée : rendue publique'],
+ 'montrée, cachée, montrée : fonction': ['+cachée : rendue publique', '', '-cachée : rendue publique', '', '+cachée : rendue publique'],
+ 'montrée, cachée, changée, montrée : fonction': ['+cachée : rendue publique', '', '-cachée : rendue publique', '', '+cachée : corps', '', '+cachée : rendue publique'],
+ 'montrée, bas seule, changée : fonction': ['+cachée : rendue publique', '-p bas', '+cachée : corps', '-p bas'],
+ 'montrée puis changée : générique': ['+cachée : appelée par un générique', '', '+cachée : corps'],
+ 'montrée puis cachée : générique': ['+cachée : appelée par un générique', '', '-cachée : appelée par un générique'],
+ 'changée puis montrée : générique': ['+cachée : corps', '', '+cachée : appelée par un générique'],
+ 'montrée, cachée, montrée : générique': ['+cachée : appelée par un générique', '', '-cachée : appelée par un générique', '', '+cachée : appelée par un générique'],
+ 'montrée, cachée, changée, montrée : générique': ['+cachée : appelée par un générique', '', '-cachée : appelée par un générique', '', '+cachée : corps', '', '+cachée : appelée par un générique'],
+ 'montrée, bas seule, changée : générique': ['+cachée : appelée par un générique', '-p bas', '+cachée : corps', '-p bas'],
+ 'montrée puis changée : constante': ['+cachée : constante publique', '', '+cachée : constante'],
+ 'montrée puis cachée : constante': ['+cachée : constante publique', '', '-cachée : constante publique'],
+ 'changée puis montrée : constante': ['+cachée : constante', '', '+cachée : constante publique'],
+ 'montrée, cachée, montrée : constante': ['+cachée : constante publique', '', '-cachée : constante publique', '', '+cachée : constante publique'],
+ 'montrée, cachée, changée, montrée : constante': ['+cachée : constante publique', '', '-cachée : constante publique', '', '+cachée : constante', '', '+cachée : constante publique'],
+ 'montrée, bas seule, changée : constante': ['+cachée : constante publique', '-p bas', '+cachée : constante', '-p bas'],
+ 'montrée puis changée : méthode': ['+cachée : méthode publique', '', '+cachée : méthode, corps'],
+ 'montrée puis cachée : méthode': ['+cachée : méthode publique', '', '-cachée : méthode publique'],
+ 'changée puis montrée : méthode': ['+cachée : méthode, corps', '', '+cachée : méthode publique'],
+ 'montrée, cachée, montrée : méthode': ['+cachée : méthode publique', '', '-cachée : méthode publique', '', '+cachée : méthode publique'],
+ 'montrée, cachée, changée, montrée : méthode': ['+cachée : méthode publique', '', '-cachée : méthode publique', '', '+cachée : méthode, corps', '', '+cachée : méthode publique'],
+ 'montrée, bas seule, changée : méthode': ['+cachée : méthode publique', '-p bas', '+cachée : méthode, corps', '-p bas'],
+ 'montrée puis changée : fonction, signature': ['+cachée : rendue publique', '', '+cachée : signature'],
+ 'montrée puis cachée : fonction, signature': ['+cachée : rendue publique', '', '-cachée : rendue publique'],
+ 'changée puis montrée : fonction, signature': ['+cachée : signature', '', '+cachée : rendue publique'],
+ 'montrée, cachée, montrée : fonction, signature': ['+cachée : rendue publique', '', '-cachée : rendue publique', '', '+cachée : rendue publique'],
+ 'montrée, cachée, changée, montrée : fonction, signature': ['+cachée : rendue publique', '', '-cachée : rendue publique', '', '+cachée : signature', '', '+cachée : rendue publique'],
+ 'montrée, bas seule, changée : fonction, signature': ['+cachée : rendue publique', '-p bas', '+cachée : signature', '-p bas'],
+ 'montrée puis changée : générique, signature': ['+cachée : appelée par un générique', '', '+cachée : signature'],
+ 'montrée puis cachée : générique, signature': ['+cachée : appelée par un générique', '', '-cachée : appelée par un générique'],
+ 'changée puis montrée : générique, signature': ['+cachée : signature', '', '+cachée : appelée par un générique'],
+ 'montrée, cachée, montrée : générique, signature': ['+cachée : appelée par un générique', '', '-cachée : appelée par un générique', '', '+cachée : appelée par un générique'],
+ 'montrée, cachée, changée, montrée : générique, signature': ['+cachée : appelée par un générique', '', '-cachée : appelée par un générique', '', '+cachée : signature', '', '+cachée : appelée par un générique'],
+ 'montrée, bas seule, changée : générique, signature': ['+cachée : appelée par un générique', '-p bas', '+cachée : signature', '-p bas'],
+ 'montrée des deux façons': ['+cachée : rendue publique', '', '+cachée : appelée par un générique'],
+ "montrée des deux façons, puis d'une": ['+cachée : rendue publique', '+cachée : appelée par un générique', '', '-cachée : rendue publique'],
+ "montrée des deux façons, puis d'une, puis changée": ['+cachée : rendue publique', '+cachée : appelée par un générique', '', '-cachée : rendue publique', '', '+cachée : corps'],
  "en deux temps : corps privé":      ["+corps privé", "-p bas"],
  "en deux temps : corps générique":  ["+corps générique", "-p bas"],
  "en deux temps : const":            ["+const", "-p bas"],
@@ -213,7 +260,7 @@ def cas(nom):
 
 def hasard(graine):
     g = random.Random(graine); s = Espace(f"hasard {graine}"); faits, pb, n, saut = [], [], 0, 0
-    noms = [k for k, v in CAS.items() if all(x and y for _, x, y in v) and "erreur" not in k and "non traitée" not in k]
+    noms = [k for k, v in CAS.items() if (o.k in k or g.random() < .15) and all(x and y for _, x, y in v) and "erreur" not in k and "non traitée" not in k]
     try:
         s.orig = {}; s.cargo("inc"); s.cargo("inc-check", "check")
         for pas in range(o.hasard):

@@ -19,7 +19,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  4 files changed, 29 insertions(+), 10 deletions(-)
 
 diff --git a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
-index d5031c9..0b2ea6f 100644
+index d5031c98..0b2ea6fb 100644
 --- a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 +++ b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 @@ -316,11 +316,20 @@ provide! { tcx, def_id, other, cdata,
@@ -46,7 +46,7 @@ index d5031c9..0b2ea6f 100644
      visibility => { cdata.get_visibility(tcx, def_id.index) }
      adt_def => { cdata.get_adt_def(tcx, def_id.index) }
 diff --git a/compiler/rustc_metadata/src/rmeta/encoder.rs b/compiler/rustc_metadata/src/rmeta/encoder.rs
-index c4c8cab..21c954a 100644
+index c4c8cabe..21c954af 100644
 --- a/compiler/rustc_metadata/src/rmeta/encoder.rs
 +++ b/compiler/rustc_metadata/src/rmeta/encoder.rs
 @@ -656,6 +656,13 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
@@ -80,7 +80,7 @@ index c4c8cab..21c954a 100644
          }
  
 diff --git a/compiler/rustc_metadata/src/rmeta/mod.rs b/compiler/rustc_metadata/src/rmeta/mod.rs
-index 834dec1..7be0fb0 100644
+index 834dec12..7be0fb0d 100644
 --- a/compiler/rustc_metadata/src/rmeta/mod.rs
 +++ b/compiler/rustc_metadata/src/rmeta/mod.rs
 @@ -521,14 +521,14 @@ define_tables! {
@@ -101,7 +101,7 @@ index 834dec1..7be0fb0 100644
      args_known_to_outlive_alias_params: Table<DefIndex, LazyValue<Vec<(usize, DenseBitSet<u32>)>>>,
      mut_restriction: Table<DefIndex, LazyValue<ty::RestrictionKind>>,
 diff --git a/compiler/rustc_middle/src/ty/generics.rs b/compiler/rustc_middle/src/ty/generics.rs
-index 353ac74..8dad80f 100644
+index 353ac74b..8dad80f9 100644
 --- a/compiler/rustc_middle/src/ty/generics.rs
 +++ b/compiler/rustc_middle/src/ty/generics.rs
 @@ -1,7 +1,7 @@

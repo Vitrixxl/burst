@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  5 files changed, 44 insertions(+), 3 deletions(-)
 
 diff --git a/compiler/rustc/src/main.rs b/compiler/rustc/src/main.rs
-index 17f768f..4966db3 100644
+index 17f768f6..4966db33 100644
 --- a/compiler/rustc/src/main.rs
 +++ b/compiler/rustc/src/main.rs
 @@ -36,5 +36,6 @@ use std::process::ExitCode;
@@ -31,7 +31,7 @@ index 17f768f..4966db3 100644
      rustc_driver::main()
  }
 diff --git a/compiler/rustc_driver_impl/src/allocator.rs b/compiler/rustc_driver_impl/src/allocator.rs
-index 767f714..b5dc831 100644
+index 767f714a..b5dc8313 100644
 --- a/compiler/rustc_driver_impl/src/allocator.rs
 +++ b/compiler/rustc_driver_impl/src/allocator.rs
 @@ -12,7 +12,25 @@ macro_rules! override_c_allocator_in_binary {
@@ -71,7 +71,7 @@ index 767f714..b5dc831 100644
 +    };
  }
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index bbb77e8..c6a2664 100644
+index bbb77e83..c6a26649 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
 @@ -41,6 +41,7 @@ use rustc_feature::find_gated_cfg;
@@ -83,7 +83,7 @@ index bbb77e8..c6a2664 100644
  use rustc_interface::util::{self, get_codegen_backend};
  use rustc_interface::{Linker, create_and_enter_global_ctxt, interface, passes};
 diff --git a/compiler/rustc_interface/src/lib.rs b/compiler/rustc_interface/src/lib.rs
-index dfbd6bd..b1b316d 100644
+index dfbd6bd0..b1b316dc 100644
 --- a/compiler/rustc_interface/src/lib.rs
 +++ b/compiler/rustc_interface/src/lib.rs
 @@ -18,7 +18,7 @@ pub mod util;
@@ -96,7 +96,7 @@ index dfbd6bd..b1b316d 100644
  #[cfg(test)]
  mod tests;
 diff --git a/compiler/rustc_interface/src/queries.rs b/compiler/rustc_interface/src/queries.rs
-index 073fe54..016fb95 100644
+index 073fe542..016fb954 100644
 --- a/compiler/rustc_interface/src/queries.rs
 +++ b/compiler/rustc_interface/src/queries.rs
 @@ -3,6 +3,7 @@ use std::sync::Arc;

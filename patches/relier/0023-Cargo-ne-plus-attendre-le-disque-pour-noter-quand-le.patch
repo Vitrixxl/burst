@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 40 insertions(+), 4 deletions(-)
 
 diff --git a/src/tools/cargo/src/workspace/global_cache_tracker.rs b/src/tools/cargo/src/workspace/global_cache_tracker.rs
-index 27adaa6..530e72c 100644
+index 27adaa61..530e72c2 100644
 --- a/src/tools/cargo/src/workspace/global_cache_tracker.rs
 +++ b/src/tools/cargo/src/workspace/global_cache_tracker.rs
 @@ -355,9 +355,25 @@ impl GlobalCacheTracker {

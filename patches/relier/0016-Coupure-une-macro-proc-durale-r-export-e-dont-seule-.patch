@@ -18,7 +18,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  2 files changed, 122 insertions(+), 8 deletions(-)
 
 diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
-index 48534b6..8352510 100644
+index 48534b68..83525100 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/interface.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
 @@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
@@ -121,7 +121,7 @@ index 48534b6..8352510 100644
          let mut found = 0;
          for path in &self.rmetas {
 diff --git a/src/tools/cargo/tests/testsuite/interface.rs b/src/tools/cargo/tests/testsuite/interface.rs
-index 1e1c73e..d835c5c 100644
+index 1e1c73e8..d835c5c7 100644
 --- a/src/tools/cargo/tests/testsuite/interface.rs
 +++ b/src/tools/cargo/tests/testsuite/interface.rs
 @@ -252,3 +252,85 @@ fn proc_macro_helper() {

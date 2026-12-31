@@ -128,3 +128,23 @@ pub fn echelle() -> i32 {
 pub fn trace_generique<T: Debug>(_: T) -> String {
     std::backtrace::Backtrace::force_capture().to_string()
 }
+
+#[allow(dead_code)]
+#[inline]
+fn masquee() -> i32 {
+    61
+}
+
+pub fn encore<T: Into<i32>>(x: T) -> i32 {
+    x.into() - 7
+}
+
+#[allow(dead_code)]
+const MASQUE: i32 = 81;
+
+impl Carre {
+    #[allow(dead_code)]
+    fn masque(&self) -> i32 {
+        71
+    }
+}

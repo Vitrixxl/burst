@@ -12,7 +12,7 @@ Content-Transfer-Encoding: 8bit
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
-index 12396cf..47796bd 100644
+index 12396cfb..47796bdd 100644
 --- a/src/tools/cargo/src/compiler/job_queue/mod.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
 @@ -474,7 +474,12 @@ impl<'gctx> JobQueue<'gctx> {

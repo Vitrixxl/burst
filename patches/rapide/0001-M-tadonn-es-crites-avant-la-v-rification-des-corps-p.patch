@@ -16,7 +16,7 @@ Content-Transfer-Encoding: 8bit
  5 files changed, 82 insertions(+), 7 deletions(-)
 
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 210f04a..bbb77e8 100644
+index 210f04a1..bbb77e83 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
 @@ -313,6 +313,8 @@ pub fn run_compiler(at_args: &[String], callbacks: &mut (dyn Callbacks + Send))
@@ -38,7 +38,7 @@ index 210f04a..bbb77e8 100644
              if let Some(metrics_dir) = &sess.opts.unstable_opts.metrics_dir {
                  dump_feature_usage_metrics(tcx, metrics_dir);
 diff --git a/compiler/rustc_hir_analysis/src/lib.rs b/compiler/rustc_hir_analysis/src/lib.rs
-index dbbf068..9bb3770 100644
+index dbbf0681..9bb3770f 100644
 --- a/compiler/rustc_hir_analysis/src/lib.rs
 +++ b/compiler/rustc_hir_analysis/src/lib.rs
 @@ -143,9 +143,35 @@ pub fn provide(providers: &mut Providers) {
@@ -93,7 +93,7 @@ index dbbf068..9bb3770 100644
      tcx.par_hir_body_owners(|item_def_id| {
          let def_kind = tcx.def_kind(item_def_id);
 diff --git a/compiler/rustc_interface/src/passes.rs b/compiler/rustc_interface/src/passes.rs
-index da0ebce..2685a81 100644
+index da0ebce5..2685a813 100644
 --- a/compiler/rustc_interface/src/passes.rs
 +++ b/compiler/rustc_interface/src/passes.rs
 @@ -1283,9 +1283,43 @@ fn analysis(tcx: TyCtxt<'_>, (): ()) {
@@ -157,7 +157,7 @@ index da0ebce..2685a81 100644
  
      let is_host_metadata = tcx
 diff --git a/compiler/rustc_interface/src/queries.rs b/compiler/rustc_interface/src/queries.rs
-index 759297b..073fe54 100644
+index 759297bc..073fe542 100644
 --- a/compiler/rustc_interface/src/queries.rs
 +++ b/compiler/rustc_interface/src/queries.rs
 @@ -29,8 +29,10 @@ impl Linker {
@@ -173,7 +173,7 @@ index 759297b..073fe54 100644
          Linker {
              dep_graph: tcx.dep_graph.clone(),
 diff --git a/compiler/rustc_session/src/options.rs b/compiler/rustc_session/src/options.rs
-index 0e06713..e25046e 100644
+index 0e067130..e25046e1 100644
 --- a/compiler/rustc_session/src/options.rs
 +++ b/compiler/rustc_session/src/options.rs
 @@ -2494,6 +2494,8 @@ options! {

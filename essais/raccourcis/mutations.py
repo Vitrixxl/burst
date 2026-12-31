@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """mutations.py <référence> <chaîne> <dossier de .rs> [-n essais] [-j 4] [-g graine] : des programmes abîmés au hasard (mut, &, move, clone, durées de vie, bornes, lignes…).
-Les deux chaînes doivent dire exactement la même chose. La seconde tourne avec RUSTC_CHECK_SHORTCUTS=1 : chaque raccourci y est comparé au calcul complet, et compté."""
+Les deux chaînes doivent dire exactement la même chose. La seconde tourne deux fois : avec RUSTC_CHECK_SHORTCUTS=1, où chaque raccourci est comparé au calcul complet et compté, et sans."""
 import argparse, concurrent.futures as cf, collections, os, random, re, subprocess, sys, tempfile
 a = argparse.ArgumentParser(); a.add_argument("ref"); a.add_argument("tc"); a.add_argument("src", nargs="+"); a.add_argument("-n", type=int, default=2000); a.add_argument("-j", type=int, default=4); a.add_argument("-g", type=int, default=1)
-a.add_argument("--journal", default="/tmp/mutations.tsv"); a.add_argument("--garde", default="/tmp/mutations-ecarts"); o = a.parse_args(); os.makedirs(o.garde, exist_ok=True)
+a.add_argument("--tels", action="store_true", help="les sources telles quelles, une fois chacune"); a.add_argument("--journal", default="/tmp/mutations.tsv"); a.add_argument("--garde", default="/tmp/mutations-ecarts"); o = a.parse_args(); os.makedirs(o.garde, exist_ok=True)
 F = []
 for d, _, fs in (x for s in o.src for x in os.walk(s)):
     if "/auxiliary" in d: continue
@@ -13,7 +13,7 @@ for d, _, fs in (x for s in o.src for x in os.walk(s)):
         try: s = open(p).read()
         except (OSError, UnicodeDecodeError): continue
         if len(s) < 20000 and not re.search(r"//@ *(aux|proc-macro|needs|only|ignore|edition|.*compile-flags|rustc-env|revisions|run-rustfix)|extern crate|no_core|^mod \w+;|include", s, re.M): F.append(p)
-F.sort(); assert F, "aucun source"
+F.sort(); assert F, "aucun source"; o.n = len(F) if o.tels else o.n
 def hasard(r, s, motif, par):
     m = list(re.finditer(motif, s))
     if not m: return s
@@ -39,11 +39,12 @@ M = {
 }
 def lance(tc, f, d, env):
     e = {k: v for k, v in os.environ.items() if not k.startswith("RUSTC")} | {"RUST_BACKTRACE": "0", "RUSTC_BOOTSTRAP": "1", **env}
-    try: q = subprocess.run([f"{tc}/bin/rustc", "--edition", "2021", "--crate-type", "lib", "--emit=metadata", "-o", d + "/x.rmeta", f], capture_output=True, text=True, errors="replace", timeout=60, cwd=d, env=e); return q.returncode, q.stderr
+    try: q = subprocess.run([f"{tc}/bin/rustc", "--edition", "2021", "--crate-type", "lib", "--emit=metadata", "-o", d + "/x.rmeta", f], capture_output=True, text=True, errors="replace", timeout=60, cwd=d, env=e); return q.returncode, re.sub(r"built on [\d-]+|long-type-\d+", "…", q.stderr.replace(d, ""))  # la date du compilateur, un nom tiré de son numéro
     except subprocess.TimeoutExpired: return -1, "TROP LONG"
 def un(k):
     r = random.Random(f"{o.g}-{k}"); noms = []; voulu = r.choice([1, 1, 1, 2, 3])
-    while not noms:  # jusqu'à un programme vraiment modifié
+    if o.tels: p = F[k]; s = open(p).read()
+    while not noms and not o.tels:  # jusqu'à un programme vraiment modifié
         p = r.choice(F); s = open(p).read()
         for _ in range(12):
             n = r.choice(list(M)); t = M[n](r, s)
@@ -51,9 +52,10 @@ def un(k):
             if len(noms) == voulu: break
     with tempfile.TemporaryDirectory() as d:
         f = d + "/x.rs"; open(f, "w").write(s); a = lance(o.ref, f, d, {}); b = lance(o.tc, f, d, {"RUSTC_CHECK_SHORTCUTS": "1", "RUSTC_CHECK_SHORTCUTS_LOG": d + "/j"})
+        b = lance(o.tc, f, d, {}) if a == b else b  # sans contrôle aussi : le calcul complet peut donner lui-même l'erreur que le raccourci oublie
         j = open(d + "/j").read() if os.path.exists(d + "/j") else ""; open(o.journal, "a").write(j)
     codes = re.findall(r"^error\[(E\d+)\]", a[1], re.M); loin = "SCCs" in j; genre = "juste" if a[0] == 0 else "faux : " + (codes[0] if codes else "durée de vie" if "lifetime may not live" in a[1] else "autre")
-    if "internal compiler error" in a[1] or a[1] == "TROP LONG": return "la référence plante", None, loin
+    if "internal compiler error" in a[1] or "unexpectedly panicked" in a[1] or a[1] == "TROP LONG": return "la référence plante", None, loin
     if a == b: return genre, None, loin
     g = f"{o.garde}/{o.g}-{k}.rs"; open(g, "w").write(s); open(g + ".ref", "w").write(a[1]); open(g + ".nous", "w").write(b[1]); return "ÉCART", f"{g} ({os.path.basename(p)}, {', '.join(noms)})", loin
 C = collections.Counter(); L = collections.Counter()

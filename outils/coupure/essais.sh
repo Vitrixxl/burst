@@ -1,10 +1,3 @@
 #!/bin/bash
-# essais.sh <chaîne> : tous les essais courts, ensemble (chacun a ses propres dossiers), chacun avec son journal dans logs/
-# en mode --hasard, -j est le nombre de suites (graines 1 à 4), pas seulement de fils
-c=$1; cd ~/.cache/rustc-rapide; J=logs/essais-$c.log; : > $J; export P=4
-dit(){ echo "$(date +%T) $*" >> $J; }
-( nice -n 10 python3 essai/coupure/coupure.py $c -j 4 > logs/essai-$c.log 2>&1; dit "coupure : $(tail -n 1 logs/essai-$c.log)" ) &
-( nice -n 10 python3 essai/coupure/coupure.py $c -j 4 --hasard 12 --graine 1 > logs/hasard-$c.log 2>&1; dit "hasard : $(grep -c OK logs/hasard-$c.log) suites sur 4" ) &
-( nice -n 10 $HOME/.cache/rustc-rapide/faux.sh $c > logs/faux-$c.log 2>&1; dit "faux (sans suivi) : $(tail -n 1 logs/faux-$c.log)" ) &
-( RUSTC_INTERFACE_USES=/tmp/uses-faux nice -n 10 $HOME/.cache/rustc-rapide/faux.sh $c > logs/faux-suivi-$c.log 2>&1; dit "faux avec suivi : $(tail -n 1 logs/faux-suivi-$c.log)" ) &
-wait; dit FIN
+# essais.sh <nom> : les essais du petit programme, à part et enchaînés, en parallèle, puis ménage
+ssh archlinux "bash -c 'cd ~/.cache/rustc-rapide/meta-inc; (LONG=900 nice -n 39 timeout 70 python3 essai.py $1 > /tmp/e-$1.txt 2>&1 & SUITE=1 LONG=900 nice -n 39 timeout 70 python3 essai.py $1 > /tmp/es-$1.txt 2>&1; wait); cut -c1-600 /tmp/e-$1.txt | head -${N:-40}; echo; cut -c1-600 /tmp/es-$1.txt | head -${N:-40}; rm -rf /dev/shm/minc-* /dev/shm/compare-* rustc-ice*'"

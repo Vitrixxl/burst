@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 src/tools/cargo/tests/testsuite/relink.rs
 
 diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
-index 231b477..5d62483 100644
+index 231b4770..5d624835 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/interface.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
 @@ -11,8 +11,10 @@
@@ -117,7 +117,7 @@ index 231b477..5d62483 100644
              (Ok(written), Ok(compiled)) => written >= compiled,
              _ => false,
 diff --git a/src/tools/cargo/src/compiler/fingerprint/mod.rs b/src/tools/cargo/src/compiler/fingerprint/mod.rs
-index 5b8f9eb..90625b0 100644
+index 5b8f9ebb..90625b09 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/mod.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/mod.rs
 @@ -367,11 +367,15 @@
@@ -184,7 +184,7 @@ index 5b8f9eb..90625b0 100644
          })
      }
 diff --git a/src/tools/cargo/src/compiler/job_queue/job.rs b/src/tools/cargo/src/compiler/job_queue/job.rs
-index 4a3952c..73b2134 100644
+index 4a3952cc..73b2134b 100644
 --- a/src/tools/cargo/src/compiler/job_queue/job.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/job.rs
 @@ -81,6 +81,12 @@ impl Job {
@@ -201,7 +201,7 @@ index 4a3952c..73b2134 100644
      /// [`Self::set_fresh_work`].
      pub fn can_be_fresh(&self) -> bool {
 diff --git a/src/tools/cargo/src/compiler/mod.rs b/src/tools/cargo/src/compiler/mod.rs
-index 7090686..08e87ea 100644
+index 70906868..08e87eaa 100644
 --- a/src/tools/cargo/src/compiler/mod.rs
 +++ b/src/tools/cargo/src/compiler/mod.rs
 @@ -45,6 +45,7 @@ mod locking;
@@ -521,7 +521,7 @@ index 7090686..08e87ea 100644
  fn descriptive_pkg_name(name: &str, target: &Target, mode: &CompileMode) -> String {
 diff --git a/src/tools/cargo/src/compiler/relink.rs b/src/tools/cargo/src/compiler/relink.rs
 new file mode 100644
-index 0000000..a36852f
+index 00000000..a36852f4
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/relink.rs
 @@ -0,0 +1,170 @@
@@ -696,7 +696,7 @@ index 0000000..a36852f
 +    Ok(())
 +}
 diff --git a/src/tools/cargo/tests/testsuite/main.rs b/src/tools/cargo/tests/testsuite/main.rs
-index ca2e47c..43034b4 100644
+index ca2e47c9..43034b41 100644
 --- a/src/tools/cargo/tests/testsuite/main.rs
 +++ b/src/tools/cargo/tests/testsuite/main.rs
 @@ -173,6 +173,7 @@ mod read_manifest;
@@ -709,7 +709,7 @@ index ca2e47c..43034b4 100644
  mod required_features;
 diff --git a/src/tools/cargo/tests/testsuite/relink.rs b/src/tools/cargo/tests/testsuite/relink.rs
 new file mode 100644
-index 0000000..89e65dc
+index 00000000..89e65dcf
 --- /dev/null
 +++ b/src/tools/cargo/tests/testsuite/relink.rs
 @@ -0,0 +1,178 @@

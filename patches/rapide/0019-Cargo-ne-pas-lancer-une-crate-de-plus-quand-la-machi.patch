@@ -17,7 +17,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/src/tools/cargo/src/compiler/job_queue/memory.rs b/src/tools/cargo/src/compiler/job_queue/memory.rs
 new file mode 100644
-index 0000000..2a3f838
+index 00000000..2a3f838e
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/job_queue/memory.rs
 @@ -0,0 +1,60 @@
@@ -82,7 +82,7 @@ index 0000000..2a3f838
 +    }
 +}
 diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
-index 47796bd..1d0d501 100644
+index 47796bdd..1d0d501b 100644
 --- a/src/tools/cargo/src/compiler/job_queue/mod.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
 @@ -111,6 +111,7 @@

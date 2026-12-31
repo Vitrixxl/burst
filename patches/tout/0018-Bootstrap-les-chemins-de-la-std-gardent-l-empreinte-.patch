@@ -10,7 +10,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/src/bootstrap/src/core/session.rs b/src/bootstrap/src/core/session.rs
-index 4ad04df..b55fdae 100644
+index 4ad04df7..b55fdaee 100644
 --- a/src/bootstrap/src/core/session.rs
 +++ b/src/bootstrap/src/core/session.rs
 @@ -969,7 +969,10 @@ impl Session {

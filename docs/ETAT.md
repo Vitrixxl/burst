@@ -16,9 +16,9 @@
 |---|---|---|
 | **Générateur x86-64 en une passe**, à la place de Cranelift pour plus de 99 % des fonctions (`rustc_codegen_cranelift/src/direct/`, 3 400 lignes) | réuni | à froid −19 à −20 % d'instructions, RAM de `hub` 2 500 → 2 050 Mo ; après une modification −15 % sur `hub`, −3 % sur la grosse crate |
 | **Ordre de lancement de Cargo** ([precoce.md](precoce.md)) | réuni | grosse crate et dépendances 36,9 → 35,1 s sur 12 fils ; rien sur `hub` |
-| **Code différé en `--release`** : les dépendances laissent leur code au programme final, qui n'en produit que ce qui sert | en cours | `natif` : Linux 284 → 147 s, WebAssembly 126 → 69 s, avec un réglage qui ralentissait le programme de 7 % ; à remesurer avec le bon |
+| **Code différé en `--release`** : les dépendances laissent leur code au programme final, qui n'en produit que ce qui sert | mesuré, pas réuni : des erreurs ne s'affichent plus dans des fonctions jamais appelées | `natif` à froid : Linux 295 → 138 s, WebAssembly 125 → 58 s ; après une modification 167 → 39 s et 93 → 28 s. Même vitesse du programme (+0,2 % d'instructions). Sans LTO : 6 % seulement |
 | Emprunts et types : preuves évidentes répondues sans contexte complet | en cours | `check` de `hub` −2,7 % au premier essai |
-| Métadonnées et graphe repris d'un build à l'autre | en cours | grosse crate, une ligne de plus : 43,6 → 39,8 G |
+| **Métadonnées et graphe repris d'un build à l'autre** (branche `meta-inc`, `rmeta/encoder/parts.rs`) | réuni | grosse crate, une ligne de plus : 4,76 → 3,45 s, 42,8 → 28,2 G ; `check` 4,07 → 2,65 s. Rien de moins bon à froid ; 35 à 52 Mo de plus pour un `check` où seules des lignes vides ont changé |
 | État du frontal gardé sur le disque | en cours | voir ci-dessous |
 
 - **Le frontal gardé en mémoire marche** (branche `resident`) : un serveur garde la crate lue, résolue et abaissée, un `fork()` par build ne refait que les corps modifiés. Grosse crate, une ligne de plus : 4,18 → 2,91 s ; lignes vides : 2,57 → 1,15 s ;
@@ -26,6 +26,10 @@
 - **L'interface précoce est écartée** : commencer une crate avant la fin de celles dont elle dépend échange de la RAM contre du temps.
 - **Un essai peut éviter le code qu'il croit tester.** Une seule opération que le générateur ne connaît pas renvoie toute la fonction à Cranelift : 331 fonctions tirées au hasard sur 360 l'évitaient, et toutes les constantes étaient cachées par `black_box`.
   `let a = (5 == 5) as i32;` faisait planter rustc malgré 22 127 essais passés ; trouvé en relisant. `calculs.py --direct` vise maintenant ce code et compte ce qui lui échappe : 300 programmes, 3 600 fonctions, toutes par le générateur, 0 écart.
+
+- **`essai/rejeu.py` : du vrai code qui change.** Rejoue les derniers commits d'un projet public dans un même dossier incrémental, avec `-Zincremental-verify-ich`, et compare régulièrement à un build à froid (messages, résultat des essais du projet).
+  `ripgrep`, `just`, `regex` : 42 commits, 126 builds contrôlés, 740 127 morceaux de métadonnées repris, 0 erreur. `fd` ne compte pas : aucun morceau repris, et ses essais n'ont pas tourné.
+- **Un défaut trouvé en réunissant** : le premier build d'un worktree neuf reprend les fichiers incrémentaux de son voisin, et le `.rmeta` gardait, dans des octets où rien ne mène, le chemin du voisin (`semis.py`, 52 cas sur 61). Corrigé : rien n'est repris d'un autre dossier. 61 sur 61.
 
 ### Deux défauts de `cargo check` dans `uni-v6`, corrigés dans `uni7`
 Une crate y démarre dès les métadonnées de ses dépendances, donc parfois avant que l'une d'elles se révèle fausse.
@@ -142,7 +146,7 @@ d'une fonction, qui servait à répartir le code, est arrondi. Avant, les deux f
 | Essais unitaires de rustc | `w15` | 305 passés |
 | 1 fil contre 4 (`essais/fils/fils.py`) | `w8`, `w15` | 18 261 puis 9 117 programmes, **0 différence**, messages et octets |
 | Toutes les crates d'un vrai projet, 1 fil contre 6 (`essais/fils/projet.py`) | `w5`, `w8` | build : 1 462 fichiers identiques sur 1 473, les 11 autres changent aussi avec un seul fil. `check` : 512 sur 512, et 592 sur 592 |
-| Grosse crate après 6 modifications contre un build à froid (`valide.sh`) | `w1` | 0 unité différente sur 199, métadonnées comprises |
+| Grosse crate après 6 modifications contre un build à froid (`valide.sh`) | `w1` | 0 objet différent sur 199. Cette ligne disait « métadonnées comprises » : c'était faux, `valide.sh` ne les comparait pas. Leurs octets diffèrent d'un build à froid depuis `w1`, leur contenu relu est le même |
 | Code qui bouge (`essais/positions`) | `w15` | 518 modifications, faites puis défaites : 0 différence, débogage compris |
 | `coupure.py`, `semis.py`, `relier.py` | **`uni-v6`** | 87, 61 et 122 cas, 0 échec. Un cas de semis échouait au hasard : `gdb` et le programme écrivent en même temps, avec le rustc officiel aussi. L'essai trie maintenant ces lignes |
 | `magasin.py` | `w15` | 46 cas, 0 échec |
@@ -197,7 +201,7 @@ Aucun n'a été installé chez l'utilisateur. Ils disent où regarder la prochai
 - `check` à froid d'une grosse crate : 8 % de RAM en plus.
 
 ## À faire ensuite
-L'utilisateur veut des réécritures plus profondes (31 décembre). Les chantiers en cours sont en haut, dans « Prochaine version ». Ensuite :
+L'utilisateur veut des réécritures plus profondes (31 décembre). Les chantiers en cours sont en haut, dans « Prochaine version ». Trois pistes de plus sont explorées depuis le 31 décembre à 15 h : un lien incrémental, le travail partagé entre `check`, `build` et `test`, et un regard neuf sur le build à froid. Ensuite :
 1. Réunir ce qui tient dans `uni7`, refaire le profil (le nouveau générateur n'y est pas), reconstruire et **tout revérifier**, puis proposer l'installation à l'utilisateur.
 2. Les étapes encore sur un seul fil : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s).
 3. Faire baisser la RAM de `check` à froid (8 % de trop sur la grosse crate). Un ordonnanceur qui connaît la RAM de chaque crate ferait baisser la pointe de `hub` de 15 %, au simulateur.

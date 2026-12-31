@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  4 files changed, 57 insertions(+), 28 deletions(-)
 
 diff --git a/compiler/rustc_crate_store/src/cstore.rs b/compiler/rustc_crate_store/src/cstore.rs
-index 7251395..96d2116 100644
+index 72513956..96d21160 100644
 --- a/compiler/rustc_crate_store/src/cstore.rs
 +++ b/compiler/rustc_crate_store/src/cstore.rs
 @@ -238,7 +238,7 @@ pub struct Untracked {
@@ -51,7 +51,7 @@ index 7251395..96d2116 100644
          std::mem::take(&mut *self.noted.lock()).into_iter().collect()
      }
 diff --git a/compiler/rustc_metadata/src/rmeta/interface.rs b/compiler/rustc_metadata/src/rmeta/interface.rs
-index 6b6e68d..4478331 100644
+index 6b6e68da..44783315 100644
 --- a/compiler/rustc_metadata/src/rmeta/interface.rs
 +++ b/compiler/rustc_metadata/src/rmeta/interface.rs
 @@ -56,6 +56,7 @@ use rustc_data_structures::svh::Svh;
@@ -207,7 +207,7 @@ index 6b6e68d..4478331 100644
          }
          let interface = u128::from_le_bytes(cdata.interface_hash().as_fingerprint().to_le_bytes());
 diff --git a/compiler/rustc_middle/src/ty/instance.rs b/compiler/rustc_middle/src/ty/instance.rs
-index 7d8dd93..f178ea8 100644
+index 7d8dd936..f178ea81 100644
 --- a/compiler/rustc_middle/src/ty/instance.rs
 +++ b/compiler/rustc_middle/src/ty/instance.rs
 @@ -269,7 +269,7 @@ impl<'tcx> Instance<'tcx> {
@@ -220,7 +220,7 @@ index 7d8dd93..f178ea8 100644
          Some(cnum)
      }
 diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
-index 8352510..231b477 100644
+index 83525100..231b4770 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/interface.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
 @@ -36,10 +36,12 @@ const INTERFACE_OFFSET: usize = 8 + 8 + 8 + 16;

@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  1 file changed, 7 insertions(+), 1 deletion(-)
 
 diff --git a/src/tools/cargo/src/util/dependency_queue.rs b/src/tools/cargo/src/util/dependency_queue.rs
-index 1f5aebe..e2f9a9a 100644
+index 1f5aebe9..e2f9a9ae 100644
 --- a/src/tools/cargo/src/util/dependency_queue.rs
 +++ b/src/tools/cargo/src/util/dependency_queue.rs
 @@ -36,6 +36,10 @@ pub struct DependencyQueue<N: Hash + Eq, E: Hash + Eq, V> {

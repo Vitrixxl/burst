@@ -16,7 +16,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  8 files changed, 46 insertions(+), 13 deletions(-)
 
 diff --git a/src/tools/cargo/src/compiler/fingerprint/interface.rs b/src/tools/cargo/src/compiler/fingerprint/interface.rs
-index 5d62483..e03823c 100644
+index 5d624835..e03823c0 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/interface.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/interface.rs
 @@ -179,7 +179,10 @@ impl InterfaceCheck {
@@ -32,7 +32,7 @@ index 5d62483..e03823c 100644
          };
          if !self.is_current(&self.uses) {
 diff --git a/src/tools/cargo/src/compiler/fingerprint/mod.rs b/src/tools/cargo/src/compiler/fingerprint/mod.rs
-index 2fbd1db..17fcffe 100644
+index 2fbd1db6..17fcffe2 100644
 --- a/src/tools/cargo/src/compiler/fingerprint/mod.rs
 +++ b/src/tools/cargo/src/compiler/fingerprint/mod.rs
 @@ -1495,8 +1495,14 @@ impl Fingerprint {
@@ -53,7 +53,7 @@ index 2fbd1db..17fcffe 100644
  
          // Everything was up to date! Record such.
 diff --git a/src/tools/cargo/src/compiler/relink.rs b/src/tools/cargo/src/compiler/relink.rs
-index a36852f..6d13558 100644
+index a36852f4..6d13558e 100644
 --- a/src/tools/cargo/src/compiler/relink.rs
 +++ b/src/tools/cargo/src/compiler/relink.rs
 @@ -84,7 +84,8 @@ impl Relink {
@@ -67,7 +67,7 @@ index a36852f..6d13558 100644
      }
  
 diff --git a/src/tools/cargo/src/sources/replaced.rs b/src/tools/cargo/src/sources/replaced.rs
-index 9254c2a..cc0d46b 100644
+index 9254c2a6..cc0d46b0 100644
 --- a/src/tools/cargo/src/sources/replaced.rs
 +++ b/src/tools/cargo/src/sources/replaced.rs
 @@ -99,7 +99,8 @@ impl<'gctx> Source for ReplacedSource<'gctx> {
@@ -81,7 +81,7 @@ index 9254c2a..cc0d46b 100644
  
      async fn download(&self, id: PackageId) -> CargoResult<MaybePackage> {
 diff --git a/src/tools/cargo/src/workspace/package.rs b/src/tools/cargo/src/workspace/package.rs
-index 6d66173..6eb5d49 100644
+index 6d66173f..6eb5d49a 100644
 --- a/src/tools/cargo/src/workspace/package.rs
 +++ b/src/tools/cargo/src/workspace/package.rs
 @@ -704,7 +704,11 @@ impl<'gctx> PackageSet<'gctx> {
@@ -98,7 +98,7 @@ index 6d66173..6eb5d49 100644
              .collect();
          drop(sources);
 diff --git a/src/tools/cargo/src/workspace/parser/ahead.rs b/src/tools/cargo/src/workspace/parser/ahead.rs
-index c05c273..94deda4 100644
+index c05c2734..94deda42 100644
 --- a/src/tools/cargo/src/workspace/parser/ahead.rs
 +++ b/src/tools/cargo/src/workspace/parser/ahead.rs
 @@ -66,7 +66,10 @@ impl ParsedAhead {
@@ -114,7 +114,7 @@ index c05c273..94deda4 100644
              state.todo.reverse();
          }
 diff --git a/src/tools/cargo/src/workspace/parser/mod.rs b/src/tools/cargo/src/workspace/parser/mod.rs
-index f88b725..49d20d9 100644
+index f88b725f..49d20d9b 100644
 --- a/src/tools/cargo/src/workspace/parser/mod.rs
 +++ b/src/tools/cargo/src/workspace/parser/mod.rs
 @@ -70,7 +70,8 @@ pub fn read_manifest(
@@ -128,7 +128,7 @@ index f88b725..49d20d9 100644
          // The text is only useful for a message that shows a part of it, which isn't done for a package that is fine and doesn't
          // belong to the user. If it isn't fine, what follows says why.
 diff --git a/src/tools/cargo/tests/testsuite/relink.rs b/src/tools/cargo/tests/testsuite/relink.rs
-index 89e65dc..f5328e1 100644
+index 89e65dcf..f5328e10 100644
 --- a/src/tools/cargo/tests/testsuite/relink.rs
 +++ b/src/tools/cargo/tests/testsuite/relink.rs
 @@ -67,7 +67,10 @@ fn private_body() {

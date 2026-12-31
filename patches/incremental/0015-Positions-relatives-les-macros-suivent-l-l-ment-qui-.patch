@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  3 files changed, 65 insertions(+), 8 deletions(-)
 
 diff --git a/compiler/rustc_expand/src/base.rs b/compiler/rustc_expand/src/base.rs
-index e2af99c..c64b703 100644
+index e2af99c9..c64b7039 100644
 --- a/compiler/rustc_expand/src/base.rs
 +++ b/compiler/rustc_expand/src/base.rs
 @@ -1032,6 +1032,8 @@ pub struct DeriveResolution {
@@ -33,7 +33,7 @@ index e2af99c..c64b703 100644
      fn item_def_id(&self, id: NodeId) -> Option<LocalDefId>;
  
 diff --git a/compiler/rustc_expand/src/expand.rs b/compiler/rustc_expand/src/expand.rs
-index c6a9290..78ddff8 100644
+index c6a9290e..78ddff81 100644
 --- a/compiler/rustc_expand/src/expand.rs
 +++ b/compiler/rustc_expand/src/expand.rs
 @@ -539,6 +539,7 @@ impl<'a, 'b> MacroExpander<'a, 'b> {
@@ -130,7 +130,7 @@ index c6a9290..78ddff8 100644
          }
          let is_derived = |item: &ast::Item| {
 diff --git a/compiler/rustc_resolve/src/macros.rs b/compiler/rustc_resolve/src/macros.rs
-index 34526b4..9745f80 100644
+index 34526b4d..9745f80f 100644
 --- a/compiler/rustc_resolve/src/macros.rs
 +++ b/compiler/rustc_resolve/src/macros.rs
 @@ -178,6 +178,26 @@ impl<'ra, 'tcx> ResolverExpand for Resolver<'ra, 'tcx> {

@@ -13,7 +13,7 @@ Content-Transfer-Encoding: 8bit
  2 files changed, 47 insertions(+), 6 deletions(-)
 
 diff --git a/src/tools/cargo/src/compiler/build_runner/mod.rs b/src/tools/cargo/src/compiler/build_runner/mod.rs
-index 4bf69f6..24c64b0 100644
+index 4bf69f65..24c64b09 100644
 --- a/src/tools/cargo/src/compiler/build_runner/mod.rs
 +++ b/src/tools/cargo/src/compiler/build_runner/mod.rs
 @@ -763,6 +763,11 @@ impl<'a, 'gctx> BuildRunner<'a, 'gctx> {
@@ -29,7 +29,7 @@ index 4bf69f6..24c64b0 100644
          // ourselves are building an rlib,
          !parent.requires_upstream_objects()
 diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
-index a581e11..12396cf 100644
+index a581e113..12396cfb 100644
 --- a/src/tools/cargo/src/compiler/job_queue/mod.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
 @@ -162,6 +162,8 @@ pub struct JobQueue<'gctx> {

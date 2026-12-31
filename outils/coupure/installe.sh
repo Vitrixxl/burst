@@ -16,7 +16,7 @@ d7674918d28093097614cd9728b6ca60db9ea3038f640f0bd1e9a4188c7568ce  cargo-1.99.0-$
 77171ba2a0345fdf2abc4fedda55d6de078dae7a68527c28be8c77dcc9604bd5  rustc-1.99.0-$T.tar.xz
 3e58dff2d0b72196b5ea4e90536e174d400de88564a52694686b81e091169933  rust-std-1.99.0-$T.tar.xz
 S
-N="nice -n 10 tar --no-same-owner -xJf"
+N="nice -n 39 tar --no-same-owner -xJf"
 mkdir -p x-1.100.1 llvm-x $R/src/rustc-1.100.1-src/build/cache/2026-10-01
 $N rustc-1.100.1-src.tar.xz -C $R/src & $N llvm.tar.xz -C llvm-x &
 for a in rustc cargo rust-std; do $N $a-1.100.1-$T.tar.xz -C x-1.100.1 & done
