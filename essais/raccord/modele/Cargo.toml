@@ -1,0 +1,12 @@
+[package]
+name = "petit"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = ["outil", "natif", "asm"]
+
+[dependencies]
+outil = { path = "outil" }
+natif = { path = "natif" }
+asm = { path = "asm" }

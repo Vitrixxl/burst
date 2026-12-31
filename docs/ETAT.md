@@ -10,7 +10,7 @@
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
 
 ## Prochaine version, en cours (branche `uni7`)
-`uni-v6` plus ce qui suit, réuni au fur et à mesure et relu à chaque fois. **La réunion `fe5911a7` (chaîne `c19`) passe toutes les suites** (voir « Vérifications de la réunion ») ; `final.sh` en fait `uni-v7`, optimisée par profil. Les chiffres ci-dessous comparent deux
+`uni-v6` plus ce qui suit, réuni au fur et à mesure et relu à chaque fois. **La réunion `83d35f83` (chaîne `c20`, branche `v7`) passe toutes les suites** (voir « Vérifications de la réunion ») ; `final.sh` en fait `uni-v7`, optimisée par profil. Les chiffres ci-dessous comparent deux
 chaînes construites pareil, sans profil.
 
 **Priorité, dite par l'utilisateur le 31 décembre au soir : la rapidité.** Les secondes d'attente passent avant le CPU, la RAM et le disque. La justesse ne se discute pas.
@@ -26,7 +26,7 @@ chaînes construites pareil, sans profil.
 | **Métadonnées et graphe repris d'un build à l'autre** (branche `meta-inc`, `rmeta/encoder/parts.rs`) | réuni | grosse crate, une ligne de plus : 4,76 → 3,45 s, 42,8 → 28,2 G ; `check` 4,07 → 2,65 s. Rien de moins bon à froid ; 35 à 52 Mo de plus pour un `check` où seules des lignes vides ont changé |
 | **État du frontal gardé sur le disque** (branche `image`, `RUSTC_IMAGE=1`) | écrit et vérifié par son auteur, en relecture | grosse crate par cargo, un corps modifié : 2,79 → 1,65 s ; `check`, une ligne de plus : 2,20 → 1,08 s. Changement de structure : 3,64 → 3,87 s. Fichier de 610 Mo, 1,5 à 11 Go écrits en plus par journée de 200 builds |
 
-### Vérifications de la réunion (`c19`, 31 décembre, 22 h)
+### Vérifications de la réunion (`c20`, 31 décembre, 23 h)
 | Suite | Résultat |
 |---|---|
 | `tests/ui` | 22 109 passés, 22 échecs : 20 où seul le numéro d'un `impl` ou d'un `extern` change, `large-byval-align` et `nofile-limit` connus |
@@ -34,11 +34,13 @@ chaînes construites pareil, sans profil.
 | `tests/incremental` | 178 passés, 2 échecs : `function_interfaces` connu ; `inherent_impls`, un `impl` refait par prudence quand son type change |
 | `tests/mir-opt`, `tests/run-make` | 410 passés, 1 échec dont l'attendu contient un numéro ; 400 passés et les 3 échecs connus |
 | Suite de Cargo | 4 286 passés, 6 échecs : 5 connus et un dû au nom du dossier `build-m` |
-| `coupure`, `semis`, `relier` | 134, 64 et 171 cas, 0 échec |
+| `coupure`, `semis`, `relier` | 134, 64 et 171 cas, 0 échec ; 10 519 programmes comparés à celui de l'éditeur de liens dans `relier` |
+| Correcteur de liens, `raccord.py` | 95 cas, avec et sans semis, 0 échec ; avant la réunion, 775 modifications au hasard sur `hub` et la grosse crate, 0 écart |
+| `--release` avec LTO (même réunion sans le correcteur, `fe5911a7`) | 252 cas d'erreurs identiques à l'officiel ; `tokei`, `starship`, `bat`, `typos`, `jaq`, `ripgrep` liés et lancés en LTO thin et complet |
 | `faux`, `juste`, `calculs --direct`, `jetons` | 160 sur 160 ; bon ; 100 programmes au hasard, 0 écart ; 0 raté |
 | `rejeu` | `ripgrep`, `just`, `regex` : 24 vrais commits, 72 builds contrôlés, 0 erreur |
 
-Reste à faire sur `uni-v7` : essais de documentation (pas de `rustdoc` dans ces chaînes), vrais programmes liés avec LTO, secondes au calme.
+Reste à faire sur `uni-v7` : essais de documentation (pas de `rustdoc` dans ces chaînes), 96 crates publiques en `--release`, secondes au calme.
 
 **Un défaut trouvé et corrigé, présent depuis `uni-v3`** : pour l'assembleur global, Cranelift lance un second rustc, qui héritait de `RUSTC_INTERFACE_USES` et écrasait la liste de ce que la crate utilise par une liste vide. Cargo pouvait alors croire à tort que
 cette crate n'avait pas à être recompilée. Seulement sans optimisation, et dans une crate qui a de l'assembleur.
@@ -53,7 +55,8 @@ cette crate n'avait pas à être recompilée. Seulement sans optimisation, et da
 
 - **Le frontal gardé en mémoire marche** (branche `resident`) : un serveur garde la crate lue, résolue et abaissée, un `fork()` par build ne refait que les corps modifiés. Grosse crate, une ligne de plus : 4,18 → 2,91 s ; lignes vides : 2,57 → 1,15 s ;
   `check` : 3,46 → 2,19 s. Il garde 575 Mo entre deux builds. L'utilisateur préfère le disque : on cherche à figer cet état dans un fichier relu par `mmap`.
-- **Correcteur de liens** (branche `liens`, `src/tools/raccord`, en cours d'intégration à rustc) : après une petite modification, réécrit seulement les fonctions changées dans le programme déjà lié. `hub` : `cargo test --no-run` 2,84 → 0,66 s (44,2 → 8,4 G), `cargo build` 0,90 → 0,52 s ; grosse crate 4,55 → 4,38 s. Au moindre doute, lien complet.
+- **Correcteur de liens, réuni** (`rustc_codegen_ssa/src/back/raccord/`, [essais/raccord/LISEZMOI.md](../essais/raccord/LISEZMOI.md)) : après une petite modification sans optimisation, écrit seulement ce qui a changé dans le programme déjà lié. `hub`, machine calme : une constante 0,80 → 0,47 s, modifications mêlées
+  0,99 → 0,74 s, `cargo test --no-run` 4,1 → 1,1 s. 63 → 11 Go écrits par journée de 200 builds, 56 Mo gardés (290 avec les essais), 1 à 7,5 Mo de plus par programme. Premier build inchangé. Au moindre doute, lien ordinaire. `CARGO_RACCORD=0` le coupe, `CARGO_RACCORD_LOG=<fichier>` dit ce qu'il fait.
 - **Partager le frontal entre `check`, `build` et `test`** ne rapporterait que 9 à 24 % d'un enchaînement, au mieux ([partage.md](partage.md)). Trouvé en route et réuni : une ligne ajoutée au-dessus d'un `#[test]` faisait recollecter toute la crate (essais de la grosse crate, après une ligne : 6,6 → 5,6 s).
 - **`--release` sans LTO** n'avait jamais été mesuré : sur `hub`, après une modification, 22,4 → 7,3 s avec `uni-v6` (÷ 3), grâce à la coupure ; à froid 103 → environ 78 s. C'est le prochain gros sujet : un programme à publier se compile bien plus souvent sans LTO qu'avec.
 - **Corps à la demande** (branche `regard`, [regard.md](regard.md), prototype) : 62 % des fonctions des dépendances ne sont demandées par personne. Un build complet note ce que chaque crate demande ; ensuite l'analyseur saute les autres corps. À froid : `build` −13 à −17 % d'instructions, `check` −27 à −29 %, `--release` sans LTO −15 %.

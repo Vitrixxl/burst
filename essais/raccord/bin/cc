@@ -1,0 +1,3 @@
+#!/bin/sh
+# pour tests/run-make, dont les programmes sont liés par « cc » : avec mold
+PATH="$HOME/.local/bin:$PATH" exec /usr/bin/cc -fuse-ld=mold "$@"
