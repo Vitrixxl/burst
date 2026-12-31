@@ -1,7 +1,7 @@
 # `cargo build --release` après une modification (31 décembre 2026)
 
 **Sur 38 vrais commits de trois projets, sans LTO : 741 → 387 s d'attente (−48 %), 11 724 → 4 999 G d'instructions (−57 %).** Le programme est, à l'octet près, celui d'un build qui part d'un cache vide. Ce n'est
-pas celui du rustc officiel : les crates de l'espace de travail sont découpées autrement (voir plus bas). Branche `release-suite-uni7`, réunie avec `uni7` fe5911a7. Avec LTO, rien ne change.
+pas celui du rustc officiel : les crates de l'espace de travail sont découpées autrement (voir plus bas). Branche `release-suite-uni7`, réunie avec `uni7` b8677fb3. Avec LTO, rien ne change.
 
 ## Où part le temps
 Crate principale de `hub`, une constante changée : 53 s de CPU, dont **50 dans LLVM**, pour 16 unités. Une ou deux seulement changent vraiment.
@@ -51,7 +51,7 @@ demande 10 unités au lieu de 13. Il faut donc plusieurs tirages (nombres d'unit
 - couper un gros module entre ses fonctions, puis entre ses méthodes : rien de gagné sur `just` ni sur la grosse crate, et les analyseurs (`quick-xml`, `ron`, `pulldown-cmark`, `syn`) perdent 3 à 7 % ;
 - 64 unités au lieu de 16 : +2,9 %.
 
-## Vérifié sur la réunion (`m1`, puis `m2`)
+## Vérifié sur la réunion avec `uni7` fe5911a7 (`m1`, puis `m2`)
 | Essai | Résultat |
 |---|---|
 | Programmes et `.rlib` contre un cache vide, au même endroit, sans LTO : 17 versions de `hub`, `just` et `ripgrep` | 0 octet différent |
@@ -64,8 +64,9 @@ demande 10 unités au lieu de 13. Il faut donc plusieurs tirages (nombres d'unit
 | Suite de Cargo : profils, fraîcheur, LTO, scripts (642 essais) | 639 passés, 3 échecs. Aucun ne touche au cache, mais ils n'ont pas été comparés à `uni7` seule |
 
 - **`tests/incremental` a trouvé un vrai défaut, corrigé** : avec `-O` et `incremental = true`, plus aucune unité n'était reprise.
-- `m2` ne diffère de `m1` que par cette correction. `tests/ui`, `tests/incremental`, `codegen-units` et les temps de `hub` sont ceux de `m2` ; le reste a passé sur `m1`, avec un contrôle plus court refait sur `m2` (5 versions de
-  `ripgrep` et 18 modifications de `positions.py`, 0 écart).
+- `m2` ne diffère de `m1` que par cette correction. `tests/ui`, `tests/incremental`, `codegen-units` et les temps de `hub` sont ceux de `m2` ; le reste a passé sur `m1`.
+- **Refait sur la dernière réunion** (`m3`, `uni7` b8677fb3) : 11 versions de `hub` et `ripgrep` sans et avec LTO contre un cache vide, 0 octet différent ; `positions.py`, 21 versions, 0 écart ; un avertissement de
+  l'assembleur s'affiche à chaque build ; `tests/ui` 22 109 passés et 22 échecs, `tests/incremental` 178 et 2, les mêmes qu'avant.
 - **Pas vérifié** : `tests/run-make`, `tests/debuginfo` et un vrai débogueur ; une autre machine que x86-64 Linux.
 
 ## Limites
