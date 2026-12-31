@@ -1,4 +1,4 @@
-# Où en est le travail (31 décembre 2026, 8 h 30)
+# Où en est le travail (31 décembre 2026, midi)
 
 **÷ 4 est atteint pour rustc seul, quand une ligne est ajoutée dans une grosse crate. Sur un projet entier, c'est ÷ 2,4 à ÷ 3,1 à froid et ÷ 1,9 après une modification, avec moins de CPU partout.** Rien n'est installé chez l'utilisateur.
 
@@ -8,6 +8,31 @@
 - `outils/bascule.sh active <chaîne>`, `coupe` ou `etat` : installe une chaîne sans root par des liens dans `~/.local/bin`, et revient en arrière. Pas encore utilisé chez l'utilisateur.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
+
+## Prochaine version, en cours (branche `uni7`)
+`uni-v6` plus ce qui suit, réuni au fur et à mesure et relu à chaque fois. Rien n'est encore optimisé par profil ni vérifié en entier : les chiffres comparent deux chaînes construites pareil.
+
+| | État | Gain |
+|---|---|---|
+| **Générateur x86-64 en une passe**, à la place de Cranelift pour plus de 99 % des fonctions (`rustc_codegen_cranelift/src/direct/`, 3 400 lignes) | réuni | à froid −19 à −20 % d'instructions, RAM de `hub` 2 500 → 2 050 Mo ; après une modification −15 % sur `hub`, −3 % sur la grosse crate |
+| **Ordre de lancement de Cargo** ([precoce.md](precoce.md)) | réuni | grosse crate et dépendances 36,9 → 35,1 s sur 12 fils ; rien sur `hub` |
+| **Code différé en `--release`** : les dépendances laissent leur code au programme final, qui n'en produit que ce qui sert | en cours | `natif` : Linux 284 → 147 s, WebAssembly 126 → 69 s, avec un réglage qui ralentissait le programme de 7 % ; à remesurer avec le bon |
+| Emprunts et types : preuves évidentes répondues sans contexte complet | en cours | `check` de `hub` −2,7 % au premier essai |
+| Métadonnées et graphe repris d'un build à l'autre | en cours | grosse crate, une ligne de plus : 43,6 → 39,8 G |
+| État du frontal gardé sur le disque | en cours | voir ci-dessous |
+
+- **Le frontal gardé en mémoire marche** (branche `resident`) : un serveur garde la crate lue, résolue et abaissée, un `fork()` par build ne refait que les corps modifiés. Grosse crate, une ligne de plus : 4,18 → 2,91 s ; lignes vides : 2,57 → 1,15 s ;
+  `check` : 3,46 → 2,19 s. Il garde 575 Mo entre deux builds. L'utilisateur préfère le disque : on cherche à figer cet état dans un fichier relu par `mmap`.
+- **L'interface précoce est écartée** : commencer une crate avant la fin de celles dont elle dépend échange de la RAM contre du temps.
+- **Un essai peut éviter le code qu'il croit tester.** Une seule opération que le générateur ne connaît pas renvoie toute la fonction à Cranelift : 331 fonctions tirées au hasard sur 360 l'évitaient, et toutes les constantes étaient cachées par `black_box`.
+  `let a = (5 == 5) as i32;` faisait planter rustc malgré 22 127 essais passés ; trouvé en relisant. `calculs.py --direct` vise maintenant ce code et compte ce qui lui échappe : 300 programmes, 3 600 fonctions, toutes par le générateur, 0 écart.
+
+### Deux défauts de `cargo check` dans `uni-v6`, corrigés dans `uni7`
+Une crate y démarre dès les métadonnées de ses dépendances, donc parfois avant que l'une d'elles se révèle fausse.
+- Les messages des crates suivantes sortaient après l'erreur. Le Cargo officiel ne les aurait pas lancées. Elles se taisent maintenant, et la commande suivante affiche ce qu'elles avaient à dire.
+- Cargo attendait la fin de ces crates : avec une petite crate fausse devant une grosse, la main était rendue après 6 à 7 s au lieu de 0,5 s. Leur rustc est maintenant interrompu, et rend d'abord ses jetons : 0,23 s. Vrai aussi avec `--keep-going`, que rust-analyzer utilise, et sous un `make`.
+- Vérifié sur `c12`, qui réunit le générateur, l'ordre de lancement et ces corrections : messages identiques à l'officiel dans 4 modes ; `essais/jetons.py`, 10 builds, tous les jetons rendus ; `coupure` 87 cas, `faux` 160 sur 160, 80 constructions sans plantage.
+  Suite de Cargo : 4 463 essais, les 5 échecs déjà connus, plus un qui vient du nom du dossier de construction (`build-m`). `tests/ui` n'a pas encore été relancé sur cette réunion.
 
 ## Mesures de `uni-v6`, contre le rustc de l'utilisateur
 Sur `ows`, 31 décembre vers 1 h, en alternance, avec un fil d'un autre programme à côté. Tous les processus du build, liens compris. Meilleur de 2 passages (6 pour les modifications).
@@ -172,13 +197,12 @@ Aucun n'a été installé chez l'utilisateur. Ils disent où regarder la prochai
 - `check` à froid d'une grosse crate : 8 % de RAM en plus.
 
 ## À faire ensuite
-L'utilisateur veut des réécritures plus profondes (31 décembre). Dans l'ordre :
-1. **Un compilateur qui garde son état entre deux builds.** Sur la grosse crate, `uni-v6` met 3,3 s pour une ligne de plus, et déjà 2,05 s quand seules des lignes vides ont changé : près des deux tiers du temps servent à tout relire (lecture, macros, noms, abaissement, empreintes). Le serveur
-   avait été écarté parce qu'un démarrage ne coûte que 9 ms, ce qui ne comptait pas ce travail refait. Point dur : la RAM qu'il garderait entre deux builds.
-2. **LLVM en `--release`**, voir plus haut.
-3. Les étapes encore sur un seul fil : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s).
-4. Faire baisser la RAM de `check` à froid (8 % de trop sur la grosse crate), et proposer l'installation de `uni-v6` à l'utilisateur.
-5. Après une modification de `hub`, 0,74 s : 0,08 s de Cargo, 0,32 s pour la crate, 0,30 s pour relier quatre exécutables. Les relier en même temps ne gagne que 0,04 s et triple la RAM.
+L'utilisateur veut des réécritures plus profondes (31 décembre). Les chantiers en cours sont en haut, dans « Prochaine version ». Ensuite :
+1. Réunir ce qui tient dans `uni7`, refaire le profil (le nouveau générateur n'y est pas), reconstruire et **tout revérifier**, puis proposer l'installation à l'utilisateur.
+2. Les étapes encore sur un seul fil : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s).
+3. Faire baisser la RAM de `check` à froid (8 % de trop sur la grosse crate). Un ordonnanceur qui connaît la RAM de chaque crate ferait baisser la pointe de `hub` de 15 %, au simulateur.
+4. Après une modification de `hub`, `mold` fait environ 60 % des instructions. Ne garder que les tables de lignes pour le code de développement en enlèverait 15 %, mais `gdb` perdrait les variables statiques et la valeur rendue par `finish`.
+5. L'évaluation des constantes, 3,5 % du build de `hub`.
 
 ## Mesurer et chercher
 - `perf-fleet.sh <chaîne> <modif>` puis `frise.py` : ce que fait le fil principal, dixième de seconde par dixième, et si les autres travaillent. `fonctions.py <début> <fin>` détaille un moment. C'est ce qui a trouvé presque tous les gains du jour.
