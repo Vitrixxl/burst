@@ -1,0 +1,6 @@
+#!/bin/bash
+# edl : éditeur de liens compté dans $NOTE, sous le nom de sa sortie. EDL_LOG=<dossier> : garde la commande et ses fichiers temporaires
+[ -z "$NOTE" ] && exec "$CC_VRAI" "$@"
+o=; p=; for a in "$@"; do [ "$p" = -o ] && o=$a; p=$a; done
+if [ -n "$EDL_LOG" ]; then d=$EDL_LOG/${o##*/}; rm -rf $d; mkdir -p $d; for a in "$@"; do case $a in *.o) [ -f "$a" ] && { cp "$a" $d/; a=$d/${a##*/}; };; esac; printf '%s\n' "$a"; done > $d/args; pwd > $d/cwd; fi
+NOTE_NOM=${o##*/} exec "${0%/*}/note" "$CC_VRAI" "$@"
