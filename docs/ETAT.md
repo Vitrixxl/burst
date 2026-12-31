@@ -1,15 +1,33 @@
-# Où en est le travail (30 décembre 2026, minuit)
+# Où en est le travail (31 décembre 2026, 2 h)
 
-**÷ 4 est atteint pour une ligne de plus dans une grosse crate, et presque à froid (÷ 3,8). Un build à froid de nombreuses crates est à ÷ 2,7, avec moins de CPU et moins de RAM.** Rien n'est installé chez l'utilisateur.
+**÷ 4 est atteint pour rustc seul, quand une ligne est ajoutée dans une grosse crate. Sur un projet entier, c'est ÷ 2,4 à ÷ 3,1 à froid et ÷ 1,9 après une modification, avec moins de CPU partout.** Rien n'est installé chez l'utilisateur.
 
 ## En bref
 - Tout est sur la branche **`uni`** : `patches/uni.patch`, un seul correctif sur les sources officielles. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
-- Dernière chaîne optimisée (PGO, ThinLTO, BOLT) mesurée : `uni-v3`. **Elle peut produire des programmes faux** (voir « Cranelift comparé à LLVM ») : ne pas l'installer. `uni-v6`, construite mais pas encore mesurée, a les corrections.
+- Dernière chaîne optimisée (PGO, ThinLTO, BOLT) : **`uni-v6`**, vérifiée et mesurée. C'est la première qu'on puisse installer : toutes celles d'avant, `uni-v3` comprise, peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
 - `outils/bascule.sh active <chaîne>`, `coupe` ou `etat` : installe une chaîne sans root par des liens dans `~/.local/bin`, et revient en arrière. Pas encore utilisé chez l'utilisateur.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
 
-## Mesures, contre le rustc de l'utilisateur
+## Mesures de `uni-v6`, contre le rustc de l'utilisateur
+Sur `ows`, 31 décembre vers 1 h, en alternance, avec un fil d'un autre programme à côté. Tous les processus du build, liens compris. Meilleur de 2 passages (6 pour les modifications).
+
+| | Temps | CPU | Instructions | RAM de pointe |
+|---|---|---|---|---|
+| Grosse crate et ses dépendances, à froid | 78,2 → 25,3 s (÷ 3,1) | 254 → 186 s | 1 094 → 703 G | 3 487 → 3 315 Mo |
+| après une modification | 8,0 → 4,2 s (÷ 1,9) | 8,0 → 6,5 s | 47 → 37 G | 1 850 → 1 225 Mo |
+| `check` à froid | 42,8 → 20,9 s (÷ 2,0) | 147 → 122 s | 628 → 449 G | 2 119 → **2 292 Mo** |
+| `check` après une modification | 5,4 → 3,5 s (÷ 1,6) | 5,3 → 4,6 s | 30 → 25 G | 1 205 → 1 017 Mo |
+| `hub`, 300 crates, à froid | 28,4 → 11,8 s (÷ 2,4) | 262 → 169 s | 1 130 → 623 G | 1 687 → 1 433 Mo |
+| après une modification | 1,32 → 0,68 s (÷ 1,9) | 2,0 → 0,7 s | 24 → 11 G | 777 → 239 Mo |
+| `check` à froid | 16,8 → 8,2 s (÷ 2,0) | 138 → 114 s | 576 → 409 G | 1 357 → 1 271 Mo |
+| `check` après une modification | 0,66 → 0,30 s (÷ 2,2) | 1,0 → 0,3 s | 5,1 → 1,8 G | 126 → 100 Mo |
+
+- rustc seul sur la grosse crate (`minc2.py`) : une ligne de plus 14,8 → 3,6 s (**÷ 4,1**), une constante 7,9 → 3,2 s (÷ 2,5).
+- Sur `archlinux`, 12 fils tous occupés, le gain à froid est plus faible : `hub` 38,8 → 22 s (÷ 1,8), la grosse crate 70,7 → 35,0 s (÷ 2,0).
+- `uni-v3` donne les mêmes chiffres : les corrections de Cranelift n'ont rien coûté, et demandent même 11 % d'instructions de moins après une modification de `hub`.
+
+## Mesures d'avant, avec `uni-v2` et `uni-v3`
 Sur `ows` (8 cœurs rapides et 12 lents). Les temps varient de 5 à 10 % d'un passage à l'autre, et la fréquence du processeur de 20 % dans la journée : les deux chaînes sont mesurées l'une après l'autre.
 
 | Grosse crate de 106 000 lignes, rustc seul | Temps | CPU | Instructions | RAM |
@@ -79,16 +97,19 @@ d'une fonction, qui servait à répartir le code, est arrondi. Avant, les deux f
 ## Vérifié
 | Essai | Version | Résultat |
 |---|---|---|
-| `tests/ui` | **`uni-v3`** | 22 129 passés, 2 échecs connus : un type aligné sur 512 Mo, et `E0152`, où l'essai ne reconnaît pas le dossier de la chaîne |
-| `tests/incremental`, `codegen-units`, `mir-opt` | `w15` | 636 passés, 1 échec attendu (`function_interfaces.rs`) |
+| `tests/ui` **sans optimisation**, donc par Cranelift | **`uni-v6`** | 22 127 passés, 4 échecs : trois programmes extrêmes (voir les limites), et `E0152`, où l'essai ne reconnaît pas le dossier de la chaîne |
+| `tests/ui` | **`uni-v6`** | 22 129 passés, les 2 échecs connus (`large-byval-align`, `E0152`) |
+| `tests/run-make` | **`uni-v6`** | 398 passés, 7 échecs. Le rustc officiel échoue à 4 d'entre eux dans le même banc. Restent `notify-all-emit-artifacts` (noms de fichiers), `repr128-dwarf` et `split-debuginfo` (`unpacked`) |
+| `tests/incremental`, `codegen-units`, `mir-opt` | **`uni-v6`** | 636 passés, 1 échec attendu (`function_interfaces.rs`) |
 | Suite de Cargo | `w15` | 4 278 passés, 5 échecs connus |
 | Essais unitaires de rustc | `w15` | 305 passés |
-| 1 fil contre 4, 18 261 programmes (`essais/fils/fils.py`) | `w8` | **0 différence**, messages et octets |
+| 1 fil contre 4 (`essais/fils/fils.py`) | `w8`, `w15` | 18 261 puis 9 117 programmes, **0 différence**, messages et octets |
 | Toutes les crates d'un vrai projet, 1 fil contre 6 (`essais/fils/projet.py`) | `w5`, `w8` | build : 1 462 fichiers identiques sur 1 473, les 11 autres changent aussi avec un seul fil. `check` : 512 sur 512, et 592 sur 592 |
 | Grosse crate après 6 modifications contre un build à froid (`valide.sh`) | `w1` | 0 unité différente sur 199, métadonnées comprises |
 | Code qui bouge (`essais/positions`) | `w15` | 518 modifications, faites puis défaites : 0 différence, débogage compris |
-| `coupure.py`, `semis.py`, `magasin.py`, `relier.py` | `w15` | 87, 61, 46 et 122 cas, 0 échec |
-| Plantages et blocages (`martele.sh`) | `w4` | 370 constructions à froid : aucun |
+| `coupure.py`, `semis.py`, `relier.py` | **`uni-v6`** | 87, 61 et 122 cas, 0 échec. Un cas de semis échouait au hasard : `gdb` et le programme écrivent en même temps, avec le rustc officiel aussi. L'essai trie maintenant ces lignes |
+| `magasin.py` | `w15` | 46 cas, 0 échec |
+| Plantages et blocages (`martele.sh`, `essais/fils/plante.sh`) | **`uni-v6`** | 340 constructions à froid du petit espace de travail, 20 `check` et 15 builds à froid de la grosse crate : aucun |
 | Clippy et rustdoc sur `hub` (`essais/outils-reels.py`) | `uni-v2` | mêmes messages ; 1 517 pages identiques sur 1 522, les autres citent la version ou l'ordre des crates |
 
 ## Cranelift comparé à LLVM (30 décembre, soir)
@@ -136,10 +157,10 @@ Aucun n'a été installé chez l'utilisateur. Ils disent où regarder la prochai
 - Un script de construction qui lit sans le dire un fichier du projet, ou une macro qui parcourt tout l'environnement, peut donner un résultat périmé au magasin ou au semis.
 - Un `.rmeta` incrémental peut garder l'ancienne empreinte d'un fichier source quand seule sa fin a changé. Le rustc officiel fait pareil, plus souvent.
 - Après une modification, une même chaîne de texte peut se trouver deux fois dans un programme. Il se comporte pareil.
-- `check` à froid d'une grosse crate : 4 % de RAM en plus.
+- `check` à froid d'une grosse crate : 8 % de RAM en plus.
 
 ## À faire ensuite
-1. Vérifier et mesurer `uni-v6`, puis proposer une installation à l'utilisateur.
+1. Proposer l'installation de `uni-v6` à l'utilisateur, puis faire baisser la RAM de `check` à froid (8 % de trop sur la grosse crate).
 2. Ce qui reste sur un seul fil dans une recompilation : expansion des macros (0,7 s), résolution des noms (0,35 s), parcours de l'arbre (0,25 s). Le profil est plat.
 3. Après une modification de `hub`, 0,74 s : 0,08 s de Cargo, 0,32 s pour la crate, 0,30 s pour relier quatre exécutables. Les relier en même temps ne gagne que 0,04 s et triple la RAM.
 

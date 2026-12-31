@@ -60,7 +60,7 @@ class Arbre:
         for i, (b, cwd) in enumerate(((f"{s.w}/bas/src/lib.rs:5", "/"), ("bas/src/lib.rs:5", s.w)) if shutil.which("gdb") else ()):
             r = subprocess.run(["gdb", "-nx", "-batch", "-ex", f"break {b}", "-ex", "run", "-ex", "info source", "-ex", "list", f"{s.w}/target/{profil}/petit"], cwd=cwd, capture_output=True, text=True, env={"DEBUGINFOD_URLS": ""})
             res[f"gdb {i}"] = "\n".join(l for l in re.sub(r"process \d+", "process _", s.propre(r.stdout)).splitlines() if re.search(r"^Located in|^\d+\s", l))  # le nom court peut commencer à la racine du dépôt, le chemin complet est le même
-            if profil == "debug" and "return" not in res[f"gdb {i}"] and "x + " not in res[f"gdb {i}"]: res[f"gdb {i}"] += "\npoint d'arrêt manqué\n" + re.sub(r"process \d+", "process _", s.propre(r.stdout[-600:] + r.stderr[-300:]))
+            if profil == "debug" and "return" not in res[f"gdb {i}"] and "x + " not in res[f"gdb {i}"]: res[f"gdb {i}"] += "\npoint d'arrêt manqué\n" + "\n".join(sorted(re.sub(r"process \d+", "process _", s.propre(r.stdout[-600:] + r.stderr[-300:])).splitlines()))  # gdb et le programme écrivent en même temps
         return res
     def essais(s, *plus, semis=True):
         r = subprocess.run([f"{T}/cargo", "test", "--no-fail-fast", *plus, "--", "--nocapture", "--test-threads=1"], cwd=s.w, env=dict(s.env, RUST_BACKTRACE="1", **({} if semis else SANS)), capture_output=True, text=True)
