@@ -769,6 +769,1132 @@ index 48083683..641eafcd 100644
 +        }
 +    })
 +}
+diff --git a/compiler/rustc_borrowck/src/constraints/mod.rs b/compiler/rustc_borrowck/src/constraints/mod.rs
+index 98f418f1..34927874 100644
+--- a/compiler/rustc_borrowck/src/constraints/mod.rs
++++ b/compiler/rustc_borrowck/src/constraints/mod.rs
+@@ -10,6 +10,7 @@ use tracing::debug;
+ use crate::type_check::Locations;
+ 
+ pub(crate) mod graph;
++pub(crate) mod scc;
+ 
+ /// A set of NLL region constraints. These include "outlives"
+ /// constraints of the form `R1: R2`. Each constraint is identified by
+diff --git a/compiler/rustc_borrowck/src/constraints/scc.rs b/compiler/rustc_borrowck/src/constraints/scc.rs
+new file mode 100644
+index 00000000..9610028a
+--- /dev/null
++++ b/compiler/rustc_borrowck/src/constraints/scc.rs
+@@ -0,0 +1,149 @@
++//! The strongly connected components of the constraint graph, for the bodies without placeholders.
++//!
++//! This is by far the most common case, and `rustc_data_structures::graph::scc` is much more
++//! general than needed for it. This one gives exactly the same result, numbering included.
++
++use rustc_index::{Idx, IndexVec};
++use rustc_middle::ty::RegionVid;
++
++use crate::constraints::{ConstraintSccIndex, OutlivesConstraintSet};
++use crate::region_infer::ConstraintSccs;
++
++/// An SCC which has just been completed.
++pub(crate) struct CompletedScc<'a> {
++    pub(crate) members: &'a [RegionVid],
++    pub(crate) successors: &'a [ConstraintSccIndex],
++}
++
++/// A region whose edges are being followed.
++struct Frame {
++    region: RegionVid,
++    next_edge: usize,
++    /// The part of `successors` which belongs to the regions visited from this one starts here.
++    first_successor: usize,
++}
++
++const NOT_VISITED: u32 = 0;
++
++/// Computes the SCCs with Tarjan's algorithm, and calls `on_complete` for each of them, in the
++/// order of their indices.
++pub(crate) fn compute_sccs(
++    constraints: &OutlivesConstraintSet<'_>,
++    num_regions: usize,
++    fr_static: RegionVid,
++    mut on_complete: impl FnMut(CompletedScc<'_>),
++) -> ConstraintSccs {
++    // The edges of region `r` are `targets[offsets[r]..offsets[r + 1]]`.
++    let mut offsets: IndexVec<RegionVid, usize> = IndexVec::from_elem_n(0, num_regions + 1);
++    for constraint in constraints.outlives() {
++        offsets[constraint.sup] += 1;
++    }
++    let mut end = 0;
++    for offset in &mut offsets {
++        end += *offset;
++        *offset = end;
++    }
++    let mut targets = vec![RegionVid::ZERO; end];
++    for constraint in constraints.outlives().iter().rev() {
++        let offset = &mut offsets[constraint.sup];
++        *offset -= 1;
++        targets[*offset] = constraint.sub;
++    }
++
++    let unknown = ConstraintSccIndex::MAX;
++    let mut scc_indices = IndexVec::from_elem_n(unknown, num_regions);
++    let mut ranges: Vec<std::ops::Range<usize>> = Vec::with_capacity(num_regions);
++    let mut all_successors = Vec::with_capacity(targets.len() + num_regions);
++
++    // When each region was visited, and the oldest one of `members` which can be reached from it.
++    let mut visited: IndexVec<RegionVid, u32> = IndexVec::from_elem_n(NOT_VISITED, num_regions);
++    let mut lowest: IndexVec<RegionVid, u32> = IndexVec::from_elem_n(0, num_regions);
++    let mut clock = NOT_VISITED;
++    // The regions which are not yet in an SCC.
++    let mut members: Vec<RegionVid> = Vec::with_capacity(num_regions);
++    let mut successors: Vec<ConstraintSccIndex> = Vec::new();
++    // The last SCC which was found to have each SCC as a successor.
++    let mut last_source: Vec<usize> = Vec::with_capacity(num_regions);
++    let mut frames: Vec<Frame> = Vec::new();
++
++    for start in visited.indices() {
++        if visited[start] != NOT_VISITED {
++            continue;
++        }
++        let mut enter = Some(start);
++        loop {
++            if let Some(region) = enter.take() {
++                clock += 1;
++                visited[region] = clock;
++                lowest[region] = clock;
++                members.push(region);
++                // `'static` outlives everything.
++                let next_edge = if region == fr_static { 0 } else { offsets[region] };
++                frames.push(Frame { region, next_edge, first_successor: successors.len() });
++            }
++
++            let frame = frames.last_mut().unwrap();
++            let region = frame.region;
++            let end = if region == fr_static { num_regions } else { offsets[region.plus(1)] };
++            while frame.next_edge < end {
++                let target = if region == fr_static {
++                    RegionVid::from_usize(frame.next_edge)
++                } else {
++                    targets[frame.next_edge]
++                };
++                frame.next_edge += 1;
++                if visited[target] == NOT_VISITED {
++                    enter = Some(target);
++                    break;
++                } else if scc_indices[target] == unknown {
++                    lowest[region] = lowest[region].min(visited[target]);
++                } else {
++                    successors.push(scc_indices[target]);
++                }
++            }
++            if enter.is_some() {
++                continue;
++            }
++
++            let Frame { first_successor, .. } = frames.pop().unwrap();
++            let is_root = lowest[region] == visited[region];
++            if is_root {
++                let scc = ConstraintSccIndex::from_usize(ranges.len());
++                let start = all_successors.len();
++                for successor in successors.drain(first_successor..) {
++                    let last_source = &mut last_source[successor.as_usize()];
++                    if *last_source != scc.as_usize() {
++                        *last_source = scc.as_usize();
++                        all_successors.push(successor);
++                    }
++                }
++                ranges.push(start..all_successors.len());
++                last_source.push(usize::MAX);
++
++                let first_member = members.iter().rposition(|&member| member == region).unwrap();
++                for &member in &members[first_member..] {
++                    scc_indices[member] = scc;
++                }
++                on_complete(CompletedScc {
++                    members: &members[first_member..],
++                    successors: &all_successors[start..],
++                });
++                members.truncate(first_member);
++                if !frames.is_empty() {
++                    successors.push(scc);
++                }
++            }
++            match frames.last() {
++                Some(parent) => {
++                    if !is_root {
++                        let parent = parent.region;
++                        lowest[parent] = lowest[parent].min(lowest[region]);
++                    }
++                }
++                None => break,
++            }
++        }
++    }
++
++    ConstraintSccs::from_parts(scc_indices, ranges.into_iter(), all_successors)
++}
+diff --git a/compiler/rustc_borrowck/src/dataflow.rs b/compiler/rustc_borrowck/src/dataflow.rs
+index ea557d53..9910d7c6 100644
+--- a/compiler/rustc_borrowck/src/dataflow.rs
++++ b/compiler/rustc_borrowck/src/dataflow.rs
+@@ -3,23 +3,22 @@ use rustc_index::bit_set::{DenseBitSet, MixedBitSet};
+ use rustc_middle::mir::{self, BasicBlock, Body, CallReturnPlaces, Location, Place};
+ use rustc_middle::ty::{RegionVid, TyCtxt};
+ use rustc_mir_dataflow::fmt::DebugWithContext;
+-use rustc_mir_dataflow::impls::{
+-    EverInitializedPlaces, EverInitializedPlacesDomain, MaybeUninitializedPlaces,
+-    MaybeUninitializedPlacesDomain,
+-};
++use rustc_mir_dataflow::impls::{MaybeUninitializedPlaces, MaybeUninitializedPlacesDomain};
+ use rustc_mir_dataflow::{Analysis, GenKill, JoinSemiLattice};
+ use tracing::debug;
+ 
+ use crate::{BorrowSet, PlaceConflictBias, PlaceExt, RegionInferenceContext, places_conflict};
+ 
+ // This analysis is different to most others. Its results aren't computed with
+-// `iterate_to_fixpoint`, but are instead composed from the results of three sub-analyses that are
++// `iterate_to_fixpoint`, but are instead composed from the results of two sub-analyses that are
+ // computed individually with `iterate_to_fixpoint`. Because it's faster that way than having a
+-// single analysis where the domain has three components.
++// single analysis where the domain has two components.
++//
++// A third one, `EverInitializedPlaces`, is only needed at a few places of a few bodies: see
++// `EverInits`.
+ pub(crate) struct Borrowck<'a, 'tcx> {
+     pub(crate) borrows: Borrows<'a, 'tcx>,
+     pub(crate) uninits: MaybeUninitializedPlaces<'a, 'tcx>,
+-    pub(crate) ever_inits: EverInitializedPlaces<'a, 'tcx>,
+ }
+ 
+ impl<'a, 'tcx> Analysis<'tcx> for Borrowck<'a, 'tcx> {
+@@ -31,7 +30,6 @@ impl<'a, 'tcx> Analysis<'tcx> for Borrowck<'a, 'tcx> {
+         BorrowckDomain {
+             borrows: self.borrows.bottom_value(body),
+             uninits: self.uninits.bottom_value(body),
+-            ever_inits: self.ever_inits.bottom_value(body),
+         }
+     }
+ 
+@@ -48,7 +46,6 @@ impl<'a, 'tcx> Analysis<'tcx> for Borrowck<'a, 'tcx> {
+     ) {
+         self.borrows.apply_early_statement_effect(&mut state.borrows, stmt, loc);
+         self.uninits.apply_early_statement_effect(&mut state.uninits, stmt, loc);
+-        self.ever_inits.apply_early_statement_effect(&mut state.ever_inits, stmt, loc);
+     }
+ 
+     fn apply_primary_statement_effect(
+@@ -59,7 +56,6 @@ impl<'a, 'tcx> Analysis<'tcx> for Borrowck<'a, 'tcx> {
+     ) {
+         self.borrows.apply_primary_statement_effect(&mut state.borrows, stmt, loc);
+         self.uninits.apply_primary_statement_effect(&mut state.uninits, stmt, loc);
+-        self.ever_inits.apply_primary_statement_effect(&mut state.ever_inits, stmt, loc);
+     }
+ 
+     fn apply_early_terminator_effect(
+@@ -70,7 +66,6 @@ impl<'a, 'tcx> Analysis<'tcx> for Borrowck<'a, 'tcx> {
+     ) {
+         self.borrows.apply_early_terminator_effect(&mut state.borrows, term, loc);
+         self.uninits.apply_early_terminator_effect(&mut state.uninits, term, loc);
+-        self.ever_inits.apply_early_terminator_effect(&mut state.ever_inits, term, loc);
+     }
+ 
+     fn apply_primary_terminator_effect(
+@@ -81,7 +76,6 @@ impl<'a, 'tcx> Analysis<'tcx> for Borrowck<'a, 'tcx> {
+     ) {
+         self.borrows.apply_primary_terminator_effect(&mut state.borrows, term, loc);
+         self.uninits.apply_primary_terminator_effect(&mut state.uninits, term, loc);
+-        self.ever_inits.apply_primary_terminator_effect(&mut state.ever_inits, term, loc);
+     }
+ 
+     fn apply_call_return_effect(
+@@ -107,7 +101,6 @@ impl JoinSemiLattice for BorrowckDomain {
+ pub(crate) struct BorrowckDomain {
+     pub(crate) borrows: BorrowsDomain,
+     pub(crate) uninits: MaybeUninitializedPlacesDomain,
+-    pub(crate) ever_inits: EverInitializedPlacesDomain,
+ }
+ 
+ rustc_index::newtype_index! {
+diff --git a/compiler/rustc_borrowck/src/ever_inits.rs b/compiler/rustc_borrowck/src/ever_inits.rs
+new file mode 100644
+index 00000000..f26ff8a0
+--- /dev/null
++++ b/compiler/rustc_borrowck/src/ever_inits.rs
+@@ -0,0 +1,253 @@
++//! Answers "may this local already have been initialized here?", which only matters for the
++//! assignments of immutable variables and of the few locals the `unused_mut` lint looks at.
++//!
++//! Computing the `EverInitializedPlaces` dataflow for every body to answer a handful of questions
++//! is wasteful. Most of them are about `let x = …;`: the only initialization of the local is the
++//! very statement which asks, and it is not in a loop. The other ones are answered by following
++//! the CFG from each initialization of the local, and the dataflow is only computed for the bodies
++//! where this would take too long.
++
++use std::cell::{Cell, OnceCell, RefCell};
++
++use rustc_index::IndexVec;
++use rustc_middle::mir::{
++    BasicBlock, Body, Local, LocalKind, Location, StatementKind, TerminatorEdges,
++};
++use rustc_middle::ty::TyCtxt;
++use rustc_mir_dataflow::impls::EverInitializedPlaces;
++use rustc_mir_dataflow::move_paths::{InitKind, InitLocation, MoveData};
++use rustc_mir_dataflow::{Analysis, ResultsCursor};
++use rustc_trait_selection::traits::shortcuts;
++use smallvec::SmallVec;
++
++pub(crate) struct EverInits<'a, 'tcx> {
++    order: OnceCell<BlockOrder>,
++    /// All the `StorageDead`, sorted by local.
++    storage_dead: OnceCell<Vec<(Local, Location)>>,
++    /// The last walk which went through each block.
++    visited: RefCell<IndexVec<BasicBlock, u32>>,
++    walks: Cell<u32>,
++    /// How many blocks have been walked through.
++    steps: Cell<usize>,
++    dataflow: RefCell<Option<ResultsCursor<'a, 'tcx, EverInitializedPlaces<'a, 'tcx>>>>,
++}
++
++impl<'a, 'tcx> EverInits<'a, 'tcx> {
++    pub(crate) fn new() -> Self {
++        EverInits {
++            order: OnceCell::new(),
++            storage_dead: OnceCell::new(),
++            visited: RefCell::new(IndexVec::new()),
++            walks: Cell::new(0),
++            steps: Cell::new(0),
++            dataflow: RefCell::new(None),
++        }
++    }
++
++    /// Whether an initialization of `local` may reach the point just before `location`, without
++    /// an intervening `StorageDead(local)`.
++    pub(crate) fn contains(
++        &self,
++        tcx: TyCtxt<'tcx>,
++        body: &'a Body<'tcx>,
++        move_data: &'a MoveData<'tcx>,
++        local: Local,
++        location: Location,
++    ) -> bool {
++        let dataflow = |pass_name| {
++            EverInitializedPlaces::new(body, move_data)
++                .iterate_to_fixpoint(tcx, body, pass_name)
++                .into_results_cursor(body)
++        };
++        let walked = self.contains_by_walking(body, move_data, local, location);
++        let answer = walked.unwrap_or_else(|| {
++            let mut cursor = self.dataflow.borrow_mut();
++            let cursor = cursor.get_or_insert_with(|| {
++                let _timer = tcx.prof.generic_activity("borrowck_dataflow_ever_inits");
++                dataflow(Some("borrowck"))
++            });
++            cursor.seek_before_primary_effect(location);
++            cursor.get().contains(local)
++        });
++        if shortcuts::are_checked() {
++            if walked.is_none() {
++                shortcuts::not_taken("ever initialized");
++            } else {
++                let full = shortcuts::compare("ever initialized", || {
++                    let mut cursor = dataflow(None);
++                    cursor.seek_before_primary_effect(location);
++                    cursor.get().contains(local)
++                });
++                assert_eq!(answer, full, "{local:?} at {location:?}");
++            }
++        }
++        answer
++    }
++
++    fn contains_by_walking(
++        &self,
++        body: &Body<'tcx>,
++        move_data: &MoveData<'tcx>,
++        local: Local,
++        target: Location,
++    ) -> Option<bool> {
++        if body.local_kind(local) == LocalKind::Arg {
++            // Initialized on entry, and `StorageDead` is never emitted for arguments.
++            return Some(true);
++        }
++        let Some(mpi) = move_data.rev_lookup.find_local(local) else { return Some(false) };
++        let inits = &move_data.init_path_map[mpi];
++        if inits.len() > 32 || self.dataflow.borrow().is_some() {
++            return None;
++        }
++
++        let order = self.order.get_or_init(|| BlockOrder::new(body));
++        let target_in_cycle = order.may_be_in_cycle(target.block);
++        for &init in inits {
++            let init = move_data.inits[init];
++            let InitLocation::Statement(source) = init.location else { return Some(true) };
++            if !order.is_reachable(source.block)
++                || (!target_in_cycle && !order.may_precede(source, target))
++            {
++                continue;
++            }
++            if self.reaches(body, local, source, init.kind, target)? {
++                return Some(true);
++            }
++        }
++        Some(false)
++    }
++
++    /// Same as `EverInitializedPlaces::init_reaches_location`. Returns `None` when it has already
++    /// taken so long that computing the dataflow is better.
++    fn reaches(
++        &self,
++        body: &Body<'tcx>,
++        local: Local,
++        source: Location,
++        kind: InitKind,
++        target: Location,
++    ) -> Option<bool> {
++        let storage_dead = self.storage_dead.get_or_init(|| {
++            let mut dead = vec![];
++            for (block, data) in body.basic_blocks.iter_enumerated() {
++                for (statement_index, statement) in data.statements.iter().enumerate() {
++                    if let StatementKind::StorageDead(local) = statement.kind {
++                        dead.push((local, Location { block, statement_index }));
++                    }
++                }
++            }
++            dead.sort_unstable();
++            dead
++        });
++        let start = storage_dead.partition_point(|&(l, _)| l < local);
++        let end = start + storage_dead[start..].partition_point(|&(l, _)| l == local);
++        let storage_dead = &storage_dead[start..end];
++        // Whether the local dies in `block`, at a statement in `from..to`.
++        let dies = |block: BasicBlock, from: usize, to: usize| {
++            storage_dead
++                .iter()
++                .any(|&(_, l)| l.block == block && (from..to).contains(&l.statement_index))
++        };
++
++        let source_data = &body[source.block];
++        let mut stack: SmallVec<[BasicBlock; 16]> = SmallVec::new();
++        if source.statement_index < source_data.statements.len() {
++            let next = source.statement_index + 1;
++            if source.block == target.block && next <= target.statement_index {
++                return Some(!dies(source.block, next, target.statement_index));
++            }
++            if dies(source.block, next, usize::MAX) {
++                return Some(false);
++            }
++            stack.extend(source_data.terminator().successors());
++        } else if kind == InitKind::NonPanicPathOnly
++            && let TerminatorEdges::AssignOnReturn { return_, .. } =
++                source_data.terminator().edges()
++        {
++            stack.extend(return_);
++        } else {
++            stack.extend(source_data.terminator().successors());
++        }
++
++        let mut visited = self.visited.borrow_mut();
++        if visited.is_empty() {
++            *visited = IndexVec::from_elem_n(0, body.basic_blocks.len());
++        }
++        let walk = self.walks.get() + 1;
++        self.walks.set(walk);
++        while let Some(block) = stack.pop() {
++            if visited[block] == walk {
++                continue;
++            }
++            visited[block] = walk;
++            self.steps.set(self.steps.get() + 1);
++            if self.steps.get() > 32 + 2 * body.basic_blocks.len() {
++                return None;
++            }
++
++            if block == target.block {
++                if !dies(block, 0, target.statement_index) {
++                    return Some(true);
++                }
++            } else if !dies(block, 0, usize::MAX) {
++                stack.extend(body[block].terminator().successors());
++            }
++        }
++        Some(false)
++    }
++}
++
++/// The position of each block in reverse postorder, and which ones may be in a cycle.
++struct BlockOrder {
++    ranks: IndexVec<BasicBlock, u32>,
++    /// By rank.
++    may_be_in_cycle: Vec<bool>,
++}
++
++const UNREACHABLE: u32 = u32::MAX;
++
++impl BlockOrder {
++    fn new(body: &Body<'_>) -> Self {
++        let rpo = body.basic_blocks.reverse_postorder();
++        let mut ranks = IndexVec::from_elem_n(UNREACHABLE, body.basic_blocks.len());
++        for (rank, &block) in rpo.iter().enumerate() {
++            ranks[block] = rank as u32;
++        }
++
++        // Follow a cycle from its block of highest rank to its block of lowest rank: for each of
++        // its blocks, some edge goes from a rank which is at least the one of this block to a rank
++        // which is at most the one of this block. So all of them are between the ends of such a
++        // backward edge.
++        let mut may_be_in_cycle = vec![false; rpo.len()];
++        let mut lowest_head: Option<usize> = None;
++        for (rank, &block) in rpo.iter().enumerate().rev() {
++            for successor in body[block].terminator().successors() {
++                let head = ranks[successor] as usize;
++                if head <= rank {
++                    lowest_head = Some(lowest_head.map_or(head, |lowest| lowest.min(head)));
++                }
++            }
++            may_be_in_cycle[rank] = lowest_head.is_some_and(|head| head <= rank);
++        }
++        BlockOrder { ranks, may_be_in_cycle }
++    }
++
++    fn is_reachable(&self, block: BasicBlock) -> bool {
++        self.ranks[block] != UNREACHABLE
++    }
++
++    fn may_be_in_cycle(&self, block: BasicBlock) -> bool {
++        !self.is_reachable(block) || self.may_be_in_cycle[self.ranks[block] as usize]
++    }
++
++    /// Whether there may be a path from `source` to `target`, which is not in a cycle: it can
++    /// only be reached by going forward.
++    fn may_precede(&self, source: Location, target: Location) -> bool {
++        if source.block == target.block {
++            source.statement_index < target.statement_index
++        } else {
++            self.ranks[source.block] < self.ranks[target.block]
++        }
++    }
++}
+diff --git a/compiler/rustc_borrowck/src/handle_placeholders.rs b/compiler/rustc_borrowck/src/handle_placeholders.rs
+index 11b88903..c14c212d 100644
+--- a/compiler/rustc_borrowck/src/handle_placeholders.rs
++++ b/compiler/rustc_borrowck/src/handle_placeholders.rs
+@@ -3,15 +3,15 @@
+ //! outlives constraints.
+ use rustc_data_structures::frozen::Frozen;
+ use rustc_data_structures::fx::FxIndexMap;
+-use rustc_data_structures::graph::scc;
+-use rustc_data_structures::graph::scc::Sccs;
++use rustc_data_structures::graph::scc::{Annotation, Annotations, Sccs};
+ use rustc_index::IndexVec;
+ use rustc_infer::infer::RegionVariableOrigin;
+ use rustc_middle::mir::ConstraintCategory;
+ use rustc_middle::ty::{RegionVid, UniverseIndex};
++use rustc_trait_selection::traits::shortcuts;
+ use tracing::{debug, trace};
+ 
+-use crate::constraints::{ConstraintSccIndex, OutlivesConstraintSet};
++use crate::constraints::{ConstraintSccIndex, OutlivesConstraintSet, scc};
+ use crate::consumers::OutlivesConstraint;
+ use crate::diagnostics::UniverseInfo;
+ use crate::region_infer::values::{LivenessValues, PlaceholderIndices};
+@@ -36,18 +36,18 @@ pub(crate) struct LoweredConstraints<'tcx> {
+ }
+ 
+ /// A Visitor for SCC annotation construction.
+-pub(crate) struct SccAnnotations<'d, 'tcx, A: scc::Annotation> {
++pub(crate) struct SccAnnotations<'d, 'tcx, A: Annotation> {
+     pub(crate) scc_to_annotation: IndexVec<ConstraintSccIndex, A>,
+     definitions: &'d IndexVec<RegionVid, RegionDefinition<'tcx>>,
+ }
+ 
+-impl<'d, 'tcx, A: scc::Annotation> SccAnnotations<'d, 'tcx, A> {
++impl<'d, 'tcx, A: Annotation> SccAnnotations<'d, 'tcx, A> {
+     pub(crate) fn init(definitions: &'d IndexVec<RegionVid, RegionDefinition<'tcx>>) -> Self {
+         Self { scc_to_annotation: IndexVec::new(), definitions }
+     }
+ }
+ 
+-impl scc::Annotations<RegionVid> for SccAnnotations<'_, '_, RegionTracker> {
++impl Annotations<RegionVid> for SccAnnotations<'_, '_, RegionTracker> {
+     fn new(&self, element: RegionVid) -> RegionTracker {
+         RegionTracker::new(element, &self.definitions[element])
+     }
+@@ -84,7 +84,7 @@ impl PlaceholderReachability {
+ 
+ /// An annotation for region graph SCCs that tracks
+ /// the values of its elements. This annotates a single SCC.
+-#[derive(Copy, Debug, Clone)]
++#[derive(Copy, Debug, Clone, PartialEq, Eq)]
+ pub(crate) struct RegionTracker {
+     reachable_placeholders: Option<PlaceholderReachability>,
+ 
+@@ -151,7 +151,7 @@ impl RegionTracker {
+     }
+ }
+ 
+-impl scc::Annotation for RegionTracker {
++impl Annotation for RegionTracker {
+     fn update_scc(&mut self, other: &Self) {
+         trace!("{:?} << {:?}", self.representative, other.representative);
+         self.representative = self.representative.min(other.representative);
+@@ -249,6 +249,55 @@ pub(crate) fn compute_sccs_applying_placeholder_outlives_constraints<'tcx>(
+     } = constraints;
+ 
+     let fr_static = universal_regions.fr_static;
++    if !has_placeholders && definitions.iter().all(|def| def.universe == UniverseIndex::ROOT) {
++        let mut scc_annotations: IndexVec<ConstraintSccIndex, RegionTracker> =
++            IndexVec::with_capacity(definitions.len());
++        let constraint_sccs =
++            scc::compute_sccs(&outlives_constraints, definitions.len(), fr_static, |scc| {
++                let members = scc.members.iter().copied();
++                let reachable =
++                    scc.successors.iter().map(|&scc| scc_annotations[scc].max_nameable_universe.1);
++                let smallest_reachable = members.clone().chain(reachable).min().unwrap();
++                scc_annotations.push(RegionTracker {
++                    reachable_placeholders: None,
++                    max_nameable_universe: (UniverseIndex::ROOT, smallest_reachable),
++                    representative: members
++                        .map(|region| Representative::new(region, &definitions[region]))
++                        .min()
++                        .unwrap(),
++                });
++            });
++        if shortcuts::are_checked() {
++            let mut full_annotations = SccAnnotations::init(&definitions);
++            let full_sccs = shortcuts::compare("SCCs", || {
++                ConstraintSccs::new_with_annotation(
++                    &outlives_constraints
++                        .graph(definitions.len())
++                        .region_graph(&outlives_constraints, fr_static),
++                    &mut full_annotations,
++                )
++            });
++            assert_eq!(constraint_sccs.scc_indices(), full_sccs.scc_indices());
++            for scc in full_sccs.all_sccs() {
++                assert_eq!(constraint_sccs.successors(scc), full_sccs.successors(scc));
++            }
++            assert_eq!(scc_annotations, full_annotations.scc_to_annotation);
++        }
++        return LoweredConstraints {
++            type_tests,
++            constraint_sccs,
++            scc_annotations,
++            definitions,
++            outlives_constraints: Frozen::freeze(outlives_constraints),
++            liveness_constraints,
++            universe_causes,
++            placeholder_indices,
++        };
++    }
++
++    if shortcuts::are_checked() {
++        shortcuts::not_taken("SCCs");
++    }
+     let compute_sccs =
+         |constraints: &OutlivesConstraintSet<'tcx>,
+          annotations: &mut SccAnnotations<'_, 'tcx, RegionTracker>| {
+diff --git a/compiler/rustc_borrowck/src/lib.rs b/compiler/rustc_borrowck/src/lib.rs
+index f3667ac6..0abc2bbb 100644
+--- a/compiler/rustc_borrowck/src/lib.rs
++++ b/compiler/rustc_borrowck/src/lib.rs
+@@ -15,6 +15,7 @@
+ 
+ use std::borrow::Cow;
+ use std::cell::{OnceCell, RefCell};
++use std::iter;
+ use std::marker::PhantomData;
+ use std::ops::{ControlFlow, Deref};
+ use std::rc::Rc;
+@@ -49,6 +50,7 @@ use rustc_mir_dataflow::points::DenseLocationMap;
+ use rustc_mir_dataflow::{Analysis, EntryStates, Results, ResultsVisitor, visit_results};
+ use rustc_span::{ErrorGuaranteed, Span, Symbol, bug, span_bug};
+ use rustc_trait_selection::traits::query::type_op::{QueryTypeOp, TypeOp, TypeOpOutput};
++use rustc_trait_selection::traits::shortcuts;
+ use smallvec::SmallVec;
+ use tracing::{debug, instrument};
+ 
+@@ -58,6 +60,7 @@ use crate::dataflow::{BorrowIndex, Borrowck, BorrowckDomain, Borrows};
+ use crate::diagnostics::{
+     AccessKind, BorrowckDiagnosticsBuffer, IllegalMoveOriginKind, MoveError, RegionName,
+ };
++use crate::ever_inits::EverInits;
+ use crate::implied_bounds::mir_borrowck_implied_outlives_bounds;
+ use crate::path_utils::*;
+ use crate::place_ext::PlaceExt;
+@@ -80,6 +83,7 @@ mod constraints;
+ mod dataflow;
+ mod def_use;
+ mod diagnostics;
++mod ever_inits;
+ mod handle_placeholders;
+ mod implied_bounds;
+ mod nll;
+@@ -486,6 +490,8 @@ fn borrowck_check_region_constraints<'diag, 'tcx>(
+             regioncx: &regioncx,
+             used_mut: Default::default(),
+             used_mut_upvars: SmallVec::new(),
++            ever_inits: EverInits::new(),
++            skipped_used_mut: Default::default(),
+             borrow_set: &borrow_set,
+             upvars: &[],
+             local_names: OnceCell::from(IndexVec::from_elem(None, &promoted_body.local_decls)),
+@@ -525,6 +531,8 @@ fn borrowck_check_region_constraints<'diag, 'tcx>(
+         regioncx: &regioncx,
+         used_mut: Default::default(),
+         used_mut_upvars: SmallVec::new(),
++        ever_inits: EverInits::new(),
++        skipped_used_mut: Default::default(),
+         borrow_set: &borrow_set,
+         upvars: tcx.closure_captures(def),
+         local_names: OnceCell::new(),
+@@ -569,6 +577,9 @@ fn borrowck_check_region_constraints<'diag, 'tcx>(
+     // linted as unused variables.
+     let unused_mut_locals =
+         mbcx.body.mut_vars_iter().filter(|local| !mbcx.used_mut.contains(local)).collect();
++    if shortcuts::are_checked() {
++        mbcx.check_used_mut_matters(&temporary_used_locals, &unused_mut_locals);
++    }
+     mbcx.gather_used_muts(temporary_used_locals, unused_mut_locals);
+ 
+     debug!("mbcx.used_mut: {:?}", mbcx.used_mut);
+@@ -610,15 +621,26 @@ fn get_flow_results<'a, 'tcx>(
+     borrow_set: &'a BorrowSet<'tcx>,
+     regioncx: &RegionInferenceContext<'tcx>,
+ ) -> Results<'tcx, Borrowck<'a, 'tcx>> {
+-    // We compute these three analyses individually, but them combine them into
++    // We compute these two analyses individually, but them combine them into
+     // a single results so that `mbcx` can visit them all together.
+     let borrows = {
+         let _timer = tcx.prof.generic_activity("borrowck_dataflow_borrows");
+-        Borrows::new(tcx, body, regioncx, borrow_set).iterate_to_fixpoint(
+-            tcx,
+-            body,
+-            Some("borrowck"),
+-        )
++        let analysis = Borrows::new(tcx, body, regioncx, borrow_set);
++        if borrow_set.len() == 0 {
++            // Without any borrow, the state is the empty set everywhere.
++            let entry_states =
++                EntryStates::from_fn_n(|_| analysis.bottom_value(body), body.basic_blocks.len());
++            if shortcuts::are_checked() {
++                let full = shortcuts::compare("no borrow", || {
++                    Borrows::new(tcx, body, regioncx, borrow_set)
++                        .iterate_to_fixpoint(tcx, body, None)
++                });
++                assert_eq!(entry_states, full.entry_states);
++            }
++            Results { analysis, entry_states }
++        } else {
++            analysis.iterate_to_fixpoint(tcx, body, Some("borrowck"))
++        }
+     };
+     let uninits = {
+         let _timer = tcx.prof.generic_activity("borrowck_dataflow_maybe_uninits");
+@@ -628,23 +650,13 @@ fn get_flow_results<'a, 'tcx>(
+             Some("borrowck"),
+         )
+     };
+-    let ever_inits = {
+-        let _timer = tcx.prof.generic_activity("borrowck_dataflow_ever_inits");
+-        EverInitializedPlaces::new(body, move_data).iterate_to_fixpoint(tcx, body, Some("borrowck"))
+-    };
+ 
+-    let analysis = Borrowck {
+-        borrows: borrows.analysis,
+-        uninits: uninits.analysis,
+-        ever_inits: ever_inits.analysis,
+-    };
++    let analysis = Borrowck { borrows: borrows.analysis, uninits: uninits.analysis };
+ 
+     assert_eq!(borrows.entry_states.len(), uninits.entry_states.len());
+-    assert_eq!(borrows.entry_states.len(), ever_inits.entry_states.len());
+-    let entry_states: EntryStates<_> =
+-        itertools::izip!(borrows.entry_states, uninits.entry_states, ever_inits.entry_states)
+-            .map(|(borrows, uninits, ever_inits)| BorrowckDomain { borrows, uninits, ever_inits })
+-            .collect();
++    let entry_states: EntryStates<_> = iter::zip(borrows.entry_states, uninits.entry_states)
++        .map(|(borrows, uninits)| BorrowckDomain { borrows, uninits })
++        .collect();
+ 
+     Results { analysis, entry_states }
+ }
+@@ -771,6 +783,10 @@ pub(crate) struct MirBorrowckCtxt<'a, 'diag, 'tcx> {
+     /// If the function we're checking is a closure, then we'll need to report back the list of
+     /// mutable upvars that have been used. This field keeps track of them.
+     used_mut_upvars: SmallVec<[FieldIdx; 8]>,
++    /// Which locals may already have been initialized, computed on demand.
++    ever_inits: EverInits<'a, 'tcx>,
++    /// The locals `used_mut_matters` left out of `used_mut`, only when shortcuts are checked.
++    skipped_used_mut: FxIndexSet<Local>,
+     /// Region inference context. This contains the results from region inference and lets us e.g.
+     /// find out which CFG points are contained in each borrow region.
+     regioncx: &'a RegionInferenceContext<'tcx>,
+@@ -1226,19 +1242,14 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
+                 && let Ok(root_place) =
+                     self.is_mutable(place_span.0.as_ref(), is_local_mutation_allowed)
+             {
+-                self.add_used_mut(root_place, state);
++                self.add_used_mut(root_place, location);
+             }
+ 
+             return;
+         }
+ 
+-        let mutability_error = self.check_access_permissions(
+-            place_span,
+-            rw,
+-            is_local_mutation_allowed,
+-            state,
+-            location,
+-        );
++        let mutability_error =
++            self.check_access_permissions(place_span, rw, is_local_mutation_allowed, location);
+         let conflict_error = self.check_access_for_conflict(location, place_span, sd, rw, state);
+ 
+         if conflict_error || mutability_error {
+@@ -2409,7 +2420,6 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
+         (place, span): (Place<'tcx>, Span),
+         kind: ReadOrWrite,
+         is_local_mutation_allowed: LocalMutationIsAllowed,
+-        state: &BorrowckDomain,
+         location: Location,
+     ) -> bool {
+         debug!(
+@@ -2434,7 +2444,7 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
+                 };
+                 match self.is_mutable(place.as_ref(), is_local_mutation_allowed) {
+                     Ok(root_place) => {
+-                        self.add_used_mut(root_place, state);
++                        self.add_used_mut(root_place, location);
+                         return false;
+                     }
+                     Err(place_err) => {
+@@ -2446,7 +2456,7 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
+             Reservation(WriteKind::Mutate) | Write(WriteKind::Mutate) => {
+                 match self.is_mutable(place.as_ref(), is_local_mutation_allowed) {
+                     Ok(root_place) => {
+-                        self.add_used_mut(root_place, state);
++                        self.add_used_mut(root_place, location);
+                         return false;
+                     }
+                     Err(place_err) => {
+@@ -2504,7 +2514,7 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
+         // partial initialization, do not complain about mutability
+         // errors except for actual mutation (as opposed to an attempt
+         // to do a partial initialization).
+-        let previously_initialized = state.ever_inits.contains(place.local);
++        let previously_initialized = self.ever_initialized(place.local, location);
+ 
+         // at this point, we have set up the error reporting state.
+         if previously_initialized {
+@@ -2524,6 +2534,68 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
+         }
+     }
+ 
++    /// Whether `local` may have been initialized before `location`.
++    fn ever_initialized(&self, local: Local, location: Location) -> bool {
++        self.ever_inits.contains(self.infcx.tcx, self.body, self.move_data, local, location)
++    }
++
++    /// Whether having `local` in `used_mut` can make a difference. The set is only read:
++    /// - by `lint_unused_mut`, for the locals of `mut_vars_and_args_iter`;
++    /// - by `gather_used_muts`, for the other locals, when a value moved out of one of the former
++    ///   is assigned to them.
++    fn used_mut_matters(&self, local: Local) -> bool {
++        let is_mut_var = |local: Local| {
++            let decl = &self.body.local_decls[local];
++            decl.mutability.is_mut()
++                && (decl.is_user_variable() || self.body.local_kind(local) == LocalKind::Arg)
++        };
++        if is_mut_var(local) {
++            return true;
++        }
++        let Some(mpi) = self.move_data.rev_lookup.find_local(local) else { return true };
++        self.move_data.init_path_map[mpi].iter().any(|&init| {
++            match self.move_data.inits[init].location {
++                InitLocation::Argument(_) => true,
++                InitLocation::Statement(location) => {
++                    self.move_data.move_out_loc_map[location].iter().any(|&move_out| {
++                        let path = self.move_data.move_outs[move_out].path;
++                        self.move_data.move_paths[path].place.as_local().is_some_and(is_mut_var)
++                    })
++                }
++            }
++        })
++    }
++
++    /// Checks that the locals which were left out of `used_mut` would not have changed the lint.
++    #[cold]
++    fn check_used_mut_matters(
++        &mut self,
++        temporary_used_locals: &FxIndexSet<Local>,
++        unused_mut_locals: &FxIndexSet<Local>,
++    ) {
++        let body = self.body;
++        let linted = |this: &Self| -> Vec<Local> {
++            body.mut_vars_and_args_iter().filter(|local| !this.used_mut.contains(local)).collect()
++        };
++        let used_mut = self.used_mut.clone();
++        let mut all_temporaries = temporary_used_locals.clone();
++        all_temporaries.extend(
++            self.skipped_used_mut
++                .iter()
++                .copied()
++                .filter(|&local| !body.local_decls[local].is_user_variable()),
++        );
++
++        shortcuts::compare("used mut", || {
++            self.gather_used_muts(all_temporaries, unused_mut_locals.clone())
++        });
++        let full = linted(self);
++        self.used_mut = used_mut.clone();
++        self.gather_used_muts(temporary_used_locals.clone(), unused_mut_locals.clone());
++        assert_eq!(linted(self), full);
++        self.used_mut = used_mut;
++    }
++
+     /// Returns the first init of `local` (in gather order) that may have executed on some path
+     /// reaching `location` without an intervening `StorageDead(local)`.
+     fn first_reaching_init(&self, local: Local, location: Location) -> Option<InitIndex> {
+@@ -2535,16 +2607,22 @@ impl<'a, 'tcx> MirBorrowckCtxt<'a, '_, 'tcx> {
+     }
+ 
+     /// Adds the place into the used mutable variables set
+-    fn add_used_mut(&mut self, root_place: RootPlace<'tcx>, state: &BorrowckDomain) {
++    fn add_used_mut(&mut self, root_place: RootPlace<'tcx>, location: Location) {
+         match root_place {
+             RootPlace { place_local: local, place_projection: [], is_local_mutation_allowed } => {
+                 // If the local may have been initialized, and it is now currently being
+                 // mutated, then it is justified to be annotated with the `mut`
+                 // keyword, since the mutation may be a possible reassignment.
+                 if is_local_mutation_allowed != LocalMutationIsAllowed::Yes
+-                    && state.ever_inits.contains(local)
++                    && !self.used_mut.contains(&local)
+                 {
+-                    self.used_mut.insert(local);
++                    if self.used_mut_matters(local) {
++                        if self.ever_initialized(local, location) {
++                            self.used_mut.insert(local);
++                        }
++                    } else if shortcuts::are_checked() && self.ever_initialized(local, location) {
++                        self.skipped_used_mut.insert(local);
++                    }
+                 }
+             }
+             RootPlace {
+diff --git a/compiler/rustc_borrowck/src/region_infer/region_context.rs b/compiler/rustc_borrowck/src/region_infer/region_context.rs
+index a6f7c19f..8fcb7a0e 100644
+--- a/compiler/rustc_borrowck/src/region_infer/region_context.rs
++++ b/compiler/rustc_borrowck/src/region_infer/region_context.rs
+@@ -1,3 +1,4 @@
++use std::cell::OnceCell;
+ use std::collections::VecDeque;
+ use std::ops::{Deref, DerefMut};
+ use std::rc::Rc;
+@@ -56,9 +57,9 @@ pub struct RegionInferenceContextInner<'tcx> {
+     pub(super) constraints: Frozen<OutlivesConstraintSet<'tcx>>,
+ 
+     /// The constraint-set, but in graph form, making it easy to traverse
+-    /// the constraints adjacent to a particular region. Used to construct
+-    /// the SCC (see `constraint_sccs`) and for error reporting.
+-    constraint_graph: Frozen<NormalConstraintGraph>,
++    /// the constraints adjacent to a particular region. Only used for error
++    /// reporting, so it is built on demand.
++    constraint_graph: OnceCell<NormalConstraintGraph>,
+ 
+     /// The SCC computed from `constraints` and the constraint
+     /// graph. We have an edge from SCC A to SCC B if `A: B`. Used to
+@@ -131,8 +132,6 @@ impl<'tcx> RegionInferenceContext<'tcx> {
+         debug!("placeholder_indices: {:#?}", placeholder_indices);
+         debug!("type tests: {:#?}", type_tests);
+ 
+-        let constraint_graph = Frozen::freeze(outlives_constraints.graph(definitions.len()));
+-
+         if cfg!(debug_assertions) {
+             sccs_info(infcx, &constraint_sccs);
+         }
+@@ -179,7 +178,7 @@ impl<'tcx> RegionInferenceContext<'tcx> {
+                 definitions,
+                 liveness_constraints,
+                 constraints: outlives_constraints,
+-                constraint_graph,
++                constraint_graph: OnceCell::new(),
+                 constraint_sccs,
+                 scc_annotations,
+                 universe_causes,
+@@ -454,6 +453,8 @@ impl<'tcx> RegionInferenceContextInner<'tcx> {
+         context[from_region] = Trace::StartRegion;
+ 
+         let fr_static = self.universal_regions().fr_static;
++        let constraint_graph =
++            self.constraint_graph.get_or_init(|| self.constraints.graph(self.definitions.len()));
+ 
+         // Use a deque so that we do a breadth-first search. We will
+         // stop at the first match, which ought to be the shortest
+@@ -527,12 +528,12 @@ impl<'tcx> RegionInferenceContextInner<'tcx> {
+ 
+             // If this is the `'static` region and the graph's direction is normal, then set up the
+             // Edges iterator to return all regions (#53178).
+-            if r == fr_static && self.constraint_graph.is_normal() {
+-                for sub in self.constraint_graph.outgoing_edges_from_static() {
++            if r == fr_static && constraint_graph.is_normal() {
++                for sub in constraint_graph.outgoing_edges_from_static() {
+                     handle_trace(sub, Trace::FromStatic(sub));
+                 }
+             } else {
+-                let edges = self.constraint_graph.outgoing_edges_from_graph(r, &self.constraints);
++                let edges = constraint_graph.outgoing_edges_from_graph(r, &self.constraints);
+                 // This loop can be hot.
+                 for constraint in edges {
+                     match constraint.category {
+diff --git a/compiler/rustc_borrowck/src/type_check/canonical.rs b/compiler/rustc_borrowck/src/type_check/canonical.rs
+index 9e4a3987..1460b512 100644
+--- a/compiler/rustc_borrowck/src/type_check/canonical.rs
++++ b/compiler/rustc_borrowck/src/type_check/canonical.rs
+@@ -1,14 +1,15 @@
+ use std::fmt;
+ 
+ use rustc_errors::ErrorGuaranteed;
++use rustc_hir::attrs::lang_items::LangItem;
+ use rustc_infer::infer::canonical::Canonical;
+ use rustc_infer::infer::outlives::env::RegionBoundPairs;
+ use rustc_middle::mir::{Body, ConstraintCategory};
+-use rustc_middle::ty::{self, Ty, TyCtxt, TypeFoldable, Unnormalized, Upcast};
++use rustc_middle::ty::{self, Ty, TyCtxt, TypeFoldable, TypeVisitableExt, Unnormalized, Upcast};
+ use rustc_span::def_id::DefId;
+-use rustc_span::{Span, bug};
+-use rustc_trait_selection::traits::ObligationCause;
+-use rustc_trait_selection::traits::query::type_op::{self, TypeOpOutput};
++use rustc_span::{Span, bug, sym};
++use rustc_trait_selection::traits::query::type_op::{self, TypeOp, TypeOpOutput};
++use rustc_trait_selection::traits::{ObligationCause, shortcuts};
+ use tracing::{debug, instrument};
+ 
+ use super::{Locations, NormalizeLocation, TypeChecker};
+@@ -129,6 +130,13 @@ impl<'a, 'tcx> TypeChecker<'a, 'tcx> {
+         locations: Locations,
+         category: ConstraintCategory<'tcx>,
+     ) {
++        // Most of these are about numbers and references. Do not even intern the clause for them.
++        if self.obviously_holds(trait_ref) {
++            if shortcuts::are_checked() {
++                self.check_obviously_holds(trait_ref, locations);
++            }
++            return;
++        }
+         self.prove_clause(
+             ty::ClauseKind::Trait(ty::TraitClause {
+                 trait_ref,
+@@ -139,6 +147,33 @@ impl<'a, 'tcx> TypeChecker<'a, 'tcx> {
+         );
+     }
+ 
++    fn obviously_holds(&self, trait_ref: ty::TraitRef<'tcx>) -> bool {
++        let tcx = self.tcx();
++        let ty = trait_ref.self_ty();
++        if self.infcx.disable_trait_solver_fast_paths() || !self.infcx.no_region_leftovers() {
++            return false;
++        }
++        match tcx.as_lang_item(trait_ref.def_id) {
++            Some(LangItem::Sized) => ty.has_trivial_sizedness(tcx, ty::SizedTraitKind::Sized),
++            Some(LangItem::Copy) => {
++                ty.is_primitive() && !shortcuts::is_feature_enabled(tcx, sym::no_core)
++            }
++            _ => false,
++        }
++    }
++
++    #[cold]
++    fn check_obviously_holds(&self, trait_ref: ty::TraitRef<'tcx>, locations: Locations) {
++        let predicate = trait_ref.upcast(self.tcx());
++        let result = shortcuts::compare("obvious trait", || {
++            self.infcx
++                .param_env
++                .and(type_op::prove_predicate::ProvePredicate { predicate })
++                .fully_perform(self.infcx, self.infcx.root_def_id, locations.span(self.body))
++        });
++        assert!(result.is_ok_and(|result| result.constraints.is_none()), "{trait_ref:?}");
++    }
++
+     #[instrument(level = "debug", skip(self))]
+     pub(super) fn normalize_and_prove_instantiated_clauses(
+         &mut self,
+@@ -220,6 +255,16 @@ impl<'a, 'tcx> TypeChecker<'a, 'tcx> {
+     where
+         T: type_op::normalize::Normalizable<'tcx> + fmt::Display + Copy + 'tcx,
+     {
++        // There is nothing to normalize most of the time, and then nothing to resolve either.
++        if !value.skip_normalization().has_type_flags(
++            ty::TypeFlags::HAS_ALIAS
++                | (ty::TypeFlags::HAS_INFER - ty::TypeFlags::HAS_RE_INFER)
++                | ty::TypeFlags::HAS_ERROR,
++        ) && !self.infcx.disable_trait_solver_fast_paths()
++        {
++            return value.skip_normalization();
++        }
++
+         let param_env = self.infcx.param_env;
+         let result: Result<_, ErrorGuaranteed> = self.fully_perform_op(
+             location.to_locations(),
+diff --git a/compiler/rustc_borrowck/src/type_check/liveness/mod.rs b/compiler/rustc_borrowck/src/type_check/liveness/mod.rs
+index 735fd68a..003c9dae 100644
+--- a/compiler/rustc_borrowck/src/type_check/liveness/mod.rs
++++ b/compiler/rustc_borrowck/src/type_check/liveness/mod.rs
+@@ -1,5 +1,6 @@
+ use itertools::{Either, Itertools};
+ use rustc_data_structures::fx::{FxHashSet, FxIndexSet};
++use rustc_index::bit_set::DenseBitSet;
+ use rustc_index::interval::IntervalSet;
+ use rustc_middle::mir::visit::{TyContext, Visitor};
+ use rustc_middle::mir::{Body, Local, Location, SourceInfo};
+@@ -134,12 +135,12 @@ pub(super) fn generate<'tcx>(
+ // region (i.e., where `R` may be valid for just a subset of the fn body).
+ fn compute_relevant_live_locals<'tcx>(
+     tcx: TyCtxt<'tcx>,
+-    free_regions: &FxHashSet<RegionVid>,
++    free_regions: &DenseBitSet<RegionVid>,
+     body: &Body<'tcx>,
+ ) -> (Vec<Local>, Vec<Local>) {
+     let (boring_locals, relevant_live_locals): (Vec<_>, Vec<_>) =
+         body.local_decls.iter_enumerated().partition_map(|(local, local_decl)| {
+-            if tcx.all_free_regions_meet(&local_decl.ty, |r| free_regions.contains(&r.as_var())) {
++            if tcx.all_free_regions_meet(&local_decl.ty, |r| free_regions.contains(r.as_var())) {
+                 Either::Left(local)
+             } else {
+                 Either::Right(local)
+@@ -148,7 +149,7 @@ fn compute_relevant_live_locals<'tcx>(
+ 
+     debug!("{} total variables", body.local_decls.len());
+     debug!("{} variables need liveness", relevant_live_locals.len());
+-    debug!("{} regions outlive free regions", free_regions.len());
++    debug!("{} regions outlive free regions", free_regions.count());
+ 
+     (relevant_live_locals, boring_locals)
+ }
+@@ -161,7 +162,7 @@ fn regions_that_outlive_free_regions<'tcx>(
+     num_region_vars: usize,
+     universal_regions: &UniversalRegions<'tcx>,
+     constraint_set: &OutlivesConstraintSet<'tcx>,
+-) -> FxHashSet<RegionVid> {
++) -> DenseBitSet<RegionVid> {
+     // Build a graph of the outlives constraints thus far. This is
+     // a reverse graph, so for each constraint `R1: R2` we have an
+     // edge `R2 -> R1`. Therefore, if we find all regions
+@@ -176,7 +177,10 @@ fn regions_that_outlive_free_regions<'tcx>(
+ 
+     // Set of all free regions, plus anything that outlives them. Initially
+     // just contains the free regions.
+-    let mut outlives_free_region: FxHashSet<_> = stack.iter().cloned().collect();
++    let mut outlives_free_region = DenseBitSet::new_empty(num_region_vars);
++    for &region in &stack {
++        outlives_free_region.insert(region);
++    }
+ 
+     // Do the DFS -- for each thing in the stack, find all things
+     // that outlive it and add them to the set. If they are not,
 diff --git a/compiler/rustc_builtin_macros/src/env.rs b/compiler/rustc_builtin_macros/src/env.rs
 index cced54e3..1490435f 100644
 --- a/compiler/rustc_builtin_macros/src/env.rs
@@ -7569,6 +8695,29 @@ index c8fe5562..96d21160 100644
  }
  
  impl Untracked {
+diff --git a/compiler/rustc_data_structures/src/graph/scc/mod.rs b/compiler/rustc_data_structures/src/graph/scc/mod.rs
+index c04688e0..ee1fa7f1 100644
+--- a/compiler/rustc_data_structures/src/graph/scc/mod.rs
++++ b/compiler/rustc_data_structures/src/graph/scc/mod.rs
+@@ -117,6 +117,18 @@ impl<N: Idx, S: Idx + Ord> Sccs<N, S> {
+         SccsConstruction::construct(graph, annotations)
+     }
+ 
++    /// Builds the result of an SCC computation done elsewhere. SCCs are numbered in the order in
++    /// which they are completed by a depth-first search, so that the successors of an SCC always
++    /// have a smaller index. `successors[ranges[scc]]` are the distinct SCCs `scc` has edges to.
++    pub fn from_parts(
++        scc_indices: IndexVec<N, S>,
++        ranges: impl Iterator<Item = Range<usize>>,
++        successors: Vec<S>,
++    ) -> Self {
++        let scc_details = ranges.map(|range| SccDetails { range }).collect();
++        Sccs { scc_indices, scc_data: SccData { scc_details, all_successors: successors } }
++    }
++
+     pub fn scc_indices(&self) -> &IndexSlice<N, S> {
+         &self.scc_indices
+     }
 diff --git a/compiler/rustc_data_structures/src/interned_set.rs b/compiler/rustc_data_structures/src/interned_set.rs
 new file mode 100644
 index 00000000..185fe9e4
@@ -9624,6 +10773,257 @@ index 00000000..5bf0a5a3
 +        })
 +        .collect()
 +}
+diff --git a/compiler/rustc_hir_analysis/src/check/compare_impl_item.rs b/compiler/rustc_hir_analysis/src/check/compare_impl_item.rs
+index 204b6f91..3f3dbee5 100644
+--- a/compiler/rustc_hir_analysis/src/check/compare_impl_item.rs
++++ b/compiler/rustc_hir_analysis/src/check/compare_impl_item.rs
+@@ -23,8 +23,12 @@ use rustc_trait_selection::error_reporting::InferCtxtErrorExt;
+ use rustc_trait_selection::infer::InferCtxtExt;
+ use rustc_trait_selection::regions::InferCtxtRegionExt;
+ use rustc_trait_selection::solve::NextSolverError;
++use rustc_trait_selection::traits::query::type_op::direct::{
++    impls_may_apply, is_well_formed_ignoring_regions,
++};
+ use rustc_trait_selection::traits::{
+     self, FromSolverError, FulfillmentError, ObligationCause, ObligationCauseCode, ObligationCtxt,
++    shortcuts,
+ };
+ use tracing::{debug, instrument};
+ 
+@@ -195,7 +199,6 @@ fn compare_method_clause_entailment<'tcx>(
+     );
+ 
+     // Create mapping from trait method to impl method.
+-    let impl_def_id = impl_m.container_id(tcx);
+     let trait_to_impl_args = GenericArgs::identity_for_item(tcx, impl_m.def_id).rebase_onto(
+         tcx,
+         impl_m.container_id(tcx),
+@@ -203,6 +206,114 @@ fn compare_method_clause_entailment<'tcx>(
+     );
+     debug!(?trait_to_impl_args);
+ 
++    let is_the_same = has_the_signature_of_the_trait(tcx, impl_m, trait_m, trait_to_impl_args);
++    if is_the_same && !shortcuts::are_checked() {
++        return Ok(());
++    }
++    let prove = || {
++        prove_method_clause_entailment(
++            tcx,
++            impl_m,
++            trait_m,
++            impl_trait_ref,
++            trait_to_impl_args,
++            cause,
++        )
++    };
++    if is_the_same {
++        shortcuts::compare("impl method", prove).unwrap();
++        return Ok(());
++    }
++    if shortcuts::are_checked() {
++        shortcuts::not_taken("impl method");
++    }
++    prove()
++}
++
++/// Whether the method obviously fits the trait: it is written with exactly the signature and the
++/// where-clauses of the trait.
++///
++/// Its clauses are then the ones it may assume, and relating its signature to the one of the trait
++/// holds. What is left is that the types of the signature are well-formed, which is only checked
++/// here when it does not depend on trait impls. The outlives requirements this gives are implied
++/// bounds, as these are the types of the trait too.
++fn has_the_signature_of_the_trait<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    impl_m: ty::AssocItem,
++    trait_m: ty::AssocItem,
++    trait_to_impl_args: ty::GenericArgsRef<'tcx>,
++) -> bool {
++    if tcx.next_trait_solver_globally() || tcx.is_conditionally_const(impl_m.def_id) {
++        return false;
++    }
++
++    let impl_sig = tcx.fn_sig(impl_m.def_id).instantiate_identity().skip_norm_wip();
++    if impl_sig.has_aliases() || impl_sig.references_error() {
++        return false;
++    }
++    let trait_sig = tcx.fn_sig(trait_m.def_id).instantiate(tcx, trait_to_impl_args).skip_norm_wip();
++    if tcx.anonymize_bound_vars(impl_sig) != tcx.anonymize_bound_vars(trait_sig) {
++        return false;
++    }
++
++    let impl_clauses = tcx.clauses_of(impl_m.def_id).instantiate_own_identity();
++    let trait_clauses = tcx.clauses_of(trait_m.def_id).instantiate_own(tcx, trait_to_impl_args);
++    if !impl_clauses
++        .map(|(clause, _)| clause.skip_norm_wip())
++        .eq(trait_clauses.map(|(clause, _)| clause.skip_norm_wip()))
++    {
++        return false;
++    }
++
++    // The clauses of the method hold because they are in its environment, unless selection has impls
++    // to look at.
++    let own_clauses_hold = tcx.clauses_of(impl_m.def_id).clauses.iter().all(|&(clause, _)| {
++        match clause.kind().skip_binder() {
++            ty::ClauseKind::Trait(clause) => {
++                !impls_may_apply(tcx, clause.def_id(), clause.self_ty())
++            }
++            ty::ClauseKind::Projection(clause) => {
++                !impls_may_apply(tcx, clause.trait_def_id(tcx), clause.projection_term.self_ty())
++            }
++            ty::ClauseKind::RegionOutlives(_)
++            | ty::ClauseKind::TypeOutlives(_)
++            | ty::ClauseKind::ConstArgHasType(..) => true,
++            _ => false,
++        }
++    });
++    if !own_clauses_hold {
++        return false;
++    }
++
++    // Otherwise, normalizing the where-clauses may report errors, always at the same moment.
++    let has_easy_clauses = |def_id| {
++        let clauses = tcx.clauses_of(def_id).clauses;
++        clauses.iter().all(|(clause, _)| !clause.has_aliases() && !clause.references_error())
++    };
++    if !has_easy_clauses(impl_m.def_id) || !has_easy_clauses(impl_m.container_id(tcx)) {
++        return false;
++    }
++
++    let param_env = tcx.param_env(impl_m.def_id);
++    impl_sig
++        .skip_binder()
++        .inputs_and_output
++        .iter()
++        .all(|ty| is_well_formed_ignoring_regions(tcx, param_env, ty.into()))
++}
++
++fn prove_method_clause_entailment<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    impl_m: ty::AssocItem,
++    trait_m: ty::AssocItem,
++    impl_trait_ref: ty::TraitRef<'tcx>,
++    trait_to_impl_args: ty::GenericArgsRef<'tcx>,
++    cause: ObligationCause<'tcx>,
++) -> Result<(), ErrorGuaranteed> {
++    let impl_m_def_id = impl_m.def_id.expect_local();
++    let impl_m_span = tcx.def_span(impl_m_def_id);
++    let impl_def_id = impl_m.container_id(tcx);
++
+     let impl_m_clauses = tcx.clauses_of(impl_m.def_id);
+     let trait_m_clauses = tcx.clauses_of(trait_m.def_id);
+ 
+diff --git a/compiler/rustc_hir_analysis/src/check/wfcheck.rs b/compiler/rustc_hir_analysis/src/check/wfcheck.rs
+index 541ea012..e2cb136d 100644
+--- a/compiler/rustc_hir_analysis/src/check/wfcheck.rs
++++ b/compiler/rustc_hir_analysis/src/check/wfcheck.rs
+@@ -38,9 +38,13 @@ use rustc_trait_selection::traits::misc::{
+     ConstParamTyImplementationError, type_allowed_to_implement_const_param_ty,
+ };
+ use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt as _;
++use rustc_trait_selection::traits::query::type_op::direct::{
++    is_clause_well_formed_ignoring_regions, is_well_formed_ignoring_regions,
++};
++use rustc_trait_selection::traits::util::is_trivially_sized;
+ use rustc_trait_selection::traits::{
+     self, FulfillmentError, Obligation, ObligationCause, ObligationCauseCode, ObligationCtxt,
+-    WellFormedLoc,
++    WellFormedLoc, shortcuts,
+ };
+ use tracing::{debug, instrument};
+ 
+@@ -916,6 +920,91 @@ pub(crate) fn check_associated_item(
+     tcx: TyCtxt<'_>,
+     def_id: LocalDefId,
+ ) -> Result<(), ErrorGuaranteed> {
++    if is_obviously_well_formed_method(tcx, def_id) {
++        // The only thing `check_associated_item_fully` would do which can report something.
++        let item = tcx.associated_item(def_id);
++        tcx.ensure_result().coherent_trait(tcx.parent(item.trait_item_or_self()?))?;
++        if shortcuts::are_checked() {
++            shortcuts::compare("well-formed method", || check_associated_item_fully(tcx, def_id))
++                .unwrap();
++        }
++        return Ok(());
++    }
++    if shortcuts::are_checked() {
++        shortcuts::not_taken("well-formed method");
++    }
++    check_associated_item_fully(tcx, def_id)
++}
++
++/// Whether `check_associated_item` has obviously nothing to say about a method, or an associated
++/// function: it is not generic, and the types of its signature are well-formed without having to
++/// look for trait impls. The outlives requirements this gives are implied bounds.
++fn is_obviously_well_formed_method<'tcx>(tcx: TyCtxt<'tcx>, def_id: LocalDefId) -> bool {
++    let item = tcx.associated_item(def_id);
++    let of_trait = match item.container {
++        ty::AssocContainer::Trait => return false,
++        ty::AssocContainer::InherentImpl => false,
++        ty::AssocContainer::TraitImpl(Ok(_)) => true,
++        ty::AssocContainer::TraitImpl(Err(_)) => return false,
++    };
++    if !item.is_fn()
++        || tcx.next_trait_solver_globally()
++        || tcx.disable_trait_solver_fast_paths()
++        || !tcx.generics_of(def_id).own_params.is_empty()
++    {
++        return false;
++    }
++
++    let clauses = tcx.clauses_of(def_id);
++    let impl_def_id = item.container_id(tcx);
++    let impl_clauses = tcx.clauses_of(impl_def_id);
++    let self_ty = tcx.type_of(impl_def_id).instantiate_identity().skip_norm_wip();
++    let hard = TypeFlags::HAS_ALIAS | TypeFlags::HAS_ERROR;
++    if !clauses.clauses.is_empty()
++        || impl_clauses.parent.is_some()
++        || self_ty.has_type_flags(hard)
++        || of_trait && tcx.impl_trait_ref(impl_def_id).skip_binder().args.has_type_flags(hard)
++    {
++        return false;
++    }
++
++    let binder = tcx.fn_sig(def_id).instantiate_identity().skip_norm_wip();
++    // `lint_redundant_lifetimes` looks at the lifetimes of the item itself.
++    let has_named_lifetimes = !of_trait
++        && binder.bound_vars().iter().any(|var| match var {
++            ty::BoundVariableKind::Region(kind) => !matches!(kind, ty::BoundRegionKind::Anon),
++            _ => true,
++        });
++    let sig = binder.skip_binder();
++    if has_named_lifetimes || binder.has_aliases() || sig.abi() == ExternAbi::RustCall {
++        return false;
++    }
++
++    if item.is_method() {
++        let receiver = sig.inputs()[0];
++        let is_self = match *receiver.kind() {
++            ty::Ref(_, ty, _) if ty == self_ty => true,
++            _ => receiver == self_ty,
++        };
++        if !is_self {
++            return false;
++        }
++    }
++
++    let param_env = tcx.param_env(def_id);
++    is_trivially_sized(tcx, sig.output(), ty::SizedTraitKind::Sized, param_env)
++        && sig
++            .inputs_and_output
++            .iter()
++            .all(|ty| is_well_formed_ignoring_regions(tcx, param_env, ty.into()))
++        // The clauses of the impl are checked again for each of its methods.
++        && impl_clauses
++            .clauses
++            .iter()
++            .all(|&(clause, _)| is_clause_well_formed_ignoring_regions(tcx, param_env, clause))
++}
++
++fn check_associated_item_fully(tcx: TyCtxt<'_>, def_id: LocalDefId) -> Result<(), ErrorGuaranteed> {
+     let loc = Some(WellFormedLoc::Ty(def_id));
+     enter_wf_checking_ctxt(tcx, def_id, |wfcx| {
+         let item = tcx.associated_item(def_id);
 diff --git a/compiler/rustc_hir_analysis/src/lib.rs b/compiler/rustc_hir_analysis/src/lib.rs
 index dbbf0681..b85e2a50 100644
 --- a/compiler/rustc_hir_analysis/src/lib.rs
@@ -9708,6 +11108,188 @@ index dbbf0681..b85e2a50 100644
  
      tcx.par_hir_body_owners(|item_def_id| {
          let def_kind = tcx.def_kind(item_def_id);
+diff --git a/compiler/rustc_hir_typeck/src/coercion.rs b/compiler/rustc_hir_typeck/src/coercion.rs
+index c13e68fe..864226b8 100644
+--- a/compiler/rustc_hir_typeck/src/coercion.rs
++++ b/compiler/rustc_hir_typeck/src/coercion.rs
+@@ -54,6 +54,7 @@ use rustc_middle::ty::adjustment::{
+     PointerCoercion,
+ };
+ use rustc_middle::ty::error::TypeError;
++use rustc_middle::ty::fast_reject::SimplifiedType;
+ use rustc_middle::ty::{self, Ty, TyCtxt, TypeVisitableExt, Unnormalized};
+ use rustc_span::{BytePos, DUMMY_SP, Span, span_bug};
+ use rustc_trait_selection::infer::InferCtxtExt as _;
+@@ -61,7 +62,7 @@ use rustc_trait_selection::solve::inspect::{self, InferCtxtProofTreeExt, ProofTr
+ use rustc_trait_selection::solve::{Certainty, Goal, NoSolution};
+ use rustc_trait_selection::traits::query::evaluate_obligation::InferCtxtExt;
+ use rustc_trait_selection::traits::{
+-    self, ImplSource, NormalizeExt, ObligationCause, ObligationCauseCode, ObligationCtxt,
++    self, ImplSource, NormalizeExt, ObligationCause, ObligationCauseCode, ObligationCtxt, shortcuts,
+ };
+ use smallvec::{SmallVec, smallvec};
+ use tracing::{debug, instrument};
+@@ -271,14 +272,27 @@ impl<'f, 'tcx> Coerce<'f, 'tcx> {
+         // NOTE: this is wrapped in a `commit_if_ok` because it creates
+         // a "spurious" type variable, and we don't want to have that
+         // type variable in memory if the coercion fails.
+-        let unsize = self.commit_if_ok(|_| self.coerce_unsized(a, b));
+-        match unsize {
+-            Ok(_) => {
+-                debug!("coerce: unsize successful");
+-                return unsize;
++        if self.cannot_be_unsized(a, b) {
++            debug!("coerce: unsize not attempted");
++            if shortcuts::are_checked() {
++                let fails = shortcuts::compare("not unsized", || {
++                    self.probe(|_| self.coerce_unsized(a, b).is_err())
++                });
++                assert!(fails, "{a:?} => {b:?}");
++            }
++        } else {
++            if shortcuts::are_checked() {
++                shortcuts::not_taken("not unsized");
+             }
+-            Err(error) => {
+-                debug!(?error, "coerce: unsize failed");
++            let unsize = self.commit_if_ok(|_| self.coerce_unsized(a, b));
++            match unsize {
++                Ok(_) => {
++                    debug!("coerce: unsize successful");
++                    return unsize;
++                }
++                Err(error) => {
++                    debug!(?error, "coerce: unsize failed");
++                }
+             }
+         }
+ 
+@@ -823,6 +837,78 @@ impl<'f, 'tcx> Coerce<'f, 'tcx> {
+         Ok(())
+     }
+ 
++    /// Whether `coerce_unsized` is sure to fail, judging by the outermost types only.
++    ///
++    /// Almost all coercions are from `&T` to `&T`, or from one type to itself. Finding out that
++    /// there is nothing to unsize is much cheaper here than by selecting `CoerceUnsized` impls.
++    fn cannot_be_unsized(&self, source: Ty<'tcx>, target: Ty<'tcx>) -> bool {
++        let tcx = self.tcx;
++        if self.next_trait_solver() || self.disable_trait_solver_fast_paths() {
++            return false;
++        }
++        let lang_items = tcx.lang_items();
++        let (Some(unsize_did), Some(coerce_unsized_did)) =
++            (lang_items.unsize_trait(), lang_items.coerce_unsized_trait())
++        else {
++            return false;
++        };
++
++        let fails = match (source.kind(), target.kind()) {
++            // `coerce_unsized` gives up at once for these.
++            (ty::Infer(ty::TyVar(_)), _)
++            | (_, ty::Infer(ty::TyVar(_) | ty::IntVar(_) | ty::FloatVar(_)))
++            | (
++                _,
++                ty::Bool
++                | ty::Char
++                | ty::Int(_)
++                | ty::Uint(_)
++                | ty::Float(_)
++                | ty::Str
++                | ty::Array(..)
++                | ty::Slice(_)
++                | ty::Tuple(_)
++                | ty::FnPtr(..)
++                | ty::Never,
++            ) => return true,
++            // The impls for pointers all require `T: Unsize<U>` of their pointees.
++            (
++                &(ty::Ref(_, source, _) | ty::RawPtr(source, _)),
++                &(ty::Ref(_, target, _) | ty::RawPtr(target, _)),
++            ) => {
++                let source = self.shallow_resolve(source);
++                let target = self.shallow_resolve(target);
++                match (source.kind(), target.kind()) {
++                    (_, ty::Dynamic(..)) | (ty::Array(..), ty::Slice(_)) => false,
++                    // Ambiguous, in which case `coerce_unsized` gives up.
++                    (ty::Infer(ty::TyVar(_)), _) | (_, ty::Infer(ty::TyVar(_))) => true,
++                    (ty::Alias(..) | ty::Error(_), _) | (_, ty::Alias(..) | ty::Error(_)) => false,
++                    (ty::Adt(source, _), ty::Adt(target, _))
++                        if source.is_struct() && source == target =>
++                    {
++                        tcx.unsizing_params_for_adt(source.did()).is_empty()
++                    }
++                    _ => true,
++                }
++            }
++            // `Box`, `Rc`, `Pin`… have an impl.
++            (ty::Adt(def, _), _) => {
++                let impls = tcx.trait_impls_of(coerce_unsized_did);
++                impls.blanket_impls().is_empty()
++                    && !impls.non_blanket_impls().contains_key(&SimplifiedType::Adt(def.did()))
++            }
++            _ => false,
++        };
++
++        // Where-clauses can claim anything.
++        fails
++            && !self.fcx.param_env.caller_bounds().any(|clause| {
++                clause.as_trait_clause().is_some_and(|clause| {
++                    [unsize_did, coerce_unsized_did].contains(&clause.def_id())
++                })
++            })
++    }
++
+     /// Create an obligation for `ty: Unpin`, where .
+     fn unpin_obligation(
+         &self,
+diff --git a/compiler/rustc_hir_typeck/src/fn_ctxt/_impl.rs b/compiler/rustc_hir_typeck/src/fn_ctxt/_impl.rs
+index 15383cd8..7d8facb5 100644
+--- a/compiler/rustc_hir_typeck/src/fn_ctxt/_impl.rs
++++ b/compiler/rustc_hir_typeck/src/fn_ctxt/_impl.rs
+@@ -36,8 +36,10 @@ use rustc_span::def_id::LocalDefId;
+ use rustc_span::hygiene::DesugaringKind;
+ use rustc_span::{Span, bug, span_bug};
+ use rustc_trait_selection::error_reporting::infer::need_type_info::TypeAnnotationNeeded;
++use rustc_trait_selection::traits::query::type_op::direct::is_well_formed_ignoring_regions;
+ use rustc_trait_selection::traits::{
+     self, NormalizeExt, ObligationCauseCode, StructurallyNormalizeExt, TraitEngine,
++    check_proven_without_effect, shortcuts,
+ };
+ use tracing::{debug, instrument};
+ 
+@@ -655,12 +657,25 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+     ) {
+         // WF obligations never themselves fail, so no real need to give a detailed cause:
+         let cause = self.cause(span, code);
+-        self.register_predicate(traits::Obligation::new(
+-            self.tcx,
+-            cause,
+-            self.param_env,
+-            ty::ClauseKind::WellFormed(term),
+-        ));
++        let obligation = || {
++            traits::Obligation::new(
++                self.tcx,
++                cause,
++                self.param_env,
++                ty::ClauseKind::WellFormed(term),
++            )
++        };
++        if !self.next_trait_solver()
++            && !self.disable_trait_solver_fast_paths()
++            && shortcuts::are_allowed()
++            && is_well_formed_ignoring_regions(self.tcx, self.param_env, term)
++        {
++            if shortcuts::are_checked() {
++                check_proven_without_effect(self, &obligation(), "WF not registered");
++            }
++            return;
++        }
++        self.register_predicate(obligation());
+     }
+ 
+     /// Registers obligations that all `args` are well-formed.
 diff --git a/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs b/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs
 index b384a7bc..0d58ea1a 100644
 --- a/compiler/rustc_hir_typeck/src/fn_ctxt/checks.rs
@@ -9786,6 +11368,152 @@ index 3ce6c341..5acdc757 100644
                  };
                  self.require_break_cx(
                      BreakContextKind::Break,
+diff --git a/compiler/rustc_hir_typeck/src/op.rs b/compiler/rustc_hir_typeck/src/op.rs
+index 48a0ec75..41b2c416 100644
+--- a/compiler/rustc_hir_typeck/src/op.rs
++++ b/compiler/rustc_hir_typeck/src/op.rs
+@@ -15,7 +15,7 @@ use rustc_middle::ty::print::with_no_trimmed_paths;
+ use rustc_middle::ty::{self, IsSuggestable, Ty, TyCtxt, TypeVisitableExt};
+ use rustc_span::{Span, Spanned, Symbol, bug, sym};
+ use rustc_trait_selection::infer::InferCtxtExt;
+-use rustc_trait_selection::traits::{FulfillmentError, Obligation, ObligationCtxt};
++use rustc_trait_selection::traits::{FulfillmentError, Obligation, ObligationCtxt, shortcuts};
+ use tracing::debug;
+ 
+ use super::FnCtxt;
+@@ -222,6 +222,25 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+         };
+         let lhs_ty = self.deeply_resolve_ignoring_regions_with_obligations(lhs_ty);
+ 
++        if let Op::BinOp(binop) = op
++            && self.is_obviously_builtin_binop(binop, lhs_ty, rhs_expr)
++        {
++            let rhs_ty_var = self.next_ty_var(rhs_expr.span);
++            let rhs_ty = self.check_expr_coercible_to_type(rhs_expr, rhs_ty_var, Some(lhs_expr));
++            let rhs_ty = self.deeply_resolve_ignoring_regions_with_obligations(rhs_ty);
++            let return_ty = match BinOpCategory::from(binop.node) {
++                BinOpCategory::Shortcircuit | BinOpCategory::Comparison => self.tcx.types.bool,
++                BinOpCategory::Shift | BinOpCategory::Math | BinOpCategory::Bitwise => lhs_ty,
++            };
++            if shortcuts::are_checked() {
++                self.check_obviously_builtin_binop(binop, lhs_ty, rhs_ty, return_ty);
++            }
++            return (lhs_ty, rhs_ty, return_ty);
++        }
++        if shortcuts::are_checked() && matches!(op, Op::BinOp(_)) {
++            shortcuts::not_taken("builtin operator");
++        }
++
+         // N.B., as we have not yet type-checked the RHS, we don't have the
+         // type at hand. Make a variable to represent it. The whole reason
+         // for this indirection is so that, below, we can check the expr
+@@ -264,6 +283,97 @@ impl<'a, 'tcx> FnCtxt<'a, 'tcx> {
+         (lhs_ty, rhs_ty, return_ty)
+     }
+ 
++    /// Whether `lhs_ty <op> rhs_expr` is an operation between two numbers, two `bool`s or two
++    /// `char`s, which can be told before type-checking `rhs_expr` when it is a literal or a local.
++    ///
++    /// There is no need to look up the method of the operator trait in this case: it does not help
++    /// inferring anything more than `enforce_builtin_binop_types`, and it is forgotten by
++    /// `fix_scalar_builtin_expr` anyway.
++    fn is_obviously_builtin_binop(
++        &self,
++        op: BinOp,
++        lhs_ty: Ty<'tcx>,
++        rhs_expr: &'tcx Expr<'tcx>,
++    ) -> bool {
++        if !lhs_ty.is_primitive() && !lhs_ty.is_bool() && !lhs_ty.is_char() {
++            return false;
++        }
++        if self.next_trait_solver()
++            // The call to the operator trait has to be allowed in const contexts.
++            || shortcuts::is_feature_enabled(self.tcx, sym::const_trait_impl)
++            // The impls for primitive types may be missing.
++            || shortcuts::is_feature_enabled(self.tcx, sym::no_core)
++            || lang_item_for_binop(self.tcx, Op::BinOp(op)).1.is_none()
++        {
++            return false;
++        }
++        let category = BinOpCategory::from(op.node);
++        match rhs_expr.kind {
++            ExprKind::Lit(lit) => match lit.node {
++                ast::LitKind::Int(_, ast::LitIntType::Unsuffixed) => lhs_ty.is_integral(),
++                ast::LitKind::Float(_, ast::LitFloatType::Unsuffixed) => {
++                    lhs_ty.is_floating_point()
++                        && matches!(category, BinOpCategory::Math | BinOpCategory::Comparison)
++                }
++                ast::LitKind::Char(_) => lhs_ty.is_char() && category == BinOpCategory::Comparison,
++                ast::LitKind::Bool(_) => {
++                    lhs_ty.is_bool()
++                        && matches!(category, BinOpCategory::Bitwise | BinOpCategory::Comparison)
++                }
++                _ => false,
++            },
++            ExprKind::Path(hir::QPath::Resolved(None, path)) => {
++                if let hir::def::Res::Local(local) = path.res
++                    && let Some(&rhs_ty) = self.locals.borrow().get(&local)
++                {
++                    self.shallow_resolve(rhs_ty) == lhs_ty
++                        && is_builtin_binop(lhs_ty, lhs_ty, category)
++                } else {
++                    false
++                }
++            }
++            _ => false,
++        }
++    }
++
++    /// Checks that the operator trait would have given the same result.
++    #[cold]
++    fn check_obviously_builtin_binop(
++        &self,
++        op: BinOp,
++        lhs_ty: Ty<'tcx>,
++        rhs_ty: Ty<'tcx>,
++        return_ty: Ty<'tcx>,
++    ) {
++        // The type an unsuffixed literal ends up having.
++        let rhs_ty = match rhs_ty.kind() {
++            ty::Infer(_) if BinOpCategory::from(op.node) == BinOpCategory::Shift => {
++                self.tcx.types.i32
++            }
++            ty::Infer(_) => lhs_ty,
++            _ => rhs_ty,
++        };
++        shortcuts::compare("builtin operator", || {
++            self.probe(|_| {
++                let (opname, trait_did) = lang_item_for_binop(self.tcx, Op::BinOp(op));
++                let method = self.lookup_method_for_operator(
++                    self.misc(op.span),
++                    opname,
++                    trait_did.unwrap(),
++                    lhs_ty,
++                    Some(rhs_ty),
++                    TreatNotYetDefinedOpaques::AsInfer,
++                );
++                let ocx = ObligationCtxt::new(self);
++                let method = ocx.register_infer_ok_obligations(method.unwrap());
++                let errors = ocx.evaluate_obligations_error_on_ambiguity();
++                assert!(errors.no_errors(), "{lhs_ty} {op:?} {rhs_ty}: {errors:?}");
++                let output = self.deeply_resolve_ignoring_regions(method.sig.output());
++                assert_eq!(output, return_ty, "{lhs_ty} {op:?} {rhs_ty}");
++            })
++        });
++    }
++
+     fn overloaded_binop_ret_ty(
+         &self,
+         expr: &'tcx Expr<'tcx>,
+@@ -1222,7 +1332,7 @@ pub(crate) fn contains_let_in_chain(expr: &Expr<'_>) -> bool {
+ 
+ // Binary operator categories. These categories summarize the behavior
+ // with respect to the builtin operations supported.
+-#[derive(Clone, Copy)]
++#[derive(Clone, Copy, PartialEq, Eq)]
+ enum BinOpCategory {
+     /// &&, || -- cannot be overridden
+     Shortcircuit,
 diff --git a/compiler/rustc_incremental/src/lib.rs b/compiler/rustc_incremental/src/lib.rs
 index b5470d22..fb89f972 100644
 --- a/compiler/rustc_incremental/src/lib.rs
@@ -10217,6 +11945,141 @@ index 46f47d6c..ca9ae404 100644
                  });
              },
          );
+diff --git a/compiler/rustc_infer/src/infer/canonical/query_response.rs b/compiler/rustc_infer/src/infer/canonical/query_response.rs
+index 3a245a5b..72a68995 100644
+--- a/compiler/rustc_infer/src/infer/canonical/query_response.rs
++++ b/compiler/rustc_infer/src/infer/canonical/query_response.rs
+@@ -13,8 +13,11 @@ use std::iter;
+ use rustc_index::{Idx, IndexVec};
+ use rustc_middle::arena::ArenaAllocatable;
+ use rustc_middle::infer::canonical::{CanonicalVarKind, QueryRegionConstraint};
+-use rustc_middle::ty::{self, BoundVar, GenericArg, GenericArgKind, Ty, TyCtxt, TypeFoldable};
++use rustc_middle::ty::{
++    self, BoundVar, GenericArg, GenericArgKind, Ty, TyCtxt, TypeFoldable, TypeVisitableExt,
++};
+ use rustc_span::bug;
++use smallvec::{SmallVec, smallvec};
+ use tracing::{debug, instrument};
+ 
+ use crate::infer::canonical::instantiate::{CanonicalExt, instantiate_value};
+@@ -353,6 +356,117 @@ impl<'tcx> InferCtxt<'tcx> {
+         Ok(InferOk { value: user_result, obligations })
+     }
+ 
++    /// `true` when no region constraint, obligation or assumption is waiting to be scraped
++    /// out of this inference context, and no snapshot is open.
++    pub fn no_region_leftovers(&self) -> bool {
++        if self.in_snapshot() {
++            return false;
++        }
++        let mut inner = self.inner.borrow_mut();
++        inner.region_obligations.is_empty()
++            && inner.region_assumptions.is_empty()
++            && inner.unwrap_region_constraints().is_reset()
++    }
++
++    /// Same result as `instantiate_nll_query_response_and_region_obligations` for the common case
++    /// where the response names every one of its variables after an input of the query: nothing
++    /// has to be created or unified in the inference context, so there is nothing to undo, nothing
++    /// to prove and nothing to scrape afterwards.
++    ///
++    /// Returns `None`, with `output_query_region_constraints` untouched, in all other cases.
++    pub fn apply_nll_query_response_directly<R>(
++        &self,
++        cause: &ObligationCause<'tcx>,
++        original_values: &OriginalQueryValues<'tcx>,
++        query_response: &Canonical<'tcx, QueryResponse<'tcx, R>>,
++        output_query_region_constraints: &mut QueryRegionConstraints<'tcx>,
++    ) -> Option<R>
++    where
++        R: Debug + TypeFoldable<TyCtxt<'tcx>>,
++    {
++        let response = &query_response.value;
++        let var_kinds = query_response.var_kinds;
++        if !response.opaque_types.is_empty()
++            || query_response.max_universe.as_usize() >= original_values.universe_map.len()
++            || var_kinds.iter().any(|kind| kind.universe() != ty::UniverseIndex::ROOT)
++            || original_values.var_values.len() != response.var_values.len()
++        {
++            return None;
++        }
++
++        // The variable of the response each input was given.
++        let bound_var = |value: GenericArg<'tcx>| match value.kind() {
++            GenericArgKind::Type(ty) => match *ty.kind() {
++                // See `query_response_instantiation_guess` for why type variables are left out.
++                ty::Bound(ty::BoundVarIndexKind::Canonical, b)
++                    if !matches!(var_kinds[b.var.as_usize()], CanonicalVarKind::Ty { .. }) =>
++                {
++                    Some(b.var)
++                }
++                _ => None,
++            },
++            GenericArgKind::Lifetime(re) => match re.kind() {
++                ty::ReBound(ty::BoundVarIndexKind::Canonical, b) => Some(b.var),
++                _ => None,
++            },
++            GenericArgKind::Const(ct) => match ct.kind() {
++                ty::ConstKind::Bound(ty::BoundVarIndexKind::Canonical, b) => Some(b.var),
++                _ => None,
++            },
++        };
++
++        let mut values: SmallVec<[Option<GenericArg<'tcx>>; 8]> = smallvec![None; var_kinds.len()];
++        for (&original, result) in iter::zip(&original_values.var_values, &response.var_values) {
++            values[bound_var(result)?.as_usize()] = Some(original);
++        }
++        let values: SmallVec<[GenericArg<'tcx>; 8]> = values.into_iter().collect::<Option<_>>()?;
++
++        // Two inputs the query found to be equal: only regions can be equated without unifying.
++        let equal = || {
++            iter::zip(&original_values.var_values, &response.var_values).filter_map(
++                |(&original, result)| {
++                    let value = values[bound_var(result).unwrap().as_usize()];
++                    (original != value).then_some((original, value))
++                },
++            )
++        };
++        if equal().any(|(original, _)| original.as_region().is_none()) {
++            return None;
++        }
++        let constraint_category = cause.to_constraint_category();
++        output_query_region_constraints.constraints.extend(equal().map(|(original, value)| {
++            QueryRegionConstraint {
++                constraint: ty::RegionEqPredicate(original.expect_region(), value.expect_region())
++                    .into(),
++                category: constraint_category,
++                visible_for_leak_check: ty::VisibleForLeakCheck::Yes,
++            }
++        }));
++
++        let value = response.value.clone();
++        if response.region_constraints.is_empty()
++            && !value.has_type_flags(ty::TypeFlags::HAS_CANONICAL_BOUND)
++        {
++            return Some(value);
++        }
++
++        let result_args = CanonicalVarValues { var_values: self.tcx.mk_args(&values) };
++        output_query_region_constraints.constraints.extend(
++            response.region_constraints.constraints.iter().filter_map(|&r_c| {
++                let r_c = instantiate_value(self.tcx, &result_args, r_c);
++                if r_c.constraint.is_trivial() { None } else { Some(r_c) }
++            }),
++        );
++        output_query_region_constraints.assumptions.extend(
++            response
++                .region_constraints
++                .assumptions
++                .iter()
++                .map(|&r_c| instantiate_value(self.tcx, &result_args, r_c)),
++        );
++        Some(instantiate_value(self.tcx, &result_args, value))
++    }
++
+     /// Given the original values and the (canonicalized) result from
+     /// computing a query, returns an instantiation that can be applied
+     /// to the query result to convert the result back into the
 diff --git a/compiler/rustc_infer/src/infer/mod.rs b/compiler/rustc_infer/src/infer/mod.rs
 index 267c3665..bbc5e7a5 100644
 --- a/compiler/rustc_infer/src/infer/mod.rs
@@ -10233,6 +12096,34 @@ index 267c3665..bbc5e7a5 100644
          let mut inner = self.inner.borrow_mut();
          let opaque_type_storage = &mut inner.opaque_type_storage;
  
+diff --git a/compiler/rustc_infer/src/infer/region_constraints/mod.rs b/compiler/rustc_infer/src/infer/region_constraints/mod.rs
+index befa7537..a05610c2 100644
+--- a/compiler/rustc_infer/src/infer/region_constraints/mod.rs
++++ b/compiler/rustc_infer/src/infer/region_constraints/mod.rs
+@@ -421,6 +421,23 @@ impl<'tcx> RegionConstraintCollector<'_, 'tcx> {
+         data
+     }
+ 
++    /// `true` when `take_and_reset_data` would neither return nor reset anything.
++    pub fn is_reset(&self) -> bool {
++        let RegionConstraintStorage {
++            var_infos: _,
++            data: RegionConstraintData { constraints, verifys },
++            lubs,
++            glbs,
++            unification_table: _,
++            any_unifications,
++        } = &*self.storage;
++        constraints.is_empty()
++            && verifys.is_empty()
++            && lubs.is_empty()
++            && glbs.is_empty()
++            && !any_unifications
++    }
++
+     pub fn data(&self) -> &RegionConstraintData<'tcx> {
+         &self.storage.data
+     }
 diff --git a/compiler/rustc_interface/src/hybrid.rs b/compiler/rustc_interface/src/hybrid.rs
 new file mode 100644
 index 00000000..13dce019
@@ -26191,8 +28082,54 @@ index e62ad428..6fe0b437 100644
      }
  }
  
+diff --git a/compiler/rustc_trait_selection/src/infer.rs b/compiler/rustc_trait_selection/src/infer.rs
+index 7e1ad323..97adad40 100644
+--- a/compiler/rustc_trait_selection/src/infer.rs
++++ b/compiler/rustc_trait_selection/src/infer.rs
+@@ -10,13 +10,13 @@ use rustc_middle::infer::canonical::{
+     Canonical, CanonicalQueryInput, CanonicalQueryResponse, QueryResponse,
+ };
+ use rustc_middle::traits::query::NoSolution;
+-use rustc_middle::ty::{self, GenericArg, Ty, TyCtxt, TypeFoldable, Upcast};
+-use rustc_span::DUMMY_SP;
++use rustc_middle::ty::{self, GenericArg, Ty, TyCtxt, TypeFoldable, TypeVisitableExt, Upcast};
++use rustc_span::{DUMMY_SP, sym};
+ use tracing::instrument;
+ 
+ use crate::infer::at::ToTrace;
+ use crate::traits::query::evaluate_obligation::InferCtxtExt as _;
+-use crate::traits::{self, Obligation, ObligationCause, ObligationCtxt};
++use crate::traits::{self, Obligation, ObligationCause, ObligationCtxt, shortcuts};
+ 
+ #[extension(pub trait InferCtxtExt<'tcx>)]
+ impl<'tcx> InferCtxt<'tcx> {
+@@ -32,6 +32,24 @@ impl<'tcx> InferCtxt<'tcx> {
+ 
+     fn type_is_copy_modulo_regions(&self, param_env: ty::ParamEnv<'tcx>, ty: Ty<'tcx>) -> bool {
+         let ty = self.deeply_resolve_ignoring_regions(ty);
++        // This is asked for each operand of the MIR. Do not even intern a predicate for numbers and
++        // references, as in `TyCtxt::type_is_copy_modulo_regions`. But `{integer}: Copy` is still
++        // ambiguous, which matters when there are errors: the integer may never get a type.
++        if ty.is_trivially_pure_clone_copy()
++            && !ty.has_non_region_infer()
++            && !ty.references_error()
++            && !shortcuts::is_feature_enabled(self.tcx, sym::no_core)
++            && !self.disable_trait_solver_fast_paths()
++            && shortcuts::are_allowed()
++        {
++            if shortcuts::are_checked() {
++                let full = shortcuts::compare("trivially Copy", || {
++                    self.type_is_copy_modulo_regions(param_env, ty)
++                });
++                assert!(full, "{ty}");
++            }
++            return true;
++        }
+         let copy_def_id = self.tcx.require_lang_item(LangItem::Copy, DUMMY_SP);
+         traits::type_known_to_meet_bound_modulo_regions(self, param_env, ty, copy_def_id)
+     }
 diff --git a/compiler/rustc_trait_selection/src/traits/fulfill.rs b/compiler/rustc_trait_selection/src/traits/fulfill.rs
-index aae323ae..2ba9b945 100644
+index aae323ae..dd77c8c4 100644
 --- a/compiler/rustc_trait_selection/src/traits/fulfill.rs
 +++ b/compiler/rustc_trait_selection/src/traits/fulfill.rs
 @@ -26,7 +26,7 @@ use super::effects::{self, HostEffectObligation};
@@ -26204,7 +28141,178 @@ index aae323ae..2ba9b945 100644
      ScrubbedTraitError, const_evaluatable, wf,
  };
  use crate::error_reporting::InferCtxtErrorExt;
-@@ -876,7 +876,7 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+@@ -34,7 +34,8 @@ use crate::infer::InferCtxt;
+ use crate::traits::normalize::normalize_with_depth_to;
+ use crate::traits::project::{PolyProjectionObligation, ProjectionCacheKeyExt as _};
+ use crate::traits::query::evaluate_obligation::InferCtxtExt;
+-use crate::traits::{EvaluateConstErr, sizedness_fast_path};
++use crate::traits::query::type_op::direct;
++use crate::traits::{EvaluateConstErr, ObligationCtxt, shortcuts, sizedness_fast_path};
+ 
+ pub(crate) type PendingPredicateObligations<'tcx> = ThinVec<PendingPredicateObligation<'tcx>>;
+ 
+@@ -150,6 +151,13 @@ where
+ 
+         debug!(?obligation, "register_predicate_obligation");
+ 
++        // `process_obligation` would do the same. These are more than half of the obligations.
++        if !infcx.disable_trait_solver_fast_paths()
++            && sizedness_fast_path(infcx.tcx, obligation.predicate, obligation.param_env)
++        {
++            return;
++        }
++
+         self.predicates
+             .register_obligation(PendingPredicateObligation { obligation, stalled_on: vec![] });
+     }
+@@ -281,11 +289,35 @@ struct FulfillProcessor<'a, 'tcx> {
+     selcx: SelectionContext<'a, 'tcx>,
+ }
+ 
++/// Checks that proving `obligation` in full succeeds, without inferring nor requiring anything.
++#[cold]
++pub fn check_proven_without_effect<'tcx>(
++    infcx: &InferCtxt<'tcx>,
++    obligation: &PredicateObligation<'tcx>,
++    shortcut: &'static str,
++) {
++    shortcuts::compare(shortcut, || {
++        infcx.probe(|snapshot| {
++            let num_region_obligations = infcx.num_registered_region_obligations();
++            let ocx = ObligationCtxt::new(infcx);
++            ocx.register_obligation(obligation.clone());
++            let errors = ocx.evaluate_obligations_error_on_ambiguity();
++            assert!(errors.no_errors(), "{shortcut}: {obligation:#?} {errors:#?}");
++            assert!(!infcx.region_constraints_added_in_snapshot(snapshot), "{obligation:#?}");
++            assert_eq!(infcx.num_registered_region_obligations(), num_region_obligations);
++        })
++    });
++}
++
+ fn mk_pending<'tcx>(
++    infcx: &InferCtxt<'tcx>,
+     parent: &PredicateObligation<'tcx>,
+     os: PredicateObligations<'tcx>,
+ ) -> PendingPredicateObligations<'tcx> {
++    let fast_paths = !infcx.disable_trait_solver_fast_paths();
+     os.into_iter()
++        // Same as in `register_predicate_obligation`.
++        .filter(|o| !fast_paths || !sizedness_fast_path(infcx.tcx, o.predicate, o.param_env))
+         .map(|mut o| {
+             o.set_depth_from_parent(parent.recursion_depth);
+             PendingPredicateObligation { obligation: o, stalled_on: vec![] }
+@@ -414,7 +446,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+             );
+             if predicate != obligation.predicate {
+                 obligations.push(obligation.with(infcx.tcx, predicate));
+-                return ProcessResult::Changed(mk_pending(obligation, obligations));
++                return ProcessResult::Changed(mk_pending(infcx, obligation, obligations));
+             }
+         }
+         let binder = obligation.predicate.kind();
+@@ -458,7 +490,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                     let mut obligations = PredicateObligations::with_capacity(1);
+                     obligations.push(obligation.with(infcx.tcx, pred));
+ 
+-                    ProcessResult::Changed(mk_pending(obligation, obligations))
++                    ProcessResult::Changed(mk_pending(infcx, obligation, obligations))
+                 }
+                 ty::PredicateKind::Ambiguous => ProcessResult::Unchanged,
+                 ty::PredicateKind::NormalizesTo(..) => {
+@@ -564,6 +596,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                         // `lhs + rhs`.
+                         ty::ConstKind::Expr(_) => {
+                             return ProcessResult::Changed(mk_pending(
++                                infcx,
+                                 obligation,
+                                 PredicateObligations::new(),
+                             ));
+@@ -584,6 +617,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                         ty,
+                     ) {
+                         Ok(inf_ok) => ProcessResult::Changed(mk_pending(
++                            infcx,
+                             obligation,
+                             inf_ok.into_obligations(),
+                         )),
+@@ -611,6 +645,25 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                         return ProcessResult::Changed(thin_vec![]);
+                     }
+ 
++                    if !infcx.considering_regions
++                        && !infcx.disable_trait_solver_fast_paths()
++                        && shortcuts::are_allowed()
++                    {
++                        if direct::is_well_formed_ignoring_regions(
++                            infcx.tcx,
++                            obligation.param_env,
++                            term,
++                        ) {
++                            if shortcuts::are_checked() {
++                                check_proven_without_effect(infcx, obligation, "WF in typeck");
++                            }
++                            return ProcessResult::Changed(thin_vec![]);
++                        }
++                        if shortcuts::are_checked() {
++                            shortcuts::not_taken("WF in typeck");
++                        }
++                    }
++
+                     match wf::obligations(
+                         self.selcx.infcx,
+                         obligation.param_env,
+@@ -625,7 +678,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                             ];
+                             ProcessResult::Unchanged
+                         }
+-                        Some(os) => ProcessResult::Changed(mk_pending(obligation, os)),
++                        Some(os) => ProcessResult::Changed(mk_pending(infcx, obligation, os)),
+                     }
+                 }
+ 
+@@ -642,7 +695,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                             ProcessResult::Unchanged
+                         }
+                         Ok(Ok(ok)) => {
+-                            ProcessResult::Changed(mk_pending(obligation, ok.obligations))
++                            ProcessResult::Changed(mk_pending(infcx, obligation, ok.obligations))
+                         }
+                         Ok(Err(err)) => {
+                             let expected_found = if subtype.a_is_expected {
+@@ -668,7 +721,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                             ProcessResult::Unchanged
+                         }
+                         Ok(Ok(ok)) => {
+-                            ProcessResult::Changed(mk_pending(obligation, ok.obligations))
++                            ProcessResult::Changed(mk_pending(infcx, obligation, ok.obligations))
+                         }
+                         Ok(Err(err)) => {
+                             let expected_found = ExpectedFound::new(coerce.b, coerce.a);
+@@ -737,6 +790,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                                     )
+                                 {
+                                     return ProcessResult::Changed(mk_pending(
++                                        infcx,
+                                         obligation,
+                                         new_obligations.into_obligations(),
+                                     ));
+@@ -751,6 +805,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                                     .eq(DefineOpaqueTypes::Yes, c1, c2)
+                                 {
+                                     return ProcessResult::Changed(mk_pending(
++                                        infcx,
+                                         obligation,
+                                         new_obligations.into_obligations(),
+                                     ));
+@@ -796,6 +851,7 @@ impl<'a, 'tcx> ObligationProcessor for FulfillProcessor<'a, 'tcx> {
+                                 c2,
+                             ) {
+                                 Ok(inf_ok) => ProcessResult::Changed(mk_pending(
++                                    infcx,
+                                     obligation,
+                                     inf_ok.into_obligations(),
+                                 )),
+@@ -876,7 +932,7 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
          if obligation.predicate.is_global() && !self.selcx.typing_mode().is_coherence() {
              // no type variables present, can use evaluation for better caching.
              // FIXME: consider caching errors too.
@@ -26213,7 +28321,39 @@ index aae323ae..2ba9b945 100644
                  debug!(
                      "selecting trait at depth {} evaluated to holds",
                      obligation.recursion_depth
-@@ -930,19 +930,19 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+@@ -885,10 +941,30 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+             }
+         }
+ 
++        // Selection would pick this very bound, and confirming it gives nothing to prove.
++        if !self.selcx.typing_mode().is_coherence()
++            && !infcx.disable_trait_solver_fast_paths()
++            && shortcuts::are_allowed()
++            && trait_obligation.predicate.skip_binder().polarity == ty::ClausePolarity::Positive
++            && !obligation.predicate.has_aliases()
++            && !obligation.predicate.has_non_region_infer()
++            && let Some(clause) = obligation.predicate.as_clause()
++            && direct::is_caller_bound(infcx.tcx, obligation.param_env, clause)
++        {
++            if shortcuts::are_checked() {
++                check_proven_without_effect(infcx, obligation, "caller bound");
++            }
++            return ProcessResult::Changed(Default::default());
++        }
++
+         match self.selcx.poly_select(&trait_obligation) {
+             Ok(Some(impl_source)) => {
+                 debug!("selecting trait at depth {} yielded Ok(Some)", obligation.recursion_depth);
+-                ProcessResult::Changed(mk_pending(obligation, impl_source.nested_obligations()))
++                ProcessResult::Changed(mk_pending(
++                    infcx,
++                    obligation,
++                    impl_source.nested_obligations(),
++                ))
+             }
+             Ok(None) => {
+                 debug!("selecting trait at depth {} yielded Ok(None)", obligation.recursion_depth);
+@@ -930,19 +1006,19 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
          if obligation.predicate.is_global() && !self.selcx.typing_mode().is_coherence() {
              // no type variables present, can use evaluation for better caching.
              // FIXME: consider caching errors too.
@@ -26236,11 +28376,244 @@ index aae323ae..2ba9b945 100644
                  }
                  return ProcessResult::Changed(Default::default());
              } else {
+@@ -952,7 +1028,7 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+ 
+         match project::poly_project_and_unify_term(&mut self.selcx, &project_obligation) {
+             ProjectAndUnifyResult::Holds(os) if os.is_empty() => {
+-                ProcessResult::Changed(mk_pending(obligation, os))
++                ProcessResult::Changed(mk_pending(infcx, obligation, os))
+             }
+             ProjectAndUnifyResult::Holds(os) => {
+                 let input_projection_term = infcx
+@@ -979,7 +1055,7 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+                     // Since at this point the code will not compile, error immediately.
+                     ProcessResult::Error(FulfillmentErrorCode::Ambiguity { overflow: None })
+                 } else {
+-                    ProcessResult::Changed(mk_pending(obligation, os))
++                    ProcessResult::Changed(mk_pending(infcx, obligation, os))
+                 }
+             }
+             ProjectAndUnifyResult::FailedNormalization => {
+@@ -995,7 +1071,7 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+                 let mut obligations = PredicateObligations::with_capacity(1);
+                 obligations.push(project_obligation.with(tcx, project_obligation.predicate));
+ 
+-                ProcessResult::Changed(mk_pending(obligation, obligations))
++                ProcessResult::Changed(mk_pending(infcx, obligation, obligations))
+             }
+             ProjectAndUnifyResult::MismatchedProjectionTypes(e) => {
+                 ProcessResult::Error(FulfillmentErrorCode::Project(e))
+@@ -1010,7 +1086,7 @@ impl<'a, 'tcx> FulfillProcessor<'a, 'tcx> {
+         stalled_on: &mut Vec<TyOrConstInferVar>,
+     ) -> ProcessResult<PendingPredicateObligation<'tcx>, FulfillmentErrorCode<'tcx>> {
+         match effects::evaluate_host_effect_obligation(&mut self.selcx, &host_obligation) {
+-            Ok(nested) => ProcessResult::Changed(mk_pending(obligation, nested)),
++            Ok(nested) => ProcessResult::Changed(mk_pending(self.selcx.infcx, obligation, nested)),
+             Err(effects::EvaluationFailure::Ambiguous) => {
+                 stalled_on.clear();
+                 stalled_on.extend(args_infer_vars(
+diff --git a/compiler/rustc_trait_selection/src/traits/implied_outlives_bounds.rs b/compiler/rustc_trait_selection/src/traits/implied_outlives_bounds.rs
+index 286de7be..0f2960b6 100644
+--- a/compiler/rustc_trait_selection/src/traits/implied_outlives_bounds.rs
++++ b/compiler/rustc_trait_selection/src/traits/implied_outlives_bounds.rs
+@@ -1,7 +1,9 @@
+ use std::ops::ControlFlow;
+ 
+-use rustc_infer::infer::TypeOutlivesConstraint;
+-use rustc_infer::infer::canonical::{CanonicalQueryInput, CanonicalQueryResponse};
++use rustc_infer::infer::canonical::{
++    CanonicalQueryInput, CanonicalQueryResponse, QueryRegionConstraints,
++};
++use rustc_infer::infer::{InferCtxt, TypeOutlivesConstraint};
+ use rustc_infer::traits::query::OutlivesBound;
+ use rustc_infer::traits::query::type_op::ImpliedOutlivesBounds;
+ use rustc_middle::traits::ObligationCause;
+@@ -12,7 +14,7 @@ use rustc_span::{DUMMY_SP, Span, sym};
+ use smallvec::{SmallVec, smallvec};
+ 
+ use crate::traits::query::NoSolution;
+-use crate::traits::query::type_op::QueryTypeOp;
++use crate::traits::query::type_op::{QueryTypeOp, direct};
+ use crate::traits::{ObligationCtxt, wf};
+ 
+ // FIXME(#160491): Remove this once the new implied bounds impl is through FCP.
+@@ -33,6 +35,35 @@ impl<'tcx> QueryTypeOp<'tcx> for ImpliedOutlivesBounds<'tcx> {
+         }
+     }
+ 
++    fn try_direct(
++        infcx: &InferCtxt<'tcx>,
++        key: &ParamEnvAnd<'tcx, Self>,
++        _region_constraints: &mut QueryRegionConstraints<'tcx>,
++    ) -> Option<Self::QueryResponse> {
++        let tcx = infcx.tcx;
++        let ty = key.value.ty;
++        let requirements = direct::outlives_requirements(tcx, ty)?;
++        if ty.visit_with(&mut ContainsBevyParamSet { tcx }).is_break() {
++            return None;
++        }
++        let mut outlives_bounds = vec![];
++        for ty::OutlivesClause(sup, sub_region) in requirements {
++            match sup.kind() {
++                ty::GenericArgKind::Lifetime(r) => {
++                    outlives_bounds.push(OutlivesBound::RegionSubRegion(sub_region, r));
++                }
++                ty::GenericArgKind::Type(ty) => {
++                    let mut components = smallvec![];
++                    push_outlives_components(tcx, ty, &mut components);
++                    outlives_bounds
++                        .extend(implied_bounds_from_components(tcx, sub_region, components));
++                }
++                ty::GenericArgKind::Const(_) => unreachable!(),
++            }
++        }
++        Some(outlives_bounds)
++    }
++
+     fn perform_query(
+         tcx: TyCtxt<'tcx>,
+         canonicalized: CanonicalQueryInput<'tcx, ParamEnvAnd<'tcx, Self>>,
+diff --git a/compiler/rustc_trait_selection/src/traits/listed_impls.rs b/compiler/rustc_trait_selection/src/traits/listed_impls.rs
+new file mode 100644
+index 00000000..421129a3
+--- /dev/null
++++ b/compiler/rustc_trait_selection/src/traits/listed_impls.rs
+@@ -0,0 +1,103 @@
++//! Answering `T: Trait` by only looking at the list of the impls of the trait.
++//!
++//! Type checking asks millions of times whether `String: Copy`, `u32: Copy` or `Global: Allocator`
++//! holds. The first one cannot, as there is no impl of `Copy` for any `String`. The other ones do,
++//! because of an impl without any parameter or condition. In both cases there is no need to go
++//! through a canonical query and candidate selection.
++
++use rustc_attr_ir::lang_items::LangItem;
++use rustc_middle::ty::fast_reject::{TreatParams, simplify_type};
++use rustc_middle::ty::{self, TyCtxt, TypeFlags, TypeVisitableExt};
++
++/// Whether `clause` holds, or `None` if this is not obvious.
++///
++/// When it holds, this requires nothing of regions. This must not be used during coherence, where
++/// impls may be missing from the list.
++pub fn holds<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    param_env: ty::ParamEnv<'tcx>,
++    clause: ty::PolyTraitClause<'tcx>,
++) -> Option<bool> {
++    let clause = clause.no_bound_vars()?;
++    let trait_ref = clause.trait_ref;
++    let self_ty = trait_ref.self_ty();
++    // The types some candidate may exist for which is neither an impl nor a where-clause are left
++    // out: closures, function pointers, tuples, trait objects…
++    if !matches!(
++        self_ty.kind(),
++        ty::Adt(..)
++            | ty::Bool
++            | ty::Char
++            | ty::Int(_)
++            | ty::Uint(_)
++            | ty::Float(_)
++            | ty::Str
++            | ty::Slice(_)
++            | ty::Ref(..)
++            | ty::RawPtr(..)
++    ) || clause.polarity != ty::ClausePolarity::Positive
++        || trait_ref.has_type_flags(TypeFlags::HAS_ALIAS | TypeFlags::HAS_ERROR)
++    {
++        return None;
++    }
++
++    // The same goes for traits: the other lang items may have built-in rules.
++    match tcx.as_lang_item(trait_ref.def_id) {
++        None
++        | Some(
++            LangItem::Copy
++            | LangItem::Clone
++            | LangItem::Deref
++            | LangItem::DerefMut
++            | LangItem::Add
++            | LangItem::Sub
++            | LangItem::Mul
++            | LangItem::Div
++            | LangItem::Rem
++            | LangItem::Neg
++            | LangItem::Not
++            | LangItem::Index
++            | LangItem::IndexMut
++            | LangItem::PartialEq
++            | LangItem::PartialOrd,
++        ) => {}
++        Some(_) => return None,
++    }
++    if tcx.trait_is_auto(trait_ref.def_id) || tcx.is_trait_alias(trait_ref.def_id) {
++        return None;
++    }
++
++    // Where-clauses about something else than a parameter could apply to anything.
++    let may_be_assumed = param_env.caller_bounds().any(|bound| {
++        bound.as_trait_clause().is_some_and(|bound| {
++            bound.def_id() == trait_ref.def_id
++                && !matches!(bound.self_ty().skip_binder().kind(), ty::Param(_))
++        })
++    });
++    if may_be_assumed {
++        return None;
++    }
++
++    let impls = tcx.trait_impls_of(trait_ref.def_id);
++    if !impls.blanket_impls().is_empty() {
++        return None;
++    }
++    let simplified = simplify_type(tcx, self_ty, TreatParams::InstantiateWithInfer)?;
++    match impls.non_blanket_impls().get(&simplified).map_or(&[][..], |impls| &impls[..]) {
++        [] => Some(false),
++        // Without generics, the simplified type is the type, unless it is a pointer or a slice.
++        &[impl_def_id]
++            if trait_ref.args.len() == 1
++                && match self_ty.kind() {
++                    ty::Adt(_, args) => args.is_empty(),
++                    _ => self_ty.is_primitive(),
++                }
++                && tcx.impl_polarity(impl_def_id) == ty::ImplPolarity::Positive
++                && tcx.generics_of(impl_def_id).is_own_empty()
++                && tcx.clauses_of(impl_def_id).clauses.is_empty() =>
++        {
++            Some(true)
++        }
++        _ => None,
++    }
++}
 diff --git a/compiler/rustc_trait_selection/src/traits/mod.rs b/compiler/rustc_trait_selection/src/traits/mod.rs
-index 8ad7fd4a..20babbf3 100644
+index 8ad7fd4a..eebaa122 100644
 --- a/compiler/rustc_trait_selection/src/traits/mod.rs
 +++ b/compiler/rustc_trait_selection/src/traits/mod.rs
-@@ -839,12 +839,34 @@ fn replace_param_and_infer_args_with_placeholder<'tcx>(
+@@ -10,6 +10,7 @@ pub mod effects;
+ mod engine;
+ mod fulfill;
+ pub mod implied_outlives_bounds;
++pub mod listed_impls;
+ pub mod misc;
+ pub mod normalize;
+ pub mod outlives_bounds;
+@@ -17,6 +18,7 @@ pub mod outlives_for_liveness;
+ pub mod project;
+ pub mod query;
+ pub mod select;
++pub mod shortcuts;
+ pub mod specialize;
+ mod structural_normalize;
+ pub mod util;
+@@ -51,7 +53,9 @@ pub use self::dyn_compatibility::{
+     hir_ty_lowering_dyn_compatibility_violations, is_vtable_safe_method,
+ };
+ pub use self::engine::{FulfillmentEngine, ObligationCtxt};
+-pub use self::fulfill::{FulfillmentContext, OldSolverError, PendingPredicateObligation};
++pub use self::fulfill::{
++    FulfillmentContext, OldSolverError, PendingPredicateObligation, check_proven_without_effect,
++};
+ pub use self::normalize::NormalizeExt;
+ pub use self::project::{normalize_inherent_projection, normalize_projection_term};
+ pub use self::select::{
+@@ -839,12 +843,34 @@ fn replace_param_and_infer_args_with_placeholder<'tcx>(
      args.fold_with(&mut ReplaceParamAndInferWithPlaceholder { tcx, idx: ty::BoundVar::ZERO })
  }
  
@@ -26276,10 +28649,26 @@ index 8ad7fd4a..20babbf3 100644
          .infer_ctxt()
          .with_next_trait_solver(true)
 diff --git a/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs b/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
-index 297bfd44..2bfe7a20 100644
+index 297bfd44..1d5ed845 100644
 --- a/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
 +++ b/compiler/rustc_trait_selection/src/traits/query/evaluate_obligation.rs
-@@ -83,6 +83,24 @@ impl<'tcx> InferCtxt<'tcx> {
+@@ -1,6 +1,6 @@
+ use rustc_infer::traits::solve::Goal;
+ use rustc_macros::extension;
+-use rustc_middle::ty;
++use rustc_middle::ty::{self, TypingMode};
+ use rustc_next_trait_solver::solve::SolverDelegateEvalExt;
+ use rustc_span::span_bug;
+ 
+@@ -9,6 +9,7 @@ use crate::infer::canonical::OriginalQueryValues;
+ use crate::solve::SolverDelegate;
+ use crate::traits::{
+     EvaluationResult, ObligationCtxt, OverflowError, PredicateObligation, SelectionContext,
++    listed_impls, shortcuts,
+ };
+ 
+ #[extension(pub trait InferCtxtExt<'tcx>)]
+@@ -83,6 +84,24 @@ impl<'tcx> InferCtxt<'tcx> {
          self.evaluate_obligation_no_overflow(obligation).must_apply_modulo_regions()
      }
  
@@ -26304,6 +28693,53 @@ index 297bfd44..2bfe7a20 100644
      /// Evaluate a given predicate, capturing overflow and propagating it back.
      fn evaluate_obligation(
          &self,
+@@ -112,9 +131,43 @@ impl<'tcx> InferCtxt<'tcx> {
+                 Ok(result)
+             })
+         } else {
+-            let c_pred =
+-                self.canonicalize_query(param_env.and(obligation.predicate), &mut _orig_values);
+-            self.tcx.at(obligation.cause.span).evaluate_obligation(c_pred)
++            let mut evaluate = || {
++                let c_pred =
++                    self.canonicalize_query(param_env.and(obligation.predicate), &mut _orig_values);
++                self.tcx.at(obligation.cause.span).evaluate_obligation(c_pred)
++            };
++
++            // Most questions are about types without any impl of the trait, or with a trivial one.
++            if !self.disable_trait_solver_fast_paths()
++                && match self.typing_mode_raw().assert_not_erased() {
++                    TypingMode::Coherence | TypingMode::Reflection => false,
++                    TypingMode::Typeck { .. }
++                    | TypingMode::PostTypeckUntilBorrowck { .. }
++                    | TypingMode::PostBorrowck { .. }
++                    | TypingMode::PostAnalysis
++                    | TypingMode::Codegen => true,
++                }
++                && shortcuts::are_allowed()
++                && let Some(clause) = obligation.predicate.as_trait_clause()
++            {
++                if let Some(holds) = listed_impls::holds(self.tcx, param_env, clause) {
++                    let result = if holds {
++                        EvaluationResult::EvaluatedToOk
++                    } else {
++                        EvaluationResult::EvaluatedToErr
++                    };
++                    if shortcuts::are_checked() {
++                        let full = shortcuts::compare(format!("listed impls: {holds}"), evaluate);
++                        assert!(full.is_ok_and(|full| full == result), "{obligation:#?} {full:?}");
++                    }
++                    return Ok(result);
++                }
++                if shortcuts::are_checked() {
++                    let name = self.tcx.item_name(clause.def_id());
++                    shortcuts::not_taken(format!("listed impls: {name}"));
++                }
++            }
++            evaluate()
+         }
+     }
+ 
 diff --git a/compiler/rustc_trait_selection/src/traits/query/normalize.rs b/compiler/rustc_trait_selection/src/traits/query/normalize.rs
 index 78269778..87077585 100644
 --- a/compiler/rustc_trait_selection/src/traits/query/normalize.rs
@@ -26321,6 +28757,1107 @@ index 78269778..87077585 100644
              }
              ty::AliasTermKind::FreeTy { .. } | ty::AliasTermKind::FreeConst { .. } => {
                  tcx.normalize_canonicalized_free_alias(c_term)
+diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/direct.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/direct.rs
+new file mode 100644
+index 00000000..a6e40fbe
+--- /dev/null
++++ b/compiler/rustc_trait_selection/src/traits/query/type_op/direct.rs
+@@ -0,0 +1,540 @@
++//! Most of the type operations of the MIR type checker ask about types whose answer can be read
++//! off their structure: `Vec<&'a T>` is well-formed if `T: 'a`, dropping it uses `&'a T`. Going
++//! through a canonical query for them means canonicalizing, creating an inference context, a
++//! fulfillment context, selecting candidates, and canonicalizing again the result.
++//!
++//! The functions of this module compute the same answers, **with the same constraints in the same
++//! order**, by walking the types. They return `None` as soon as something is not obvious, in which
++//! case the canonical query has to be used. `RUSTC_CHECK_SHORTCUTS=1` compares both.
++
++use std::ops::ControlFlow;
++
++use rustc_attr_ir::lang_items::LangItem;
++use rustc_data_structures::fx::FxHashSet;
++use rustc_middle::infer::canonical::{QueryRegionConstraint, QueryRegionConstraints};
++use rustc_middle::mir::ConstraintCategory;
++use rustc_middle::traits::query::{DropckConstraint, DropckOutlivesResult};
++use rustc_middle::ty::{
++    self, DelayedSet, EarlyBinder, GenericArgsRef, SizedTraitKind, Term, Ty, TyCtxt, TypeFlags,
++    TypeSuperVisitable, TypeVisitable, TypeVisitableExt, TypeVisitor,
++};
++use rustc_span::def_id::DefId;
++use rustc_span::{DUMMY_SP, sym};
++
++use crate::traits::query::dropck_outlives::dtorck_constraint_for_ty_inner;
++use crate::traits::util::is_trivially_sized;
++use crate::traits::{listed_impls, shortcuts};
++
++/// Whether `value` contains anything which needs an inference context or the trait solver.
++/// Regions are fine: they are only ever put into constraints, never looked at.
++fn has_hard_parts<'tcx>(value: &impl TypeVisitable<TyCtxt<'tcx>>) -> bool {
++    value.has_type_flags(
++        TypeFlags::HAS_ALIAS
++            | (TypeFlags::HAS_INFER - TypeFlags::HAS_RE_INFER)
++            | TypeFlags::HAS_PLACEHOLDER
++            | TypeFlags::HAS_ERROR
++            | TypeFlags::HAS_CANONICAL_BOUND,
++    )
++}
++
++/// What prevented `predicate` from being proven directly, to know what is worth adding here.
++#[cold]
++pub(super) fn why_not_proven<'tcx>(tcx: TyCtxt<'tcx>, predicate: ty::Predicate<'tcx>) -> String {
++    if has_hard_parts(&predicate) {
++        return "not direct: alias".into();
++    }
++    let regions = if predicate.has_free_regions() { " with regions" } else { "" };
++    match predicate.kind().skip_binder() {
++        ty::PredicateKind::Clause(ty::ClauseKind::Trait(clause)) => {
++            format!("not direct: trait {}{regions}", tcx.item_name(clause.def_id()))
++        }
++        ty::PredicateKind::Clause(ty::ClauseKind::WellFormed(term)) => {
++            for ty in term.walk().filter_map(|arg| arg.as_type()) {
++                match *ty.kind() {
++                    ty::Dynamic(..) => return "not direct: WF dyn".into(),
++                    ty::Coroutine(..) | ty::CoroutineClosure(..) => {
++                        return "not direct: WF coroutine".into();
++                    }
++                    ty::Adt(def, _) => {
++                        for (clause, _) in tcx.clauses_of(def.did()).clauses {
++                            if let ty::ClauseKind::Trait(clause) = clause.kind().skip_binder()
++                                && tcx.as_lang_item(clause.def_id()).is_none_or(|item| {
++                                    !matches!(item, LangItem::Sized | LangItem::MetaSized)
++                                })
++                            {
++                                let name = tcx.item_name(clause.def_id());
++                                return format!("not direct: WF where {name}{regions}");
++                            }
++                        }
++                    }
++                    _ => {}
++                }
++            }
++            "not direct: WF".into()
++        }
++        _ => "not direct: other".into(),
++    }
++}
++
++/// The constraints of `ProvePredicate { predicate }`.
++pub(super) fn prove_predicate<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    param_env: ty::ParamEnv<'tcx>,
++    predicate: ty::Predicate<'tcx>,
++    output: &mut QueryRegionConstraints<'tcx>,
++) -> Option<()> {
++    if has_hard_parts(&predicate) {
++        return None;
++    }
++    let mut constraints = Constraints::new(tcx, param_env, true);
++    match predicate.kind().no_bound_vars()? {
++        ty::PredicateKind::Clause(ty::ClauseKind::WellFormed(term)) => {
++            constraints = constraints.prove_well_formed(term)?;
++        }
++        ty::PredicateKind::Clause(_) => {
++            if constraints.prove_clause(predicate.expect_clause()).is_break() {
++                return None;
++            }
++        }
++        _ => return None,
++    }
++    output.constraints.extend(constraints.regions);
++    output.constraints.extend(constraints.types);
++    Some(())
++}
++
++/// Whether `term` is obviously well-formed, when regions are ignored. There would be nothing left to
++/// prove after having processed the obligation and those it creates.
++pub fn is_well_formed_ignoring_regions<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    param_env: ty::ParamEnv<'tcx>,
++    term: Term<'tcx>,
++) -> bool {
++    !has_hard_parts(&term)
++        && Constraints::new(tcx, param_env, false).prove_well_formed(term).is_some()
++}
++
++/// Whether the where-clause `clause` is obviously well-formed, when regions are ignored: nothing
++/// would be left of `wf::clause_obligations`.
++pub fn is_clause_well_formed_ignoring_regions<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    param_env: ty::ParamEnv<'tcx>,
++    clause: ty::Clause<'tcx>,
++) -> bool {
++    if has_hard_parts(&clause) {
++        return false;
++    }
++    match clause.kind().no_bound_vars() {
++        Some(ty::ClauseKind::Trait(clause)) if clause.polarity == ty::ClausePolarity::Positive => {
++            let mut constraints = Constraints::new(tcx, param_env, false);
++            let args = clause.trait_ref.args;
++            (constraints.sizedness(clause.def_id()).is_some()
++                || constraints.nominal_obligations(clause.def_id(), args).is_continue())
++                && args.terms().all(|term| is_well_formed_ignoring_regions(tcx, param_env, term))
++        }
++        _ => false,
++    }
++}
++
++/// Whether `clause` is written in the where-clauses in scope, so that proving it neither gives
++/// constraints nor other obligations.
++///
++/// The clauses with regions are left out, as they may match several bounds. When a where-clause has
++/// an error, or an expression which can be equal to anything, it may also match, and choosing
++/// between both is ambiguous.
++/// There must not be any impl which may apply either.
++pub(crate) fn is_caller_bound<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    param_env: ty::ParamEnv<'tcx>,
++    clause: ty::Clause<'tcx>,
++) -> bool {
++    let Some(trait_clause) = clause.as_trait_clause() else { return false };
++    !clause.has_free_regions()
++        && !clause.has_bound_vars()
++        && !param_env.references_error()
++        && param_env.caller_bounds().any(|bound| bound == clause)
++        && !shortcuts::is_feature_enabled(tcx, sym::generic_const_exprs)
++        && !impls_may_apply(tcx, trait_clause.def_id(), trait_clause.self_ty().skip_binder())
++}
++
++/// Whether selection may have something else to look at than the where-clauses to prove
++/// `self_ty: Trait`.
++///
++/// It evaluates all the impls which may apply before preferring a where-clause. This can overflow,
++/// which is an error, so proving a where-clause of the environment is not always possible.
++pub fn impls_may_apply<'tcx>(tcx: TyCtxt<'tcx>, trait_def_id: DefId, self_ty: Ty<'tcx>) -> bool {
++    !matches!(self_ty.kind(), ty::Param(_))
++        || tcx.is_trait_alias(trait_def_id)
++        || !tcx.trait_impls_of(trait_def_id).blanket_impls().is_empty()
++}
++
++struct Constraints<'tcx> {
++    tcx: TyCtxt<'tcx>,
++    param_env: ty::ParamEnv<'tcx>,
++    considering_regions: bool,
++    /// `make_query_region_constraints` puts the constraints between regions first.
++    regions: Vec<QueryRegionConstraint<'tcx>>,
++    types: Vec<QueryRegionConstraint<'tcx>>,
++}
++
++impl<'tcx> Constraints<'tcx> {
++    fn new(tcx: TyCtxt<'tcx>, param_env: ty::ParamEnv<'tcx>, considering_regions: bool) -> Self {
++        Constraints { tcx, param_env, considering_regions, regions: vec![], types: vec![] }
++    }
++
++    fn prove_well_formed(self, term: Term<'tcx>) -> Option<Self> {
++        // The fields of constants would have to be looked at.
++        if shortcuts::is_feature_enabled(self.tcx, sym::gca_min_const_items) {
++            return None;
++        }
++        let mut visitor = WfVisitor { constraints: self, visited_tys: Default::default() };
++        term.visit_with(&mut visitor).is_continue().then_some(visitor.constraints)
++    }
++
++    /// Mirrors `InferCtxt::register_type_outlives_constraint`.
++    fn type_outlives(&mut self, ty::OutlivesClause(ty, r): ty::TypeOutlivesClause<'tcx>) {
++        // In a canonical query, `'static` is a variable like any other region.
++        if !self.considering_regions || (ty.is_global() && !ty.has_free_regions()) {
++            return;
++        }
++        let constraint = QueryRegionConstraint {
++            constraint: ty::OutlivesClause(ty.into(), r).into(),
++            category: ConstraintCategory::BoringNoLocation,
++            visible_for_leak_check: ty::VisibleForLeakCheck::Unreachable,
++        };
++        // The fulfillment context only processes the same obligation once.
++        if !self.types.contains(&constraint) {
++            self.types.push(constraint);
++        }
++    }
++
++    /// Mirrors `InferCtxt::register_region_outlives_constraint`.
++    fn region_outlives(&mut self, ty::OutlivesClause(a, b): ty::RegionOutlivesClause<'tcx>) {
++        if !self.considering_regions || a == b {
++            return;
++        }
++        let constraint = QueryRegionConstraint {
++            constraint: ty::OutlivesClause(a.into(), b).into(),
++            category: ConstraintCategory::BoringNoLocation,
++            visible_for_leak_check: ty::VisibleForLeakCheck::Yes,
++        };
++        if !self.regions.contains(&constraint) {
++            self.regions.push(constraint);
++        }
++    }
++
++    fn prove_sized(&self, ty: Ty<'tcx>, sizedness: SizedTraitKind) -> ControlFlow<()> {
++        if is_trivially_sized(self.tcx, ty, sizedness, self.param_env) {
++            ControlFlow::Continue(())
++        } else {
++            ControlFlow::Break(())
++        }
++    }
++
++    fn sizedness(&self, trait_def_id: DefId) -> Option<SizedTraitKind> {
++        match self.tcx.as_lang_item(trait_def_id) {
++            Some(LangItem::Sized) => Some(SizedTraitKind::Sized),
++            Some(LangItem::MetaSized) => Some(SizedTraitKind::MetaSized),
++            _ => None,
++        }
++    }
++
++    fn prove_clause(&mut self, clause: ty::Clause<'tcx>) -> ControlFlow<()> {
++        let Some(kind) = clause.kind().no_bound_vars() else { return ControlFlow::Break(()) };
++        match kind {
++            ty::ClauseKind::TypeOutlives(outlives) => self.type_outlives(outlives),
++            ty::ClauseKind::RegionOutlives(outlives) => self.region_outlives(outlives),
++            ty::ClauseKind::Trait(trait_clause)
++                if trait_clause.polarity == ty::ClausePolarity::Positive =>
++            {
++                if let Some(sizedness) = self.sizedness(trait_clause.def_id()) {
++                    return self.prove_sized(trait_clause.self_ty(), sizedness);
++                }
++                if !is_caller_bound(self.tcx, self.param_env, clause)
++                    && listed_impls::holds(
++                        self.tcx,
++                        self.param_env,
++                        clause.kind().rebind(trait_clause),
++                    ) != Some(true)
++                {
++                    return ControlFlow::Break(());
++                }
++            }
++            ty::ClauseKind::ConstArgHasType(ct, ty) => return self.const_has_type(ct, ty),
++            _ => return ControlFlow::Break(()),
++        }
++        ControlFlow::Continue(())
++    }
++
++    fn const_has_type(&mut self, ct: ty::Const<'tcx>, ty: Ty<'tcx>) -> ControlFlow<()> {
++        let ct_ty = match ct.kind() {
++            ty::ConstKind::Value(value) => value.ty,
++            ty::ConstKind::Param(param) => param.find_const_ty_from_env(self.param_env),
++            _ => return ControlFlow::Break(()),
++        };
++        // Not only equal: nothing to relate.
++        if ct_ty == ty && !ty.has_free_regions() && !ty.has_bound_vars() {
++            ControlFlow::Continue(())
++        } else {
++            ControlFlow::Break(())
++        }
++    }
++
++    /// Mirrors `WfPredicates::nominal_obligations`.
++    fn nominal_obligations(
++        &mut self,
++        def_id: DefId,
++        args: GenericArgsRef<'tcx>,
++    ) -> ControlFlow<()> {
++        let tcx = self.tcx;
++        let clauses = tcx.clauses_of(def_id);
++        if let Some(parent) = clauses.parent {
++            self.nominal_obligations(parent, args)?;
++        }
++        for &(clause, _) in clauses.clauses {
++            // By far the most common ones, no need to intern the instantiated clause.
++            if let ty::ClauseKind::Trait(trait_clause) = clause.kind().skip_binder()
++                && trait_clause.polarity == ty::ClausePolarity::Positive
++                && let ty::Param(param) = *trait_clause.self_ty().kind()
++                && let Some(sizedness) = self.sizedness(trait_clause.def_id())
++            {
++                let ty = args.type_at(param.index as usize);
++                if !ty.has_escaping_bound_vars() {
++                    self.prove_sized(ty, sizedness)?;
++                }
++                continue;
++            }
++            let clause = EarlyBinder::bind(tcx, clause).instantiate(tcx, args).skip_norm_wip();
++            if clause.has_escaping_bound_vars() {
++                continue;
++            }
++            // Only the arguments have been checked so far, not what is written in the clause.
++            if has_hard_parts(&clause) {
++                return ControlFlow::Break(());
++            }
++            self.prove_clause(clause)?;
++        }
++        ControlFlow::Continue(())
++    }
++}
++
++/// Mirrors `WfPredicates` followed by `FulfillmentContext`.
++struct WfVisitor<'tcx> {
++    constraints: Constraints<'tcx>,
++    visited_tys: DelayedSet<Ty<'tcx>>,
++}
++
++impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for WfVisitor<'tcx> {
++    type Result = ControlFlow<()>;
++
++    fn visit_ty(&mut self, ty: Ty<'tcx>) -> ControlFlow<()> {
++        if !self.visited_tys.insert(ty) {
++            return ControlFlow::Continue(());
++        }
++
++        match *ty.kind() {
++            ty::Bool
++            | ty::Char
++            | ty::Int(..)
++            | ty::Uint(..)
++            | ty::Float(..)
++            | ty::Str
++            | ty::Never
++            | ty::Param(_)
++            | ty::Bound(..)
++            | ty::RawPtr(..)
++            | ty::FnPtr(..) => {}
++
++            ty::Slice(elem) => self.require_sized(elem)?,
++            ty::Array(elem, len) => {
++                self.require_sized(elem)?;
++                let usize = self.constraints.tcx.types.usize;
++                self.constraints.const_has_type(len, usize)?;
++            }
++            ty::Tuple(tys) => {
++                if let Some((_, rest)) = tys.split_last() {
++                    for &elem in rest {
++                        self.require_sized(elem)?;
++                    }
++                }
++            }
++            ty::Ref(r, referent, _) => {
++                if !r.has_escaping_bound_vars() && !referent.has_escaping_bound_vars() {
++                    self.constraints.type_outlives(ty::OutlivesClause(referent, r));
++                }
++            }
++            ty::Adt(def, args) => self.constraints.nominal_obligations(def.did(), args)?,
++            ty::Closure(def_id, args) => {
++                self.constraints.nominal_obligations(def_id, args)?;
++                // Same as `WfPredicates`: the other arguments are not looked at.
++                return args.as_closure().tupled_upvars_ty().visit_with(self);
++            }
++
++            ty::Foreign(..)
++            | ty::Pat(..)
++            | ty::FnDef(..)
++            | ty::UnsafeBinder(_)
++            | ty::Dynamic(..)
++            | ty::CoroutineClosure(..)
++            | ty::Coroutine(..)
++            | ty::CoroutineWitness(..)
++            | ty::Alias(..)
++            | ty::Infer(_)
++            | ty::Placeholder(_)
++            | ty::Error(_) => return ControlFlow::Break(()),
++        }
++
++        ty.super_visit_with(self)
++    }
++
++    fn visit_const(&mut self, ct: ty::Const<'tcx>) -> ControlFlow<()> {
++        match ct.kind() {
++            ty::ConstKind::Value(_) | ty::ConstKind::Param(_) => ControlFlow::Continue(()),
++            _ => ControlFlow::Break(()),
++        }
++    }
++}
++
++impl<'tcx> WfVisitor<'tcx> {
++    /// Mirrors `WfPredicates::require_sized`.
++    fn require_sized(&mut self, ty: Ty<'tcx>) -> ControlFlow<()> {
++        if ty.has_escaping_bound_vars() {
++            return ControlFlow::Continue(());
++        }
++        self.constraints.prove_sized(ty, SizedTraitKind::Sized)
++    }
++}
++
++/// The outlives requirements for `ty` to be well-formed, in the order of `WfPredicates`, whether or
++/// not the other requirements hold. This is what `compute_implied_outlives_bounds_inner` keeps.
++pub(crate) fn outlives_requirements<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    ty: Ty<'tcx>,
++) -> Option<Vec<ty::ArgOutlivesClause<'tcx>>> {
++    if has_hard_parts(&ty) {
++        return None;
++    }
++    let mut visitor = OutlivesVisitor { tcx, visited_tys: Default::default(), out: vec![] };
++    ty.visit_with(&mut visitor).is_continue().then_some(visitor.out)
++}
++
++struct OutlivesVisitor<'tcx> {
++    tcx: TyCtxt<'tcx>,
++    visited_tys: DelayedSet<Ty<'tcx>>,
++    out: Vec<ty::ArgOutlivesClause<'tcx>>,
++}
++
++impl<'tcx> TypeVisitor<TyCtxt<'tcx>> for OutlivesVisitor<'tcx> {
++    type Result = ControlFlow<()>;
++
++    fn visit_ty(&mut self, ty: Ty<'tcx>) -> ControlFlow<()> {
++        if !self.visited_tys.insert(ty) {
++            return ControlFlow::Continue(());
++        }
++
++        match *ty.kind() {
++            ty::Bool
++            | ty::Char
++            | ty::Int(..)
++            | ty::Uint(..)
++            | ty::Float(..)
++            | ty::Str
++            | ty::Never
++            | ty::Param(_)
++            | ty::Bound(..)
++            | ty::Slice(_)
++            | ty::Array(..)
++            | ty::Tuple(_)
++            | ty::RawPtr(..)
++            | ty::FnPtr(..) => {}
++
++            ty::Ref(r, referent, _) => {
++                if !r.has_escaping_bound_vars() && !referent.has_escaping_bound_vars() {
++                    self.out.push(ty::OutlivesClause(referent.into(), r));
++                }
++            }
++            ty::Adt(def, args) => {
++                for &(clause, _) in self.tcx.clauses_of(def.did()).clauses {
++                    if has_hard_parts(&clause) {
++                        return ControlFlow::Break(());
++                    }
++                    let is_outlives = matches!(
++                        clause.kind().skip_binder(),
++                        ty::ClauseKind::TypeOutlives(_) | ty::ClauseKind::RegionOutlives(_)
++                    );
++                    if !is_outlives {
++                        continue;
++                    }
++                    let clause = EarlyBinder::bind(self.tcx, clause)
++                        .instantiate(self.tcx, args)
++                        .skip_norm_wip();
++                    if clause.has_escaping_bound_vars() {
++                        continue;
++                    }
++                    match clause.kind().no_bound_vars() {
++                        Some(ty::ClauseKind::TypeOutlives(ty::OutlivesClause(a, b))) => {
++                            self.out.push(ty::OutlivesClause(a.into(), b));
++                        }
++                        Some(ty::ClauseKind::RegionOutlives(ty::OutlivesClause(a, b))) => {
++                            self.out.push(ty::OutlivesClause(a.into(), b));
++                        }
++                        _ => {}
++                    }
++                }
++            }
++
++            _ => return ControlFlow::Break(()),
++        }
++
++        ty.super_visit_with(self)
++    }
++
++    fn visit_const(&mut self, ct: ty::Const<'tcx>) -> ControlFlow<()> {
++        match ct.kind() {
++            ty::ConstKind::Value(_) | ty::ConstKind::Param(_) => ControlFlow::Continue(()),
++            _ => ControlFlow::Break(()),
++        }
++    }
++}
++
++/// How many types `dropck_outlives` looks at before leaving it to the query, whose result is
++/// cached.
++const MAX_DROPCK_TYPES: usize = 16;
++
++/// The result of `DropckOutlives { dropped_ty }`, mirrors `compute_dropck_outlives_with_errors`.
++pub(super) fn dropck_outlives<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    typing_env: ty::TypingEnv<'tcx>,
++    dropped_ty: Ty<'tcx>,
++) -> Option<DropckOutlivesResult<'tcx>> {
++    let is_hard = |ty: Ty<'tcx>| ty.has_type_flags(TypeFlags::HAS_TY_CORO) || has_hard_parts(&ty);
++    if is_hard(dropped_ty) {
++        return None;
++    }
++
++    let mut kinds = vec![];
++    let mut constraints = DropckConstraint::empty();
++    let mut ty_stack = vec![(dropped_ty, 0)];
++    let mut ty_set = FxHashSet::default();
++    let mut steps = 0;
++    while let Some((ty, depth)) = ty_stack.pop() {
++        steps += 1;
++        if steps > MAX_DROPCK_TYPES {
++            return None;
++        }
++        dtorck_constraint_for_ty_inner(tcx, typing_env, DUMMY_SP, depth, ty, &mut constraints);
++        if !constraints.overflows.is_empty() {
++            return None;
++        }
++        kinds.append(&mut constraints.outlives);
++        for ty in constraints.dtorck_types.drain(..) {
++            if is_hard(ty) {
++                return None;
++            }
++            if !matches!(ty.kind(), ty::Param(_)) && ty_set.insert(ty) {
++                ty_stack.push((ty, depth + 1));
++            }
++        }
++    }
++    Some(DropckOutlivesResult { kinds, overflows: vec![] })
++}
+diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/mod.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/mod.rs
+index 250579a2..317972ca 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/type_op/mod.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/type_op/mod.rs
+@@ -4,6 +4,7 @@ use rustc_errors::ErrorGuaranteed;
+ use rustc_hir::def_id::LocalDefId;
+ use rustc_infer::traits::PredicateObligations;
+ use rustc_middle::traits::query::NoSolution;
++use rustc_middle::ty::print::with_no_trimmed_paths;
+ use rustc_middle::ty::{ParamEnvAnd, TyCtxt, TypeFoldable};
+ use rustc_span::Span;
+ 
+@@ -12,10 +13,11 @@ use crate::infer::canonical::{
+     QueryRegionConstraints,
+ };
+ use crate::infer::{InferCtxt, InferOk};
+-use crate::traits::ObligationCause;
++use crate::traits::{ObligationCause, shortcuts};
+ 
+ pub mod ascribe_user_type;
+ pub mod custom;
++pub mod direct;
+ pub mod normalize;
+ pub mod outlives;
+ pub mod prove_predicate;
+@@ -72,6 +74,17 @@ pub trait QueryTypeOp<'tcx>: fmt::Debug + Copy + TypeFoldable<TyCtxt<'tcx>> + 't
+         key: &ParamEnvAnd<'tcx, Self>,
+     ) -> Option<Self::QueryResponse>;
+ 
++    /// Computes the result without canonical query, when it can be read off the structure of the
++    /// types. The region constraints are added to `region_constraints`, and have to be those the
++    /// query would have returned, in the same order. They are left untouched when returning `None`.
++    fn try_direct(
++        _infcx: &InferCtxt<'tcx>,
++        _key: &ParamEnvAnd<'tcx, Self>,
++        _region_constraints: &mut QueryRegionConstraints<'tcx>,
++    ) -> Option<Self::QueryResponse> {
++        None
++    }
++
+     /// Performs the actual query with the canonicalized key -- the
+     /// real work happens here. This method is not given an `infcx`
+     /// because it shouldn't need one -- and if it had access to one,
+@@ -134,32 +147,146 @@ where
+         root_def_id: LocalDefId,
+         span: Span,
+     ) -> Result<TypeOpOutput<'tcx, Self>, ErrorGuaranteed> {
+-        let mut error_info = None;
+-        let mut region_constraints = QueryRegionConstraints::default();
+-
+-        // HACK(type_alias_impl_trait): When moving an opaque type to hidden type mapping from the query to the current inferctxt,
+-        // we sometimes end up with `Opaque<'a> = Opaque<'b>` instead of an actual hidden type. In that case we don't register a
+-        // hidden type but just equate the lifetimes. Thus we need to scrape the region constraints even though we're also manually
+-        // collecting region constraints via `region_constraints`.
+-        let (mut output, _) =
+-            scrape_region_constraints(infcx, root_def_id, "fully_perform", span, |ocx| {
+-                let (output, ei, obligations, _) =
+-                    Q::fully_perform_into(self, infcx, &mut region_constraints, span)?;
+-                error_info = ei;
+-
+-                ocx.register_obligations(obligations);
+-                Ok(output)
+-            })?;
+-        output.error_info = error_info;
+-        if let Some(QueryRegionConstraints { constraints, assumptions }) = output.constraints {
+-            region_constraints.constraints.extend(constraints.iter().cloned());
+-            region_constraints.assumptions.extend(assumptions.iter().cloned());
++        // Most operations are answered by the fast path, by looking at the types, or by a query
++        // whose response only talks about the inputs. None of them leaves anything behind in the
++        // inference context, so there is no need to open a snapshot, to prove obligations and to
++        // scrape the results.
++        if shortcuts::are_allowed()
++            && infcx.no_region_leftovers()
++            && let Some((result, route)) = fully_perform_without_leftovers(self, infcx, span)
++        {
++            if shortcuts::are_checked() {
++                check_shortcut(self, infcx, root_def_id, span, &result, route);
++            }
++            return Ok(result);
++        }
++        if shortcuts::are_checked() && shortcuts::are_allowed() {
++            shortcuts::not_taken(shortcut_name::<Q>(Route::Response));
++        }
++        fully_perform_and_scrape(self, infcx, root_def_id, span)
++    }
++}
++
++/// How the result of a type op was found without creating anything in the inference context.
++#[derive(Clone, Copy, Debug)]
++enum Route {
++    FastPath,
++    Direct,
++    Response,
++}
++
++fn shortcut_name<'tcx, Q: QueryTypeOp<'tcx>>(route: Route) -> String {
++    let op = std::any::type_name::<Q>();
++    let (op, args) = op.split_once('<').unwrap_or((op, ""));
++    let last = |path: &str| path.rsplit("::").next().unwrap().to_owned();
++    let arg = args.rsplit(", ").next().unwrap().split('<').next().unwrap().trim_end_matches('>');
++    format!("{route:?} {} {}", last(op), last(arg))
++}
++
++fn fully_perform_without_leftovers<'tcx, Q: QueryTypeOp<'tcx>>(
++    key: ParamEnvAnd<'tcx, Q>,
++    infcx: &InferCtxt<'tcx>,
++    span: Span,
++) -> Option<(TypeOpOutput<'tcx, ParamEnvAnd<'tcx, Q>>, Route)> {
++    let mut region_constraints = QueryRegionConstraints::default();
++    let mut error_info = None;
++    let (output, route) = 'output: {
++        if !infcx.disable_trait_solver_fast_paths() {
++            if let Some(output) = Q::try_fast_path(infcx.tcx, &key) {
++                break 'output (output, Route::FastPath);
++            }
++            if !infcx.next_trait_solver() {
++                if let Some(output) = Q::try_direct(infcx, &key, &mut region_constraints) {
++                    break 'output (output, Route::Direct);
++                }
++                if shortcuts::are_checked() {
++                    shortcuts::not_taken(shortcut_name::<Q>(Route::Direct));
++                }
++            }
+         }
+-        output.constraints = if region_constraints.is_empty() {
++
++        let mut canonical_var_values = OriginalQueryValues::default();
++        let canonical_key = infcx.canonicalize_query(key, &mut canonical_var_values);
++        let response = Q::perform_query(infcx.tcx, canonical_key).ok()?;
++        error_info = Some(canonical_key);
++        let output = infcx.apply_nll_query_response_directly(
++            &ObligationCause::dummy_with_span(span),
++            &canonical_var_values,
++            response,
++            &mut region_constraints,
++        )?;
++        (output, Route::Response)
++    };
++    let output = TypeOpOutput {
++        output: infcx.deeply_resolve_ignoring_regions(output),
++        constraints: if region_constraints.is_empty() {
+             None
+         } else {
+             Some(infcx.tcx.arena.alloc(region_constraints))
+-        };
+-        Ok(output)
++        },
++        error_info,
++    };
++    Some((output, route))
++}
++
++#[cold]
++fn check_shortcut<'tcx, Q: QueryTypeOp<'tcx>>(
++    key: ParamEnvAnd<'tcx, Q>,
++    infcx: &InferCtxt<'tcx>,
++    root_def_id: LocalDefId,
++    span: Span,
++    result: &TypeOpOutput<'tcx, ParamEnvAnd<'tcx, Q>>,
++    route: Route,
++) {
++    let num_region_vars = infcx.num_region_vars();
++    let universe = infcx.universe();
++    let Ok(full) = shortcuts::compare(shortcut_name::<Q>(route), || {
++        fully_perform_and_scrape(key, infcx, root_def_id, span)
++    }) else {
++        panic!("shortcut accepted an error: {key:#?}");
++    };
++    assert_eq!(infcx.num_region_vars(), num_region_vars, "{key:#?}");
++    assert_eq!(infcx.universe(), universe, "{key:#?}");
++    assert_eq!(result.constraints, full.constraints, "{key:#?}");
++    // Printing short paths is only allowed when there is an error to report.
++    with_no_trimmed_paths!(assert_eq!(
++        format!("{:?}", result.output),
++        format!("{:?}", full.output),
++        "{key:#?}"
++    ));
++}
++
++fn fully_perform_and_scrape<'tcx, Q: QueryTypeOp<'tcx>>(
++    key: ParamEnvAnd<'tcx, Q>,
++    infcx: &InferCtxt<'tcx>,
++    root_def_id: LocalDefId,
++    span: Span,
++) -> Result<TypeOpOutput<'tcx, ParamEnvAnd<'tcx, Q>>, ErrorGuaranteed> {
++    let mut region_constraints = QueryRegionConstraints::default();
++    let mut error_info = None;
++
++    // HACK(type_alias_impl_trait): When moving an opaque type to hidden type mapping from the query to the current inferctxt,
++    // we sometimes end up with `Opaque<'a> = Opaque<'b>` instead of an actual hidden type. In that case we don't register a
++    // hidden type but just equate the lifetimes. Thus we need to scrape the region constraints even though we're also manually
++    // collecting region constraints via `region_constraints`.
++    let (mut output, _) =
++        scrape_region_constraints(infcx, root_def_id, "fully_perform", span, |ocx| {
++            let (output, ei, obligations, _) =
++                Q::fully_perform_into(key, infcx, &mut region_constraints, span)?;
++            error_info = ei;
++
++            ocx.register_obligations(obligations);
++            Ok(output)
++        })?;
++    output.error_info = error_info;
++    if let Some(QueryRegionConstraints { constraints, assumptions }) = output.constraints {
++        region_constraints.constraints.extend(constraints.iter().cloned());
++        region_constraints.assumptions.extend(assumptions.iter().cloned());
+     }
++    output.constraints = if region_constraints.is_empty() {
++        None
++    } else {
++        Some(infcx.tcx.arena.alloc(region_constraints))
++    };
++    Ok(output)
+ }
+diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/normalize.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/normalize.rs
+index 66a2d446..a6f1ad5f 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/type_op/normalize.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/type_op/normalize.rs
+@@ -2,9 +2,17 @@ use std::fmt;
+ 
+ use rustc_middle::traits::query::NoSolution;
+ pub use rustc_middle::traits::query::type_op::Normalize;
+-use rustc_middle::ty::{self, Lift, ParamEnvAnd, Ty, TyCtxt, TypeFoldable, TypeVisitableExt};
++use rustc_middle::ty::{
++    self, Lift, ParamEnvAnd, Ty, TyCtxt, TypeFoldable, TypeVisitableExt, Unnormalized,
++};
++use rustc_span::DUMMY_SP;
++use smallvec::SmallVec;
+ 
+-use crate::infer::canonical::{CanonicalQueryInput, CanonicalQueryResponse};
++use super::fully_perform_without_leftovers;
++use crate::infer::InferCtxt;
++use crate::infer::canonical::{
++    CanonicalQueryInput, CanonicalQueryResponse, QueryRegionConstraints,
++};
+ 
+ impl<'tcx, T> super::QueryTypeOp<'tcx> for Normalize<'tcx, T>
+ where
+@@ -20,6 +28,14 @@ where
+         }
+     }
+ 
++    fn try_direct(
++        infcx: &InferCtxt<'tcx>,
++        key: &ParamEnvAnd<'tcx, Self>,
++        _region_constraints: &mut QueryRegionConstraints<'tcx>,
++    ) -> Option<T> {
++        T::normalize_by_parts(infcx, key.param_env, key.value.value.skip_normalization())
++    }
++
+     fn perform_query(
+         tcx: TyCtxt<'tcx>,
+         canonicalized: CanonicalQueryInput<'tcx, ParamEnvAnd<'tcx, Self>>,
+@@ -35,6 +51,17 @@ pub trait Normalizable<'tcx>:
+         tcx: TyCtxt<'tcx>,
+         canonicalized: CanonicalQueryInput<'tcx, ParamEnvAnd<'tcx, Normalize<'tcx, Self>>>,
+     ) -> Result<CanonicalQueryResponse<'tcx, Self>, NoSolution>;
++
++    /// Normalizes the value by normalizing its parts, which are much more likely to be found in
++    /// the cache than the value itself. Returns `None` unless this gives no region constraint, in
++    /// which case it cannot differ from normalizing the whole value at once.
++    fn normalize_by_parts(
++        _infcx: &InferCtxt<'tcx>,
++        _param_env: ty::ParamEnv<'tcx>,
++        _value: Self,
++    ) -> Option<Self> {
++        None
++    }
+ }
+ 
+ impl<'tcx> Normalizable<'tcx> for Ty<'tcx> {
+@@ -71,6 +98,26 @@ impl<'tcx> Normalizable<'tcx> for ty::FnSig<'tcx> {
+     ) -> Result<CanonicalQueryResponse<'tcx, Self>, NoSolution> {
+         tcx.type_op_normalize_fn_sig(canonicalized)
+     }
++
++    fn normalize_by_parts(
++        infcx: &InferCtxt<'tcx>,
++        param_env: ty::ParamEnv<'tcx>,
++        mut sig: Self,
++    ) -> Option<Self> {
++        let mut tys: SmallVec<[Ty<'tcx>; 8]> = SmallVec::from_slice(sig.inputs_and_output);
++        for ty in &mut tys {
++            if ty.has_aliases() {
++                let normalize = param_env.and(Normalize { value: Unnormalized::new_wip(*ty) });
++                let (result, _) = fully_perform_without_leftovers(normalize, infcx, DUMMY_SP)?;
++                if result.constraints.is_some() {
++                    return None;
++                }
++                *ty = result.output;
++            }
++        }
++        sig.inputs_and_output = infcx.tcx.mk_type_list(&tys);
++        Some(sig)
++    }
+ }
+ 
+ /// This impl is not needed, since we never normalize type outlives clauses
+diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/outlives.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/outlives.rs
+index fd06dd44..f730e694 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/type_op/outlives.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/type_op/outlives.rs
+@@ -1,7 +1,11 @@
+ use rustc_middle::traits::query::{DropckOutlivesResult, NoSolution};
+ use rustc_middle::ty::{ParamEnvAnd, TyCtxt};
+ 
+-use crate::infer::canonical::{CanonicalQueryInput, CanonicalQueryResponse};
++use super::direct;
++use crate::infer::InferCtxt;
++use crate::infer::canonical::{
++    CanonicalQueryInput, CanonicalQueryResponse, QueryRegionConstraints,
++};
+ use crate::traits::query::dropck_outlives::trivial_dropck_outlives;
+ use crate::traits::query::type_op::DropckOutlives;
+ 
+@@ -15,6 +19,15 @@ impl<'tcx> super::QueryTypeOp<'tcx> for DropckOutlives<'tcx> {
+         trivial_dropck_outlives(tcx, key.value.dropped_ty).then(DropckOutlivesResult::default)
+     }
+ 
++    fn try_direct(
++        infcx: &InferCtxt<'tcx>,
++        key: &ParamEnvAnd<'tcx, Self>,
++        _region_constraints: &mut QueryRegionConstraints<'tcx>,
++    ) -> Option<Self::QueryResponse> {
++        let typing_env = infcx.typing_env(key.param_env);
++        direct::dropck_outlives(infcx.tcx, typing_env, key.value.dropped_ty)
++    }
++
+     fn perform_query(
+         tcx: TyCtxt<'tcx>,
+         canonicalized: CanonicalQueryInput<'tcx, ParamEnvAnd<'tcx, Self>>,
+diff --git a/compiler/rustc_trait_selection/src/traits/query/type_op/prove_predicate.rs b/compiler/rustc_trait_selection/src/traits/query/type_op/prove_predicate.rs
+index 5dedd9af..8fa76626 100644
+--- a/compiler/rustc_trait_selection/src/traits/query/type_op/prove_predicate.rs
++++ b/compiler/rustc_trait_selection/src/traits/query/type_op/prove_predicate.rs
+@@ -4,8 +4,12 @@ use rustc_middle::traits::query::NoSolution;
+ pub use rustc_middle::traits::query::type_op::ProvePredicate;
+ use rustc_middle::ty::{self, ParamEnvAnd, TyCtxt};
+ 
+-use crate::infer::canonical::{CanonicalQueryInput, CanonicalQueryResponse};
+-use crate::traits::{ObligationCtxt, sizedness_fast_path};
++use super::direct;
++use crate::infer::InferCtxt;
++use crate::infer::canonical::{
++    CanonicalQueryInput, CanonicalQueryResponse, QueryRegionConstraints,
++};
++use crate::traits::{ObligationCtxt, shortcuts, sizedness_fast_path};
+ 
+ impl<'tcx> super::QueryTypeOp<'tcx> for ProvePredicate<'tcx> {
+     type QueryResponse = ();
+@@ -28,6 +32,23 @@ impl<'tcx> super::QueryTypeOp<'tcx> for ProvePredicate<'tcx> {
+         None
+     }
+ 
++    fn try_direct(
++        infcx: &InferCtxt<'tcx>,
++        key: &ParamEnvAnd<'tcx, Self>,
++        region_constraints: &mut QueryRegionConstraints<'tcx>,
++    ) -> Option<Self::QueryResponse> {
++        let result = direct::prove_predicate(
++            infcx.tcx,
++            key.param_env,
++            key.value.predicate,
++            region_constraints,
++        );
++        if result.is_none() && shortcuts::are_checked() {
++            shortcuts::not_taken(direct::why_not_proven(infcx.tcx, key.value.predicate));
++        }
++        result
++    }
++
+     fn perform_query(
+         tcx: TyCtxt<'tcx>,
+         canonicalized: CanonicalQueryInput<'tcx, ParamEnvAnd<'tcx, Self>>,
+diff --git a/compiler/rustc_trait_selection/src/traits/shortcuts.rs b/compiler/rustc_trait_selection/src/traits/shortcuts.rs
+new file mode 100644
+index 00000000..643a0adb
+--- /dev/null
++++ b/compiler/rustc_trait_selection/src/traits/shortcuts.rs
+@@ -0,0 +1,111 @@
++//! Comparing the shortcuts of type checking and borrow checking with the full computation.
++//!
++//! A shortcut gives the answer of a longer computation without doing it. Each of them is supposed
++//! to give exactly the same answer, which is easy to get wrong and hard to notice: a program is
++//! accepted instead of being rejected. With `RUSTC_CHECK_SHORTCUTS=1`, each time a shortcut is
++//! taken, the full computation is done too, and the compiler panics when they differ.
++//!
++//! This is only worth something if the shortcuts are taken by the programs which are compiled.
++//! With `RUSTC_CHECK_SHORTCUTS_LOG=file`, each thread adds to this file how many times each
++//! shortcut has been compared, and how many times it was considered but could not be taken.
++
++use std::cell::{Cell, RefCell};
++use std::collections::BTreeMap;
++use std::io::Write;
++use std::mem;
++use std::sync::LazyLock;
++
++use rustc_middle::ty::{TyCtxt, tls};
++use rustc_span::Symbol;
++
++/// Whether the shortcuts have to be compared with the full computation.
++pub fn are_checked() -> bool {
++    static CHECKED: LazyLock<bool> =
++        LazyLock::new(|| std::env::var_os("RUSTC_CHECK_SHORTCUTS").is_some_and(|v| v == "1"));
++    *CHECKED
++}
++
++/// Whether shortcuts may be taken: not while doing the full computation one is compared with.
++#[inline]
++pub fn are_allowed() -> bool {
++    !are_checked() || !IN_FULL_COMPUTATION.get()
++}
++
++/// Whether `feature` is enabled in the current crate.
++///
++/// Unlike `tcx.features().…()`, this does not count as a use of the feature: a shortcut must not
++/// silence the `unused_features` lint.
++#[inline]
++pub fn is_feature_enabled(tcx: TyCtxt<'_>, feature: Symbol) -> bool {
++    tcx.features().enabled_features().contains(&feature)
++}
++
++/// Does the full computation `full`, which `shortcut` has just avoided, without any shortcut.
++/// Only to be called when `are_checked()`.
++///
++/// The full computation must not report any error either: comparing the results would not be enough,
++/// as the error would only be seen while checking the shortcut, and never without that.
++#[cold]
++pub fn compare<R>(shortcut: impl Into<String>, full: impl FnOnce() -> R) -> R {
++    let num_errors =
++        || tls::with_opt(|tcx| tcx.map_or(0, |tcx| tcx.dcx().err_count_on_current_thread()));
++    let shortcut = shortcut.into();
++    count(shortcut.clone(), true);
++    let num_errors_before = num_errors();
++    let outer = IN_FULL_COMPUTATION.replace(true);
++    let must_return = MustReturn(&shortcut);
++    let result = full();
++    mem::forget(must_return);
++    IN_FULL_COMPUTATION.set(outer);
++    assert_eq!(num_errors(), num_errors_before, "{shortcut}: the full computation has an error");
++    result
++}
++
++/// Fatal errors, like overflows, unwind up to the end of the compiler without returning.
++struct MustReturn<'a>(&'a str);
++
++impl Drop for MustReturn<'_> {
++    fn drop(&mut self) {
++        eprintln!("{}: the full computation does not return", self.0);
++        std::process::exit(101);
++    }
++}
++
++/// Records that `shortcut` could not be taken. Only to be called when `are_checked()`.
++#[cold]
++pub fn not_taken(shortcut: impl Into<String>) {
++    count(shortcut.into(), false);
++}
++
++fn count(shortcut: String, taken: bool) {
++    COUNTS.with_borrow_mut(|counts| {
++        let (compared, not_taken) = counts.0.entry(shortcut).or_default();
++        *(if taken { compared } else { not_taken }) += 1;
++    });
++}
++
++thread_local! {
++    static IN_FULL_COMPUTATION: Cell<bool> = const { Cell::new(false) };
++    static COUNTS: RefCell<Counts> = const { RefCell::new(Counts(BTreeMap::new())) };
++}
++
++struct Counts(BTreeMap<String, (u64, u64)>);
++
++impl Drop for Counts {
++    fn drop(&mut self) {
++        let Some(path) = std::env::var_os("RUSTC_CHECK_SHORTCUTS_LOG") else { return };
++        if self.0.is_empty() {
++            return;
++        }
++        let lines: String = self
++            .0
++            .iter()
++            .map(|(shortcut, (compared, not_taken))| {
++                format!("{shortcut}\t{compared}\t{not_taken}\n")
++            })
++            .collect();
++        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++            let _ = file.write_all(lines.as_bytes());
++        }
++    }
++}
+diff --git a/compiler/rustc_trait_selection/src/traits/util.rs b/compiler/rustc_trait_selection/src/traits/util.rs
+index c60ebc47..d541a78e 100644
+--- a/compiler/rustc_trait_selection/src/traits/util.rs
++++ b/compiler/rustc_trait_selection/src/traits/util.rs
+@@ -235,29 +235,42 @@ pub fn sizedness_fast_path<'tcx>(
+             _ => return false,
+         };
+ 
+-        if trait_pred.self_ty().has_trivial_sizedness(tcx, sizedness) {
+-            debug!("fast path -- trivial sizedness");
+-            return true;
+-        }
+-
+-        if matches!(trait_pred.self_ty().kind(), ty::Param(_) | ty::Placeholder(_)) {
+-            for clause in param_env.caller_bounds() {
+-                if let ty::ClauseKind::Trait(clause_pred) = clause.kind().skip_binder()
+-                    && clause_pred.polarity == ty::ClausePolarity::Positive
+-                    && clause_pred.self_ty() == trait_pred.self_ty()
+-                    && (clause_pred.def_id() == trait_pred.def_id()
+-                        || (sizedness == SizedTraitKind::MetaSized
+-                            && tcx.is_lang_item(clause_pred.def_id(), LangItem::Sized)))
+-                {
+-                    return true;
+-                }
+-            }
+-        }
++        return is_trivially_sized(tcx, trait_pred.self_ty(), sizedness, param_env);
+     }
+ 
+     false
+ }
+ 
++/// Whether `ty: Sized` or `ty: MetaSized` obviously holds, either because of the structure of the
++/// type or because it is a type parameter with this very bound.
++pub fn is_trivially_sized<'tcx>(
++    tcx: TyCtxt<'tcx>,
++    ty: Ty<'tcx>,
++    sizedness: SizedTraitKind,
++    param_env: ty::ParamEnv<'tcx>,
++) -> bool {
++    if ty.has_trivial_sizedness(tcx, sizedness) {
++        debug!("fast path -- trivial sizedness");
++        return true;
++    }
++
++    matches!(ty.kind(), ty::Param(_) | ty::Placeholder(_))
++        && param_env.caller_bounds().any(|clause| {
++            if let ty::ClauseKind::Trait(clause_pred) = clause.kind().skip_binder()
++                && clause_pred.polarity == ty::ClausePolarity::Positive
++                && clause_pred.self_ty() == ty
++            {
++                match tcx.as_lang_item(clause_pred.def_id()) {
++                    Some(LangItem::Sized) => true,
++                    Some(LangItem::MetaSized) => sizedness == SizedTraitKind::MetaSized,
++                    _ => false,
++                }
++            } else {
++                false
++            }
++        })
++}
++
+ /// To improve performance, sizedness traits are not elaborated and so special-casing is required
+ /// in the trait solver to find a `Sized` candidate for a `MetaSized` obligation. Returns the
+ /// predicate to used in the candidate for such a `obligation`, given a `candidate`.
 diff --git a/compiler/rustc_traits/src/normalize_projection_ty.rs b/compiler/rustc_traits/src/normalize_projection_ty.rs
 index c3fe949d..880cfe58 100644
 --- a/compiler/rustc_traits/src/normalize_projection_ty.rs

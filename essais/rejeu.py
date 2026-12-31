@@ -9,6 +9,7 @@ C = subprocess.run(["git", "-C", S, "log", "--first-parent", "--format=%h", f"--
 subprocess.run(["git", "-C", S, "worktree", "add", "-q", "--detach", W, C[0]], check=True); shutil.rmtree(f"{W}-t", ignore_errors=True)
 T = f"{R}/tc/{o.tc}/bin"; env = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST"))}
 env.update(CARGO_HOME=f"{R}/rejeu/cargo-home", RUSTC=T + "/rustc", RUSTDOC="/bin/true", CARGO_MAGASIN="0", CARGO_SEMIS="0", CARGO_TERM_COLOR="never", CARGO_BUILD_JOBS=str(o.j), LC_ALL="C", RUST_TEST_THREADS=str(o.j), RUSTC_JOBS_FRONTEND="2", RUSTC_BOOTSTRAP="1", CARGO_PROFILE_DEV_INCREMENTAL="true", CARGO_PROFILE_TEST_INCREMENTAL="true")
+env.update({k: v for k, v in os.environ.items() if k.startswith("RUSTC_CHECK_SHORTCUTS")})
 F = "-Clinker-features=-lld -Zincremental-verify-ich -Zincremental-info"
 def go(args, cible, **e): return subprocess.run(["nice", "-n", "39", T + "/cargo", *args], cwd=W, env={**env, "CARGO_TARGET_DIR": f"{W}-t/{cible}", "RUSTFLAGS": F, **e}, capture_output=True, text=True, errors="replace")
 def messages(e): return sorted(set(l for l in e.splitlines() if l.startswith(("error", "warning")) and "generated" not in l))

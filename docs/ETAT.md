@@ -17,9 +17,17 @@
 | **Générateur x86-64 en une passe**, à la place de Cranelift pour plus de 99 % des fonctions (`rustc_codegen_cranelift/src/direct/`, 3 400 lignes) | réuni | à froid −19 à −20 % d'instructions, RAM de `hub` 2 500 → 2 050 Mo ; après une modification −15 % sur `hub`, −3 % sur la grosse crate |
 | **Ordre de lancement de Cargo** ([precoce.md](precoce.md)) | réuni | grosse crate et dépendances 36,9 → 35,1 s sur 12 fils ; rien sur `hub` |
 | **Code différé en `--release`** : les dépendances laissent leur code au programme final, qui n'en produit que ce qui sert | mesuré, pas réuni : des erreurs ne s'affichent plus dans des fonctions jamais appelées | `natif` à froid : Linux 295 → 138 s, WebAssembly 125 → 58 s ; après une modification 167 → 39 s et 93 → 28 s. Même vitesse du programme (+0,2 % d'instructions). Sans LTO : 6 % seulement |
-| Emprunts et types : preuves évidentes répondues sans contexte complet | en cours | `check` de `hub` −2,7 % au premier essai |
+| **Emprunts et types** : preuves évidentes répondues sans contexte complet (`traits/{shortcuts,listed_impls}.rs`, `type_op/direct.rs`) | réuni | à froid, `check` −6,5 % d'instructions et `build` −4,3 % ; presque rien après une modification |
 | **Métadonnées et graphe repris d'un build à l'autre** (branche `meta-inc`, `rmeta/encoder/parts.rs`) | réuni | grosse crate, une ligne de plus : 4,76 → 3,45 s, 42,8 → 28,2 G ; `check` 4,07 → 2,65 s. Rien de moins bon à froid ; 35 à 52 Mo de plus pour un `check` où seules des lignes vides ont changé |
-| État du frontal gardé sur le disque | en cours | voir ci-dessous |
+| **État du frontal gardé sur le disque** (branche `image`, `RUSTC_IMAGE=1`) | écrit et vérifié par son auteur, en relecture | grosse crate par cargo, un corps modifié : 2,79 → 1,65 s ; `check`, une ligne de plus : 2,20 → 1,08 s. Changement de structure : 3,64 → 3,87 s. Fichier de 610 Mo, 1,5 à 11 Go écrits en plus par journée de 200 builds |
+
+**Les quatre premiers réunis (`c15`) contre `uni` (`c0`)**, construites pareil, sans PGO ni BOLT, 8 fils, `outils/ensemble.py` ; un autre agent travaillait à côté, donc les instructions comptent plus que les secondes :
+
+| | À froid | Après une modification |
+|---|---|---|
+| Grosse crate et ses dépendances, `build` | 976 → 759 G (−22 %), 48,4 → 41,9 s | 45,8 → 29,3 G (**−36 %**), 6,07 → 4,26 s |
+| `hub`, `build` | 865 → 678 G (−22 %), 26,0 → 23,4 s | 11,8 → 9,5 G (−19 %), 0,83 → 0,69 s |
+| `hub`, `check` | 575 → 507 G (−12 %), 20,0 → 19,3 s | 2,37 → 1,99 G (−16 %), 0,45 → 0,41 s |
 
 - **Le frontal gardé en mémoire marche** (branche `resident`) : un serveur garde la crate lue, résolue et abaissée, un `fork()` par build ne refait que les corps modifiés. Grosse crate, une ligne de plus : 4,18 → 2,91 s ; lignes vides : 2,57 → 1,15 s ;
   `check` : 3,46 → 2,19 s. Il garde 575 Mo entre deux builds. L'utilisateur préfère le disque : on cherche à figer cet état dans un fichier relu par `mmap`.
@@ -30,6 +38,10 @@
 - **`essai/rejeu.py` : du vrai code qui change.** Rejoue les derniers commits d'un projet public dans un même dossier incrémental, avec `-Zincremental-verify-ich`, et compare régulièrement à un build à froid (messages, résultat des essais du projet).
   `ripgrep`, `just`, `regex` : 42 commits, 126 builds contrôlés, 740 127 morceaux de métadonnées repris, 0 erreur. `fd` ne compte pas : aucun morceau repris, et ses essais n'ont pas tourné.
 - **Un défaut trouvé en réunissant** : le premier build d'un worktree neuf reprend les fichiers incrémentaux de son voisin, et le `.rmeta` gardait, dans des octets où rien ne mène, le chemin du voisin (`semis.py`, 52 cas sur 61). Corrigé : rien n'est repris d'un autre dossier. 61 sur 61.
+
+- **Raccourcis des emprunts et types** : avec `RUSTC_CHECK_SHORTCUTS=1`, chaque réponse rapide est comparée au calcul complet. Sur la version réunie : 52,6 millions de comparaisons en rejouant 21 vrais commits, 8,5 millions dans `tests/ui`, 0 désaccord. Ce mode est très lent sur les expressions
+  imbriquées par milliers (`expr-stack-overflow.rs`) ; en usage normal le temps reste proportionnel.
+- **Tests officiels sur la réunion des quatre premiers chantiers** (`c15`) : `tests/ui` 22 129 passés et 2 échecs connus ; sans optimisation, 4 échecs connus. `coupure` 134 cas, `semis` 61, `faux` 160 sur 160. `relier` : 169 cas, 0 échec, sur la version juste avant (`c14`, sans les emprunts et types).
 
 ### Deux défauts de `cargo check` dans `uni-v6`, corrigés dans `uni7`
 Une crate y démarre dès les métadonnées de ses dépendances, donc parfois avant que l'une d'elles se révèle fausse.
