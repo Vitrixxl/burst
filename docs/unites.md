@@ -1,0 +1,82 @@
+# `cargo build --release` après une modification (31 décembre 2026)
+
+**Sur 38 vrais commits de trois projets, sans LTO : 741 → 387 s d'attente (−48 %), 11 724 → 4 999 G d'instructions (−57 %).** Le programme est, à l'octet près, celui d'un build qui part d'un cache vide. Ce n'est
+pas celui du rustc officiel : les crates de l'espace de travail sont découpées autrement (voir plus bas). Branche `release-suite-uni7`, réunie avec `uni7` fe5911a7. Avec LTO, rien ne change.
+
+## Où part le temps
+Crate principale de `hub`, une constante changée : 53 s de CPU, dont **50 dans LLVM**, pour 16 unités. Une ou deux seulement changent vraiment.
+
+Le cache des unités écrit pour le LTO sert maintenant à toute crate de l'espace de travail compilée avec optimisation : le premier passage de LLVM est repris si l'IR est la même, le second si le module
+est le même une fois importées les fonctions des autres. Tel quel, il ne reprenait presque rien : **une unité changeait pour quatre raisons étrangères à son code**.
+
+| Ce qui changeait pour rien | Remède |
+|---|---|
+| La somme de contrôle de chaque fichier source, dans le débogage (12 unités sur 14) | une marque à la place ; la vraie valeur est écrite dans l'objet à la fin |
+| Les numéros de ligne, du débogage et des paniques : décaler un fichier de 3 lignes refaisait 7 unités sur 16 | numéros relatifs à l'élément, corrigés sur place dans l'objet ; les positions de panique sont des symboles, définis dans un petit objet à part |
+| Le découpage : rustc réunit toujours les plus petites unités, donc une fonction de plus peut tout redistribuer | modules rangés par nom et coupés à des endroits stables |
+| Le numéro que LLVM donne aux constantes sans nom : une de plus, et toutes les unités qui importent de là changent | un nom tiré de leur contenu |
+
+## Mesures
+`workstation2`, 6 fils, basse priorité. Le même rustc avec et sans le cache (`CARGO_MODULE_CACHE=0`) : le gain s'ajoute à ce que `uni7` donnait déjà.
+
+| Vrais commits, l'un après l'autre | Temps | Instructions |
+|---|---|---|
+| `hub`, 12 commits | 459 → 240 s (**−48 %**) | 7 534 → 3 024 G (−60 %) |
+| `just`, 13 commits | 230 → 108 s (**−53 %**) | 3 378 → 1 486 G (−56 %) |
+| `ripgrep`, 13 commits | 52 → 40 s (**−23 %**) | 812 → 489 G (−40 %) |
+
+| Une seule modification | Temps | Instructions |
+|---|---|---|
+| `hub`, une ligne (médiane de 3, alternées) | 24,7 → **9,8 s** | 397 → 82 G |
+| `hub`, une constante (médiane de 3, alternées) | 11,6 → **7,1 s** | 175 → 52 G |
+| Grosse crate, une ligne (un passage) | 111 → **58 s** | 1 703 → 493 G |
+
+- **À froid** : +0,8 % d'instructions sur `hub` (2 602 contre 2 581 G) et 152 contre 150 s ; `just` 44,4 contre 44,3 s ; `ripgrep` 17,4 contre 17,4 s.
+- **RAM** : la crate principale de `hub` demande 736 Mo au lieu de 894 après une ligne, 758 au lieu de 934 après une constante.
+- **Disque** : +407 Mo dans le `target` de `hub` (1 567 → 1 974), 190 Mo pour la grosse crate, 114 pour `ripgrep`, 26 pour `just`.
+- **Une constante gagne moins en secondes qu'en CPU** : ce qui reste se suit sur un seul fil. Dans la grosse crate, l'unité modifiée passe 20 s au premier passage, 19 au second, 18 à écrire le code machine.
+- `ripgrep` gagne moins : ses commits touchent la liste des options, que presque toutes ses unités recopient.
+- Les commits de `just` et `ripgrep` et la grosse crate ont été mesurés avant la réunion (`s6`, même découpage), le reste après (`m2`).
+
+## La vitesse des programmes
+LLVM intègre toujours une fonction qui n'est appelée qu'une fois dans son unité. Le découpage décide donc de quelques intégrations au hasard, avec la règle de rustc aussi : `rg --json` passe de 3,50 à 4,08 G quand on
+demande 10 unités au lieu de 13. Il faut donc plusieurs tirages (nombres d'unités différents) et plusieurs programmes.
+
+| Instructions exécutées, contre la règle de rustc | Résultat |
+|---|---|
+| 23 travaux, un par crate connue (`serde_json`, `syn`, `regex`, `image`, `naga`…), 3 tirages | **−0,2 %** en moyenne ; 9 plus rapides, 4 plus lents |
+| `rg`, 14 travaux, 13 tirages | **+2,0 %** en moyenne, de 0 à +9 %. Une seule fonction, l'écriture sur la sortie, n'est plus intégrée |
+
+**Essayé et écarté**, parce que les programmes ralentissaient :
+- couper un gros module entre ses fonctions, puis entre ses méthodes : rien de gagné sur `just` ni sur la grosse crate, et les analyseurs (`quick-xml`, `ron`, `pulldown-cmark`, `syn`) perdent 3 à 7 % ;
+- 64 unités au lieu de 16 : +2,9 %.
+
+## Vérifié sur la réunion (`m1`, puis `m2`)
+| Essai | Résultat |
+|---|---|
+| Programmes et `.rlib` contre un cache vide, au même endroit, sans LTO : 17 versions de `hub`, `just` et `ripgrep` | 0 octet différent |
+| La même chose avec LTO, complet (`hub`, `just`) et `thin` (`ripgrep`) : 14 versions | 0 octet différent |
+| `essais/release/positions.py` : crates tirées au hasard où tout panique, 5 réglages de débogage, 10 modifications chacune ; messages, piles d'appels et lignes contre les vraies lignes données à LLVM | 0 écart |
+| `tests/ui` | 22 109 passés, 22 échecs : ceux d'`uni7` |
+| `tests/ui` avec `-O`, débogage et 4 unités : sans cache, cache vide, cache déjà rempli | 21 991 passés et les mêmes 140 échecs les trois fois ; 17 000 unités faites, 1 500 reprises au dernier passage |
+| `tests/incremental`, `codegen-units` | 178 passés et les 2 échecs connus ; 46 sur 46 |
+| `juste.sh`, `faux.sh` sans et avec le cache | passent, 160 sur 160 deux fois |
+| Suite de Cargo : profils, fraîcheur, LTO, scripts (642 essais) | 639 passés, 3 échecs. Aucun ne touche au cache, mais ils n'ont pas été comparés à `uni7` seule |
+
+- **`tests/incremental` a trouvé un vrai défaut, corrigé** : avec `-O` et `incremental = true`, plus aucune unité n'était reprise.
+- `m2` ne diffère de `m1` que par cette correction. `tests/ui`, `tests/incremental`, `codegen-units` et les temps de `hub` sont ceux de `m2` ; le reste a passé sur `m1`, avec un contrôle plus court refait sur `m2` (5 versions de
+  `ripgrep` et 18 modifications de `positions.py`, 0 écart).
+- **Pas vérifié** : `tests/run-make`, `tests/debuginfo` et un vrai débogueur ; une autre machine que x86-64 Linux.
+
+## Limites
+- **Seulement en x86-64 Linux**, sans LTO ni `incremental = true`. Ailleurs le cache marche, mais les sommes et les lignes salissent les unités comme avant.
+- **En CI ou avec `CARGO_MODULE_CACHE=0`, le découpage redevient celui de rustc** : ce n'est pas le même programme que sur la machine de développement.
+- Une unité dont LLVM a dit quelque chose n'est jamais reprise, pour que le message revienne à chaque fois.
+
+## Ce qui reste, par ordre de secondes gagnées
+1. **Une grosse unité sur plusieurs fils.** LLVM sait couper un module après l'optimisation (`SplitModule`) : les intégrations sont faites, la vitesse ne devrait pas bouger. Au plus 14 s sur les 58 de la grosse crate, estimé, pas essayé.
+2. **Le graphe de dépendances en `--release`, sans changer le code.** Une modification sans effet coûte encore 4,2 s sur `hub` (34 G) et 27 s sur la grosse crate (271 G) : frontal, IR, clés.
+   Avec `incremental = true` (`hub`, 16 unités, `m2`) : 0,9 s et 9 G quand rien ne change, mais 10,3 s et 139 G pour une ligne, 7,5 s et 75 G pour une constante, donc pas mieux que le cache. Le graphe coûte
+   1,5 % d'instructions à froid. L'idée est de réunir les deux : le frontal repris par le graphe, le code par le cache.
+   Une dizaine d'endroits de rustc changent le code en incrémental ; branche `release-graphe`, écrite, **jamais compilée**.
+3. **Une clé plus fine pour le second passage** : dans la grosse crate, 13 unités sont relues entières (0,8 s chacune) pour conclure que rien n'a changé.
