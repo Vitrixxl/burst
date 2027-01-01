@@ -102,7 +102,7 @@ différente. Un ou deux arguments sont « optimized out » dans la version coup�
 destructeur, des vtables et des paniques qui traversent les modules. Avec `coupe.rs`, 11 jeux d'options et 3 tailles de morceaux : 66 comparaisons, 0 différence, et deux constructions toujours identiques.
 
 ## Ce qui n'est pas fait
-- La grosse crate à froid : passer de 126 à 32 unités (voir le tableau plus bas), une fois mesuré en secondes sur une machine calme.
+- Parfois, presque tous les morceaux d'une crate changent après l'import alors que peu d'unités ont changé. Cause cherchée.
 - Une autre machine que x86-64, LTO (rien n'y change).
 
 ## Les secondes
@@ -129,17 +129,25 @@ destructeur, des vtables et des paniques qui traversent les modules. Avec `coupe
 - **La grosse crate paie à froid** : elle passe de 16 à environ 126 unités, qui recopient les mêmes petites fonctions. Son plus gros module fait à lui seul 369 000 : aucune règle qui garde un module entier ne peut le réduire.
 
 ## Combien d'unités pour la grosse crate
-Instructions, `archlinux`, même chaîne avec une taille d'unité réglable :
+**Jusqu'à 128, comme livré.** En instructions, 32 semblait meilleur ; en secondes, non. `archlinux` réservée, 12 fils, 1er janvier à 7 h, même chaîne avec une taille d'unité réglable, à tour de rôle. Deux passages à froid, un passage des trois commits :
 
-| Unités | À froid | Après trois vrais commits |
-|---|---|---|
-| 16, sans coupe (`uni7`) | 3 104 G | 3 641 G |
-| 16, coupées | 3 192 G (+3 %) | 2 734 G (−25 %) |
-| 32, coupées | 3 348 G (+8 %) | 2 500 G (−31 %) |
-| 64, coupées | 3 438 G (+11 %) | 2 469 G (−32 %) |
-| 126, coupées (`uni-v8`) | 3 492 G (+12 %) | 2 417 G (−34 %) |
+| Unités | À froid | CPU | Après trois vrais commits | CPU | RAM du plus gros rustc |
+|---|---|---|---|---|---|
+| 16 | 148,7 et 144,7 s | 1 102 s | 144,3 s | 915 s | 5,9 Go |
+| 32 | 150,0 et 150,0 s | 1 151 s | 135,1 s | 846 s | 5,6 Go |
+| **126** | 154,5 et 152,9 s | 1 196 s | **132,1 s** | **793 s** | **5,0 Go** |
 
-La coupe seule coûte 3 % à froid, le reste vient du nombre d'unités. **32 garde presque tout le gain** pour un tiers de surcoût en moins. Les secondes n'ont pas été mesurées, la machine était chargée.
+Les 4 s perdues à froid sont rendues après quatre modifications. D'un passage à l'autre, le même build à froid varie de 4 s.
+
+**Une crate de 1 million** (la plus grosse du programme natif, sous un profil qui ne fixe pas `codegen-units`), trois commits :
+
+| Unités | À froid | Après trois vrais commits | CPU |
+|---|---|---|---|
+| 16 | 177,0 et 183,7 s | 34,9 s | 225 s |
+| **32 (livré)** | 178,3 et 181,7 s | **34,1 s** | 206 s |
+| 64 | 178,4 s | 39,3 s, dont un commit qui a tout refait | 260 s |
+
+En instructions, une nuit plus tôt : à froid 3 192 G avec 16 unités, 3 348 avec 32, 3 438 avec 64, 3 492 avec 126, contre 3 104 sans la coupe.
 
 ## Fichiers touchés
 `rustc_llvm` (`PassWrapper.cpp`) ; `rustc_codegen_llvm` (`back/lto.rs`, `back/write.rs`, `back/llvm_backend.rs`, `llvm/ffi.rs`) ; `rustc_codegen_ssa` (`back/write.rs`, `back/cache.rs`, `back/lto.rs`, `traits/write.rs`, `base.rs`) ;
