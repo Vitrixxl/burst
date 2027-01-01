@@ -93,6 +93,7 @@ La liste des lignes de débogage a parfois quelques entrées de plus ou de moins
 
 **`gdb`** (`essais/morceaux/gdb/compare.py`) : le même programme, sans coupe puis coupé au plus fin, 5 jeux d'options (`-O`, 4 et 16 unités, `opt-level` 1 et `s`, pointeurs de pile gardés). Mêmes points d'arrêt, mêmes piles, 520 valeurs comparées, aucune
 différente. Un ou deux arguments sont « optimized out » dans la version coupée et pas dans l'autre. Un défaut d'affichage trouvé, puis corrigé : une statique entièrement calculée à la compilation donnait « No symbol » au lieu de « optimized out ».
+`llvm-dwarfdump --verify` : 0 erreur avec ou sans coupe quand l'éditeur de liens garde tout (`-Clink-dead-code`). Sinon il en signale des deux côtés, à cause des fonctions inutiles que l'éditeur de liens retire.
 
 **Ce que des morceaux se partagent** (`partage.rs`, lancé par `programmes.sh`) : 12 modules avec `#[link_section]`, `#[used]`, des constructeurs dans `.init_array`, des statiques qui se citent en rond, des adresses comparées, des `thread_local!` avec
 destructeur, des vtables et des paniques qui traversent les modules. Avec `coupe.rs`, 11 jeux d'options et 3 tailles de morceaux : 66 comparaisons, 0 différence, et deux constructions toujours identiques.
