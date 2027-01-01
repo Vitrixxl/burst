@@ -1,13 +1,47 @@
-# Où en est le travail (31 décembre 2026, 22 h)
+# Où en est le travail (1er janvier 2027, 8 h)
 
-**÷ 4 est atteint pour rustc seul, quand une ligne est ajoutée dans une grosse crate. Sur un projet entier, c'est ÷ 2,4 à ÷ 3,1 à froid et ÷ 1,9 après une modification, avec moins de CPU partout.** Rien n'est installé chez l'utilisateur.
+**÷ 4 est atteint et dépassé en `--release` après une modification (÷ 4,6 à ÷ 6,9) ; en développement, c'est ÷ 2,3 à ÷ 3,6 à froid et ÷ 2,5 à ÷ 3,4 après une modification, avec moins de CPU partout.** Les deux points faibles : `check` à froid et un gros espace de travail avec LTO. Rien n'est installé chez l'utilisateur.
 
 ## En bref
 - Tout est sur la branche **`uni`** : `patches/uni.patch`, un seul correctif sur les sources officielles. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
-- Dernière chaîne optimisée (PGO, ThinLTO, BOLT) : **`uni-v6`**, vérifiée et mesurée. C'est la première qu'on puisse installer : toutes celles d'avant, `uni-v3` comprise, peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
+- Dernière chaîne optimisée (PGO, ThinLTO, BOLT) : **`uni-v8`**, vérifiée et mesurée, prête à installer. Ne pas installer celles d'avant `uni-v6`, `uni-v3` comprise : elles peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
 - `outils/bascule.sh active <chaîne>`, `coupe` ou `etat` : installe une chaîne sans root par des liens dans `~/.local/bin`, et revient en arrière. Pas encore utilisé chez l'utilisateur.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
+
+## `uni-v8` (1er janvier 2027)
+Branche `v8` (`aaecf180`), PGO avec un profil pris le même jour sur `b33a6991`, ThinLTO et BOLT. Par-dessus `uni-v7` :
+- **`--release` sans LTO** : cache des unités ([unites.md](unites.md)) et unités coupées en morceaux après ThinLTO ([morceaux.md](morceaux.md)) ; le cache sert aussi aux profils optimisés avec `incremental = true`.
+- **`--release` avec LTO** (`57d53e49`, `f62f0d19`, `36be77a6`, `aaecf180`) : le programme compile aussi les fonctions que les statiques de ses dépendances appellent ; une crate y est découpée par module, comme quand elle est compilée seule ; noms courts pour ce que plusieurs modules partagent.
+  Ce qui manque à une `.rlib` est noté dedans, avec une somme de contrôle : si cette liste manque ou est abîmée, la compilation s'arrête avec une erreur, même là où l'officiel réussirait.
+- **État du frontal gardé sur le disque** : complet, mais éteint (`RUSTC_IMAGE=1` pour l'essayer).
+- `cargo check` : stabilité, niveaux de lints et éléments atteignables ne sont plus refaits pour rien.
+- Corrigés : places du jobserver perdues, `cargo build --timings` avec le magasin.
+
+Vérifications de la même source sans profil (`c34`) : mêmes échecs que `c33` et `c32`, un par un. `tests/ui` 22 109 passés et 22 connus, sans optimisation 22 107 et 24 ; `incremental` 178 et 2 ; `mir-opt` 401 et 10 (numéros d'`impl`) ; `run-make` 400 et 3 ; Cargo 4 280 et 9 connus.
+`coupure` 134 cas, `semis` 64, `relier` 171, `raccord` 95 deux fois, `faux` 160 sur 160, `calculs` 100 programmes, 96 builds de vrais commits rejoués (24 avec l'image) : 0 échec. LTO : 264 cas de `.rmeta` seule et de `.rlib` entière ou abîmée comparés à l'officiel, 252 cas d'erreurs,
+`natif` identique à l'octet à un build à froid après deux modifications, pour Linux et WebAssembly.
+Sur la chaîne exacte : `faux` 160 sur 160, `juste`, `calculs` 100 programmes, `coupure` 134, `semis` 64, `relier` 171, `raccord` 95, 72 builds interrompus, 36 builds de vrais commits rejoués, documentation, `clippy` et `rustfmt` comme `uni-v6` : 0 échec. `magasin` 47 sur 48 :
+le 48e (`variable_image`) ne joue qu'avec `RUSTC_IMAGE`, corrigé dans `uni7` (`6b6bda21`). Installation essayée à blanc avec `bascule.sh`, puis retirée : rien n'a changé chez l'utilisateur.
+
+Contre le rustc de l'utilisateur, sur `ows`, 20 fils, machine réservée, sans le magasin (`ensemble.py`, modification : médiane de 3, sauf `natif` : une seule, et grosse crate en `--release` : médiane de 2) :
+
+| | À froid | CPU | Après une modification | CPU |
+|---|---|---|---|---|
+| Grosse crate, `build` | 66,8 → 18,8 s (÷ 3,6) | 213 → 122 s | 7,12 → 2,38 s (÷ 3,0) | 7,1 → 4,0 s |
+| `check` | 36,5 → 14,5 s (÷ 2,5) | 122 → 88 s | 4,72 → 1,69 s (÷ 2,8) | 4,7 → 3,0 s |
+| `test --no-run` | 77,1 → 44,5 s (÷ 1,7) | 302 → 162 s | 8,85 → 3,00 s (÷ 3,0) | 16,7 → 8,9 s |
+| `build --release`, sans LTO | 122,2 → 74,3 s (÷ 1,6) | 780 → 721 s | 90,9 → 19,8 s (**÷ 4,6**) | 439 → 71 s |
+| `hub`, `build` | 25,1 → 8,5 s (÷ 3,0) | 239 → 124 s | 1,22 → 0,36 s (÷ 3,4) | 1,9 → 0,6 s |
+| `check` | 14,4 → 6,2 s (÷ 2,3) | 129 → 92 s | 0,60 → 0,24 s (÷ 2,5) | 0,9 → 0,3 s |
+| `test --no-run` | 30,9 → 13,0 s (÷ 2,4) | 381 → 171 s | 4,59 → 0,51 s (**÷ 9**) | 10,4 → 1,9 s |
+| `build --release`, sans LTO | 46,2 → 31,6 s (÷ 1,5) | 765 → 576 s | 11,91 → 2,36 s (**÷ 5,0**) | 113 → 7,5 s |
+| `natif`, son programme principal, LTO thin | 189,5 → 42,4 s (**÷ 4,5**) | 1 129 → 543 s | 139,2 → 20,3 s (**÷ 6,9**) | 324 → 50 s |
+| `natif`, tout l'espace de travail, LTO thin | 203,3 → 147,2 s (÷ 1,4) | 1 740 → 1 162 s | 154,6 → 100,9 s (÷ 1,5) | 683 → 493 s |
+
+- **Par rapport à `uni-v7`**, le gain est en `--release` après une modification : `hub` 4,05 → 2,36 s ; le reste bouge peu (`check` de la grosse crate 1,93 → 1,69 s).
+- **Les programmes de `natif` grossissent** (version d'essai sans profil, même code) : +6,0 % compressé en WebAssembly contre l'officiel. Cause cherchée.
+- **`RUSTC_IMAGE` ne doit pas être allumé** : une relecture neuve a trouvé un programme faux sans message (un même fichier chargé par deux modules), une erreur acceptée à tort, trois plantages à la place d'une erreur et deux avertissements périmés. Sans l'image, le même cas passe : 40 builds comparés à froid, 0 écart.
 
 ## Prochaine version, en cours (branche `uni7`)
 **Après `uni-v7`, la branche continue (`25a7e22f`, chaîne `c24`)** avec deux chantiers de plus, réunis et vérifiés le 1er janvier à 2 h :
@@ -91,7 +125,7 @@ Une crate y démarre dès les métadonnées de ses dépendances, donc parfois av
 - Vérifié sur `c12`, qui réunit le générateur, l'ordre de lancement et ces corrections : messages identiques à l'officiel dans 4 modes ; `essais/jetons.py`, 10 builds, tous les jetons rendus ; `coupure` 87 cas, `faux` 160 sur 160, 80 constructions sans plantage.
   Suite de Cargo : 4 278 passés et 6 échecs, les 5 déjà connus et un qui vient du nom du dossier de construction (`build-m`). `tests/ui` n'a pas encore été relancé sur cette réunion.
 
-## `uni-v7` (1er janvier 2027, 1 h) : remplacée par `uni-v8` avant d'être installée
+## `uni-v7` (1er janvier 2027, 1 h) : remplacée par `uni-v8`, jamais installée
 Branche `v7` (`2df4162f`), PGO avec un profil neuf, ThinLTO et BOLT. Proposée à l'utilisateur, jamais installée. **Deux défauts trouvés depuis** : `cargo build --timings` peut planter au premier build, quand le magasin relance un script de construction comme témoin (`7c0115b8` ; `CARGO_MAGASIN=0` l'évite), et les places du jobserver perdues (`84f42de1`). Sur la chaîne exacte : `faux` 160 sur 160, `juste`, `coupure` 134, `relier` 171, `semis` 64, `raccord` 95, 36 builds de vrais commits, 100 programmes au hasard, 861 essais de documentation,
 `clippy` et `rustfmt` comme `uni-v6` : 0 échec. Suites officielles et suite de Cargo sur la même source sans profil. 96 crates publiques en `--release` (13 367 essais), 0 régression.
 

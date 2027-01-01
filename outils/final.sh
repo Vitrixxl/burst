@@ -13,7 +13,7 @@ nom=${1:?nom}; branche=${2:-rapide}; shift; [ $# -gt 0 ] && shift; etapes=${*:-i
 if [ "$(uname -n)" != workstation ]; then
   g=$R/src/patch; [ -e $g/.git ] || g=$S
   git -C $g push -qf workstation:.cache/rustc-rapide/src/rustc-1.100.1-src "$branche:refs/remotes/ows/$branche" || exit 1
-  rsync -a --exclude=/essai/juste/target $R/{final,juste,faux}.sh $R/bench.py $R/projets.json $R/compte.c $R/essai workstation:.cache/rustc-rapide/; rsync -a $F/*.py $F/*.patch workstation:.cache/rustc-rapide/final/ 2>/dev/null
+  rsync -a $R/{final,juste,faux}.sh $R/bench.py $R/projets.json $R/compte.c workstation:.cache/rustc-rapide/; rsync -a $F/*.py $F/*.patch workstation:.cache/rustc-rapide/final/ 2>/dev/null
   exec ssh workstation "env PROFIL='${PROFIL:-auto}' REFAIRE='${REFAIRE:-}' J='${J:-}' bash .cache/rustc-rapide/final.sh '$nom' '$branche' $etapes"
 fi
 
@@ -85,7 +85,7 @@ FIN
 }
 x() { # x <journal> <conf> <options du compilateur> <args x.py…>
   local j=$1 c=$2 o=$3; shift 3
-  env JEMALLOC_SYS_WITH_MALLOC_CONF=$MALLOC LLVM_PROFILE_FILE=/dev/null CARGO_HOME=$R/cargo-home LD_LIBRARY_PATH=$R/llvm-ci/lib RUSTFLAGS_COMPILATEUR="$o" nice -n 39 python3 x.py "$@" --config $F/conf/$c.toml -j $J > $R/logs/final-$j.log 2>&1
+  env JEMALLOC_SYS_WITH_MALLOC_CONF=$MALLOC LLVM_PROFILE_FILE=/dev/null CARGO_HOME=$R/cargo-home LD_LIBRARY_PATH=$R/llvm-ci/lib RUSTFLAGS_COMPILATEUR="$o" nice -n 39 python3 x.py "$@" --config $F/conf/$c.toml -j $J --warnings warn > $R/logs/final-$j.log 2>&1
   local r=$?; [ $r = 0 ] || { grep -aE '^error' -A8 $R/logs/final-$j.log | head -40; tail -n 5 $R/logs/final-$j.log; }; return $r; }
 pose() { # pose <build-dir> <chaîne> : le compilateur du stage 1, déplaçable
   local b=$S/$1/$T d=$R/tc/$2; rm -rf $d; mkdir -p $d/bin $d/lib/rustlib

@@ -22,3 +22,4 @@ finally:
 for t in o.tc.split(","):
     x = [statistics.median(c) for c in zip(*F[t])]; y = [statistics.median(c) for c in zip(*M[t][1:])]
     print(f"{o.projet} {o.q} {t:8} à froid {x[0]:7.1f} G {x[1]:6.1f} s CPU {x[2]:6.1f} s | modification {y[0]:6.2f} G {y[1]:5.2f} s CPU {y[2]:5.2f} s")
+    if os.environ.get("BRUT"): print("   froid " + " ".join(f"{c[1]:.1f}" for c in F[t]) + " s ; modifications " + " ".join(f"{c[1]:.1f}" for c in M[t]) + " s", flush=True)

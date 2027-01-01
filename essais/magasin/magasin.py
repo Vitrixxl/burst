@@ -126,6 +126,10 @@ def reproductible(m):
 def variables_de_session(m):
     a, b = m.projet("a"), m.projet("b"); m.verifie(a, env=dict(CLAUDE_CODE_SESSION_ID="1", SHLVL="3", PATH="/tmp/.claude/x:" + m.env["PATH"], LD_LIBRARY_PATH="/tmp/.mount_abc/lib", XDG_DATA_DIRS="/tmp/.mount_abc/share:/usr/share"))
     r = m.verifie(b, env=dict(CLAUDE_CODE_SESSION_ID="2", T3CODE_THREAD_ID="z", LD_LIBRARY_PATH="/tmp/.mount_def/lib", XDG_DATA_DIRS="/tmp/.mount_def/share:/usr/share")); egal(r.scripts, sorted(SCRIPTS)); egal(r.rustc, sorted(LOCAUX + ["b"]))
+def variable_image(m):
+    """`RUSTC_IMAGE` ne change rien à ce que rustc produit : ni les scripts ni les crates du magasin ne doivent être refaits quand on la pose, la change ou l'enlève."""
+    a, b, c = (m.projet(x) for x in "abc"); m.verifie(a)
+    for d, v in ((b, "1"), (c, "always")): r = m.verifie(d, env=dict(RUSTC_IMAGE=v, RUSTC_IMAGE_MAX="100")); egal(r.scripts, sorted(SCRIPTS), v); egal(r.rustc, sorted(LOCAUX + [os.path.basename(d)]), v)
 def cargo_dans_cargo(m):
     """Lancé par un programme que Cargo a lancé : ses variables ne comptent pas."""
     a, b = m.projet("a"), m.projet("b"); m.verifie(a); r = m.verifie(b, env=dict(CARGO_PKG_NAME="autre", CARGO_MANIFEST_DIR="/x", OUT_DIR="/y", CARGO="/z", CARGO_TARGET_DIR=None, NUM_JOBS="3", DEBUG="x", PROFILE="x")); egal(r.scripts, sorted(SCRIPTS)); egal(r.rustc, sorted(LOCAUX + ["b"]))
