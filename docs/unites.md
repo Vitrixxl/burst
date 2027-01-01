@@ -39,17 +39,31 @@ est le même une fois importées les fonctions des autres. Tel quel, il ne repre
 - Les commits de `just` et `ripgrep` et la grosse crate ont été mesurés avant la réunion (`s6`, même découpage), le reste après (`m2`).
 
 ## La vitesse des programmes
-LLVM intègre toujours une fonction qui n'est appelée qu'une fois dans son unité. Le découpage décide donc de quelques intégrations au hasard, avec la règle de rustc aussi : `rg --json` passe de 3,50 à 4,08 G quand on
-demande 10 unités au lieu de 13. Il faut donc plusieurs tirages (nombres d'unités différents) et plusieurs programmes.
+LLVM intègre toujours une fonction qui n'est appelée qu'une fois dans son unité. Le découpage décide donc de quelques intégrations au hasard, **avec la règle de rustc aussi** : `rg --json` exécute 1,45 G d'instructions
+avec 14, 16 ou 20 unités, et 1,70 avec 10, 12, 18 ou 22. Il faut donc plusieurs tirages (nombres d'unités différents) et plusieurs programmes.
 
-| Instructions exécutées, contre la règle de rustc | Résultat |
-|---|---|
-| 23 travaux, un par crate connue (`serde_json`, `syn`, `regex`, `image`, `naga`…), 3 tirages | **−0,2 %** en moyenne ; 9 plus rapides, 4 plus lents |
-| `rg`, 14 travaux, 13 tirages | **+2,0 %** en moyenne, de 0 à +9 %. Une seule fonction, l'écriture sur la sortie, n'est plus intégrée |
+**Mon découpage avait en plus un vrai biais, corrigé.** Une fonction `#[inline]` est copiée dans chaque unité qui s'en sert. Deux modules voisins qui l'appellent une fois chacun se retrouvaient dans la même unité, avec une
+seule copie pour deux appelants : au-dessus d'un certain coût, LLVM ne l'intègre plus (`StandardStream::write` dans `rg` : coût 1 230, seuil 325). Maintenant, une telle fonction est recopiée pour chacun de ses appelants
+avant l'optimisation, jusqu'à quatre, et LLVM décide comme il l'aurait fait pour chaque module seul.
 
-**Essayé et écarté**, parce que les programmes ralentissaient :
-- couper un gros module entre ses fonctions, puis entre ses méthodes : rien de gagné sur `just` ni sur la grosse crate, et les analyseurs (`quick-xml`, `ron`, `pulldown-cmark`, `syn`) perdent 3 à 7 % ;
-- 64 unités au lieu de 16 : +2,9 %.
+| Instructions exécutées, contre la règle de rustc | Moyenne | Pire cas |
+|---|---|---|
+| `rg`, 12 travaux, 7 tirages | JSON **−8,4 %**, `--vimgrep` −5,9 %, affichage −4,3 %, le reste de −1,6 à +0,1 % | +0,5 % |
+| `just`, 9 travaux, 5 tirages | +0,3 % | +0,7 % |
+| 23 crates connues, 16 unités (le réglage par défaut) | −0,8 % | +1,9 % (`petgraph`, à la limite de ce que la mesure distingue) |
+| 23 crates connues, 13 et 19 unités | −0,2 et +0,4 % | `similar` +8,9 % à 13, `nom` +19 % à 19 ; `nom` gagne 12 % aux deux autres |
+
+**Ce que la règle coûte** : avec un cache vide, l'espace de travail demande 3,6 % d'instructions de plus sur `ripgrep` et 2,3 % sur `just` que la règle de rustc sans cache, pour le même temps. Après une modification, les 13 commits de
+`just` passent de 1 486 à 1 527 G et de 107,5 à 109,5 s.
+
+**Essayé et écarté**
+| | Programmes | Pourquoi non |
+|---|---|---|
+| Seuil d'intégration des fonctions `#[inline]` à 500 ou 800 | `rg` toujours à +3 et +5 % | le coût est de 1 230 ; plus haut, il ralentit d'autres travaux |
+| Seuil d'import de ThinLTO à 130 ou 150 au lieu de 100 | supprime un tirage malchanceux (`nom`, +19 % à 19 unités) | +3 à +4 % d'instructions à chaque build, pour un hasard que rustc a aussi |
+| Couper un gros module entre ses fonctions, puis ses méthodes | les analyseurs perdent 3 à 7 % | rien de gagné à la compilation |
+| 64 unités au lieu de 16 | +2,9 % | |
+| **Seuil d'intégration général à 400 au lieu de 250** | **−1,7 %** en moyenne sur les 23 crates, −2,4 à −7,8 % sur `rg` : plus rapide que le rustc officiel | +4 % de taille, +8 à +9 % d'instructions de compilation. Réglage possible, pas retenu : compiler vite passe d'abord |
 
 ## Vérifié sur la réunion avec `uni7` fe5911a7 (`m1`, puis `m2`)
 | Essai | Résultat |
