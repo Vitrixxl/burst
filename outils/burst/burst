@@ -1,0 +1,52 @@
+#!/bin/sh
+# burst: use this rustc and cargo instead of the system's, without touching it.
+#   burst            what is used now
+#   burst on         cargo, rustc, rustdoc, clippy and rustfmt become burst's, by links in ~/.local/bin
+#   burst off        back to the system's
+#   burst check      compile and run a small program with burst, without switching to it
+# An update or a rollback of burst is followed by itself: the links go through the active version.
+set -eu
+self=$(readlink -f "$0"); root=$(dirname "$(dirname "$self")")
+# Installed by `pkg`: apps/burst/<version>/…, and apps/burst/current is the active version
+home=$(dirname "$root"); [ -L "$home/current" ] && [ "$(readlink -f "$home/current")" = "$root" ] && root=$home/current
+bin=${BURST_BIN:-$HOME/.local/bin}
+tools="cargo rustdoc clippy-driver cargo-clippy cargo-fmt rustfmt"
+
+target() { if [ "$1" = rustc ]; then echo "$root/relay/rustc"; else echo "$root/toolchain/bin/$1"; fi; }
+ours() { [ -L "$bin/$1" ] && case "$(readlink "$bin/$1")" in */relay/rustc|*/toolchain/bin/"$1") true;; *) false;; esac; }
+
+status() {
+    if ours cargo && ours rustc; then
+        echo "burst is on: $("$bin/rustc" -V)"
+        [ "$(command -v cargo)" = "$bin/cargo" ] || echo "but \`cargo\` is $(command -v cargo) here: put $bin first in PATH"
+    else
+        echo "burst is off: \`cargo\` is $(command -v cargo || echo missing). Turn it on with: burst on"
+    fi
+}
+
+check() {
+    t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; mkdir "$t/src"
+    printf '[package]\nname = "essai"\nversion = "0.1.0"\nedition = "2024"\n[workspace]\n' > "$t/Cargo.toml"
+    echo 'fn main() { println!("{}", (1..=9u128).product::<u128>()) }' > "$t/src/main.rs"
+    for profile in "" --release; do
+        # shellcheck disable=SC2086
+        got=$(cd "$t" && PATH="$root/toolchain/bin:$PATH" RUSTC="$(target rustc)" CARGO_TARGET_DIR="$t/target" "$(target cargo)" run -q --offline $profile) || got=failed
+        [ "$got" = 362880 ] || { echo "burst does not work here ($got): nothing was changed" >&2; exit 1; }
+    done
+}
+
+case "${1:-status}" in
+on)
+    for x in rustc $tools; do
+        [ -x "$(target $x)" ] || { echo "$(target $x) is missing: nothing was changed" >&2; exit 1; }
+        if [ -e "$bin/$x" ] || [ -L "$bin/$x" ]; then ours $x || { echo "$bin/$x already exists and is not burst's: nothing was changed" >&2; exit 1; }; fi
+    done
+    case ":$PATH:" in *":$bin:"*) ;; *) echo "$bin is not in PATH: nothing was changed" >&2; exit 1;; esac
+    check; mkdir -p "$bin"
+    for x in rustc $tools; do ln -sfn "$(target $x)" "$bin/.$x.burst" && mv -fT "$bin/.$x.burst" "$bin/$x"; done
+    status;;
+off) for x in rustc $tools; do if ours $x; then rm "$bin/$x"; fi; done; status;;
+check) check; echo "burst works: $("$(target rustc)" -V)";;
+status) status;;
+*) sed -n '2,7s/^# \{0,1\}//p' "$self"; [ "$1" = --help ] || [ "$1" = -h ];;
+esac
