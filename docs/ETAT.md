@@ -31,7 +31,7 @@ Contre le rustc de l'utilisateur, sur `ows`, 20 fils (`ensemble.py`). G : millia
 | Grosse crate, `build` | 64,9 → 18,1 s | 1 094 → 528 | 7,24 → 2,24 s | 46,6 → 18,5 |
 | `check` | 36,1 → 14,5 s | 628 → 402 | 4,71 → 1,70 s | 30,3 → 16,2 |
 | `test --no-run` | 76,2 → 43,9 s | 1 709 → 761 | 8,95 → 2,90 s | 110,8 → 41,1 |
-| `build --release`, sans LTO | 122,2 → 78,5 s (ancienne référence) | 4 237 → 3 300 | 90,9 → 20,6 s | 2 489 → 367 |
+| `build --release`, sans LTO | 129,9 → 78,5 s | 4 237 → 3 300 | 89,8 → 20,6 s | 2 489 → 367 |
 | `hub`, `build` | 26,3 → 9,7 s | 1 130 → 482 | 1,41 → 0,40 s | 23,6 → 2,33 |
 | `check` | 14,3 → 6,2 s | 576 → 357 | 0,60 → 0,25 s | 5,1 → 1,44 |
 | `test --no-run` | 30,4 → 17,0 s (disque lent, à refaire) | 1 685 → 651 | 10,95 → 0,99 s (à refaire) | 117 → 5,9 |
