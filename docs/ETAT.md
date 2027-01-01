@@ -91,8 +91,8 @@ Une crate y démarre dès les métadonnées de ses dépendances, donc parfois av
 - Vérifié sur `c12`, qui réunit le générateur, l'ordre de lancement et ces corrections : messages identiques à l'officiel dans 4 modes ; `essais/jetons.py`, 10 builds, tous les jetons rendus ; `coupure` 87 cas, `faux` 160 sur 160, 80 constructions sans plantage.
   Suite de Cargo : 4 278 passés et 6 échecs, les 5 déjà connus et un qui vient du nom du dossier de construction (`build-m`). `tests/ui` n'a pas encore été relancé sur cette réunion.
 
-## `uni-v7`, prête à installer (1er janvier 2027, 1 h)
-Branche `v7` (`2df4162f`), PGO avec un profil neuf, ThinLTO et BOLT. **Proposée à l'utilisateur, pas installée.** Sur la chaîne exacte : `faux` 160 sur 160, `juste`, `coupure` 134, `relier` 171, `semis` 64, `raccord` 95, 36 builds de vrais commits, 100 programmes au hasard, 861 essais de documentation,
+## `uni-v7` (1er janvier 2027, 1 h) : remplacée par `uni-v8` avant d'être installée
+Branche `v7` (`2df4162f`), PGO avec un profil neuf, ThinLTO et BOLT. Proposée à l'utilisateur, jamais installée. **Deux défauts trouvés depuis** : `cargo build --timings` peut planter au premier build, quand le magasin relance un script de construction comme témoin (`7c0115b8` ; `CARGO_MAGASIN=0` l'évite), et les places du jobserver perdues (`84f42de1`). Sur la chaîne exacte : `faux` 160 sur 160, `juste`, `coupure` 134, `relier` 171, `semis` 64, `raccord` 95, 36 builds de vrais commits, 100 programmes au hasard, 861 essais de documentation,
 `clippy` et `rustfmt` comme `uni-v6` : 0 échec. Suites officielles et suite de Cargo sur la même source sans profil. 96 crates publiques en `--release` (13 367 essais), 0 régression.
 
 Contre le rustc de l'utilisateur, sur `ows`, 20 fils, machine calme, sans le magasin (`ensemble.py`, modification : médiane de 3) :

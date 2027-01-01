@@ -53,7 +53,14 @@ l'incrémental quand le cache des unités peut servir et que le profil fixe `cod
 
 Un seul travail, `courbes`, gagne 4,5 % et tire ces moyennes vers le bas : il doit ça au saut des fonctions importées, pas à la coupe. Sans lui, la moyenne est de +0,04 %.
 
-`rg` et `just`, 4 nombres d'unités chacun (`rgjust.sh`) : `rg` +0,03 % en moyenne, pire travail +0,32 % ; peu d'unités y sont assez grosses pour être coupées (12).
+Deux vrais programmes, 4 nombres d'unités chacun (`rgjust.sh`) :
+
+| | En moyenne | Pire | |
+|---|---|---|---|
+| `rg`, 13 travaux | +0,03 % | +0,32 % | peu d'unités assez grosses pour être coupées (12) |
+| `just`, 6 travaux | **+0,69 %** | +0,71 % | 53 unités coupées. Un million d'instructions de plus à chaque lancement, toujours le même : la libération d'un `BTreeSet` n'est plus intégrée dans le parseur |
+
+Copier les voisines jusqu'à 100 instructions au lieu de 50 rattraperait sans doute `just`, pour 3 % d'instructions de compilation de plus sur une grosse crate. Pas retenu.
 
 ## Ce que `tests/ui` a trouvé
 Avec `-O`, 4 unités, le débogage et **chaque unité coupée au plus fin** (`RUSTC_SIZE_OF_PARTS=1`). Quatre défauts que ni mes essais ni le banc ne montraient, tous corrigés :
@@ -69,11 +76,10 @@ Avec `-O`, 4 unités, le débogage et **chaque unité coupée au plus fin** (`RU
 constantes égales et dit lui-même que ce n'est pas garanti. 11 264 unités coupées, 47 980 morceaux.
 
 Autres contrôles : `essais/morceaux/coupe.sh` (8 sur 8 : même sortie, mêmes paniques, même programme d'une construction à l'autre) ; `positions.py` coupé au plus fin : messages, piles d'appels et octets identiques avec ou sans cache.
-**Encore à expliquer** : la liste des lignes de débogage diffère parfois de celle faite avec les vraies lignes (2 tours sur 27, et tous ceux où une panne est simulée).
+La liste des lignes de débogage a parfois quelques entrées de plus ou de moins qu'avec les vraies lignes (4 sur 12 174), mais **aucune ligne n'est d'un seul côté** (`ecart.sh`) : la coupe recopie une fonction une fois de plus ou de moins.
 
 ## Ce qui n'est pas fait
 - La grosse crate à froid : trouver le nombre d'unités qui coûte moins sans perdre le gain.
-- `positions.py` : voir ci-dessus.
 - Un vrai débogueur, une autre machine que x86-64, LTO (rien n'y change).
 
 ## Les secondes

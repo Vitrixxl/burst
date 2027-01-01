@@ -244,6 +244,10 @@ def script_curieux_mais_sage(m):
     """Un script qui pourrait chercher le projet, mais ne dépend que du système : partagé, même quand le système change."""
     D = {"mixte": []}; C = 'if std::env::args().nth(1).is_some() { panic!() } println!("{}", mixte::V);'; a, b, c, d = (m.projet(x, D, C) for x in "abcd"); m.verifie(a); egal(m.verifie(b).rustc, ["b"]); E = dict(VAR_MIXTE="neuf"); r = m.verifie(c, env=E); assert "mixte" in r.rustc and "/c/target/debug/build/mixte/" not in r.err.split("Finished")[0].split("--crate-name mixte")[1]
     egal(m.verifie(d, env=E).rustc, ["d"], "le nouveau résultat est partagé aussi"); assert m.verifie(a).rien and m.verifie(d, env=E).rien
+def duree_des_unites(m):
+    """`--timings` quand un script est aussi lancé comme témoin : la même tâche annonce deux commandes, et Cargo s'arrêtait là-dessus."""
+    D = {"fouineuse": [], "mixte": [], "feuille": []}; C = 'if std::env::args().nth(1).is_some() { panic!() } println!("{} {} {}", fouineuse::V, mixte::V, feuille::valeur());'
+    for n in "ab": d = m.projet(n, D, C); r = m.verifie(d, "build", "--timings"); egal(len(glob.glob(d + "/target/cargo-timings/cargo-timing.html")), 1, n)
 def fichier_du_projet(m):
     """Un script qui déclare un fichier du projet : jamais partagé, et suivi comme avant."""
     a, b = m.projet("a", {"dehors": []}, 'println!("{}", dehors::V);'), m.projet("b", {"dehors": []}, 'println!("{}", dehors::V);')
