@@ -57,6 +57,7 @@ demande 10 unités au lieu de 13. Il faut donc plusieurs tirages (nombres d'unit
 | Programmes et `.rlib` contre un cache vide, au même endroit, sans LTO : 17 versions de `hub`, `just` et `ripgrep` | 0 octet différent |
 | La même chose avec LTO, complet (`hub`, `just`) et `thin` (`ripgrep`) : 14 versions | 0 octet différent |
 | `essais/release/positions.py` : crates tirées au hasard où tout panique, 5 réglages de débogage, 10 modifications chacune ; messages, piles d'appels et lignes contre les vraies lignes données à LLVM | 0 écart |
+| `essais/release/pannes.py` : 17 programmes (`.loc`, `.file`, `.pushsection .debug_line`, `.debug_info`, `.debug_abbrev`, fonction de 3 000 lignes, fichier généré de 70 000), 3 débogages, 1 et 16 unités, et des échecs forcés | 102 cas contre le rustc officiel, mêmes messages une seule fois et même programme ; 96 vrais détours, 1 998 forcés |
 | `tests/ui` | 22 109 passés, 22 échecs : ceux d'`uni7` |
 | `tests/ui` avec `-O`, débogage et 4 unités : sans cache, cache vide, cache déjà rempli | 21 991 passés et les mêmes 140 échecs les trois fois ; 17 000 unités faites, 1 500 reprises au dernier passage |
 | `tests/incremental`, `codegen-units` | 178 passés et les 2 échecs connus ; 46 sur 46 |
@@ -73,6 +74,8 @@ demande 10 unités au lieu de 13. Il faut donc plusieurs tirages (nombres d'unit
 - **Seulement en x86-64 Linux**, sans LTO ni `incremental = true`. Ailleurs le cache marche, mais les sommes et les lignes salissent les unités comme avant.
 - **En CI ou avec `CARGO_MODULE_CACHE=0`, le découpage redevient celui de rustc** : ce n'est pas le même programme que sur la machine de développement.
 - Une unité dont LLVM a dit quelque chose n'est jamais reprise, pour que le message revienne à chaque fois.
+- **Un objet que notre lecteur de DWARF ne comprend pas n'est pas une erreur** : `asm!` peut ajouter n'importe quoi dans `.debug_line`. Cette unité seule repasse dans LLVM avec les vraies lignes dans son IR, sans refaire le
+  frontal ni répéter un message. Elle le refait à chaque build. La raison ne va que dans `RUSTC_MODULE_CACHE_LOG`.
 
 ## Ce qui reste, par ordre de secondes gagnées
 1. **Une grosse unité sur plusieurs fils.** LLVM sait couper un module après l'optimisation (`SplitModule`) : les intégrations sont faites, la vitesse ne devrait pas bouger. Au plus 14 s sur les 58 de la grosse crate, estimé, pas essayé.
