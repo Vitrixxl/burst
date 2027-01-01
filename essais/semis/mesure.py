@@ -3,7 +3,7 @@
 Variantes : base (tc/base, le rustc de l'utilisateur), froid (ni semis ni magasin), magasin (sans semis), semis (avec magasin si la chaîne en a un), sccache (CARGO_SEMIS=0, avec le rustc-wrapper de la machine), semis+sccache. Le dépôt mesuré est une copie, dans bench-semis/."""
 import argparse, json, os, re, shutil, subprocess, sys, threading, time
 R = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); H = os.path.expanduser("~"); SRC = H + "/.cache/rustc-rapide/bench"
-P = {"hub": dict(copie=["hub"], ws="hub", edit="crates/coeur/src/commandes.rs"), "natif": dict(copie=["natif", "scrambler", "data", "assets", "tests", "src"], ws="natif", edit="ui/src/timer.rs")}
+P = {"hub": dict(copie=["hub"], ws="hub", edit="crates/coeur/src/commandes.rs"), "natif": dict(copie=["natif", "scrambler", "data", "assets", "tests", "src"], ws="natif", edit="ui/src/timer.rs"), "fleet": dict(copie=["fleet", "api"], ws="fleet", edit="src/config.rs")}
 a = argparse.ArgumentParser(); a.add_argument("chaine"); a.add_argument("projet"); a.add_argument("quoi", nargs="?", default="build"); a.add_argument("-n", type=int, default=1)
 a.add_argument("-v", default="froid,semis"); a.add_argument("-j", default=""); a.add_argument("--garde", action="store_true"); a.add_argument("--refais", action="store_true"); o = a.parse_args()
 T = f"{R}/tc/{o.chaine}/bin"; p = P[o.projet]; base = f"{R}/bench-semis/{o.projet}"; princ = base + "/principal"

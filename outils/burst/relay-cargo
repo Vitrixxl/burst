@@ -1,6 +1,8 @@
 #!/bin/sh
-# burst 9 starts the first build of a new git worktree from what its neighbour has compiled. It could take the output of a build script
-# or of a macro that reads a folder, made before the last change of that folder: the program was then an old one, without a word.
-# This is off until burst 10, that fixes it. `CARGO_SEMIS=1` turns it on again.
-export CARGO_SEMIS="${CARGO_SEMIS:-0}"
+# What is off in burst 9 until burst 10, that fixes it:
+# - starting the first build of a new git worktree from what its neighbour has compiled. It could take what a build script or a macro made
+#   from the files of the neighbour. `CARGO_SEMIS=1` turns it on again.
+# - generating the code of development builds without LLVM: a comparison could be lost right after a call to a `#[cold]` function, and the
+#   program was wrong, without a word. Cargo compiles again all that was made that way, as it follows this variable.
+export CARGO_SEMIS="${CARGO_SEMIS:-0}" RUSTC_DEV_BACKEND="${RUSTC_DEV_BACKEND:-llvm}"
 exec "$(dirname "$(readlink -f "$0")")/../libexec/cargo" "$@"

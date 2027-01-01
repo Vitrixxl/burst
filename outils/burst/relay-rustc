@@ -2,7 +2,8 @@
 # A program rather than a link: `sccache` looks for the libraries of rustc next to the path it is given. It comes with each version,
 # so that its date changes with it: this is how `sccache` and Cargo know that the compiler is not the same.
 #
-# burst 9 could wait forever in the `--release` builds with LTO, where a crate leaves its functions to the program: two threads of
-# the front end waited for each other. These get a single one.
+# Until burst 10: a single thread for the front end in the `--release` builds with LTO, where two of them could wait for each other forever,
+# and LLVM for development builds (see the relay of Cargo).
 case " $* " in *defer-codegen*) export RUSTC_JOBS_FRONTEND=1;; esac
+export RUSTC_DEV_BACKEND="${RUSTC_DEV_BACKEND:-llvm}"
 exec "$(dirname "$(readlink -f "$0")")/../toolchain/bin/rustc" "$@"

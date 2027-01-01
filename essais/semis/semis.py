@@ -109,7 +109,7 @@ def geste(titre, attendu=None, **k):
     def f(g): G[titre] = (g, attendu, k); return g
     return f
 # `attendu` : crates recompilées au premier build du worktree neuf
-TOUJOURS = ["avecenv", "chemin", "ecrit", "genere", "modeles", "partage", "prog", "pur", "sansdecl"]  # elles citent leur dossier, ou il y a un doute
+TOUJOURS = ["avecenv", "chemin", "ecrit", "genere", "lit", "modeles", "partage", "prog", "pur", "sansdecl"]  # elles citent leur dossier, ou il y a un doute
 geste("identique", TOUJOURS)(lambda p, n: None)
 geste("espaces et accents", TOUJOURS, nom="un dossier à moi")(lambda p, n: None)
 geste("dans le voisin lui-même", TOUJOURS, nom="principal/.travaux/neuf", dedans=True)(lambda p, n: None)

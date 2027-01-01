@@ -34,6 +34,10 @@ CRATES = {
   "dehors": dict(build='''fn main() { println!("cargo:rerun-if-env-changed=CHEMIN_DEHORS"); let Ok(p) = std::env::var("CHEMIN_DEHORS") else { println!("cargo:rustc-env=DEHORS=sans"); return };
     println!("cargo:rerun-if-changed={p}"); println!("cargo:rustc-env=DEHORS={}", std::fs::read_to_string(&p).unwrap_or("illisible".into()).trim()); }''',
     src='pub const V: &str = env!("DEHORS");'),
+  # dépend de tout un dossier hors du paquet : noms, contenus, dossiers vides
+  "dossiere": dict(build='''fn liste(d: &std::path::Path, n: &str, v: &mut Vec<String>) { for e in std::fs::read_dir(d).unwrap() { let p = e.unwrap().path(); let n = format!("{n}{}", p.file_name().unwrap().to_str().unwrap()); if p.is_dir() { v.push(format!("{n}/")); liste(&p, &format!("{n}/"), v) } else { v.push(format!("{n}={}", std::fs::read_to_string(&p).unwrap())) } } }
+    fn main() { println!("cargo:rerun-if-env-changed=CHEMIN_DOSSIER"); let p = std::env::var("CHEMIN_DOSSIER").unwrap(); println!("cargo:rerun-if-changed={p}"); let mut v = vec![]; liste(p.as_ref(), "", &mut v); v.sort(); println!("cargo:rustc-env=D={}", v.join(",")); }''',
+    src='pub const V: &str = env!("D");'),
   # copie un fichier à côté du programme, comme ort ou sdl2
   "evadee": dict(build='''fn main() { println!("cargo:rerun-if-changed=build.rs"); let o = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(o.ancestors().nth(4).unwrap().join("evadee.txt"), "bien").unwrap(); }''',

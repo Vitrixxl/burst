@@ -153,6 +153,16 @@ def fichier_dehors(m):
     ecrit("deux"); r = m.verifie(b, env=E); egal(r.rustc, ["b", "dehors"]); r = m.verifie(a, env=E); egal(r.rustc, ["a"]); assert m.verifie(a, env=E).rien
     ecrit("deux"); r = m.verifie(c, env=E); egal(r.rustc, sorted(LOCAUX + ["c"]), "même contenu"); assert "dehors" in r.scripts
     os.remove(f); m.verifie(a, env=E); assert m.verifie(a, env=E).rien or True
+def dossier_dehors(m):
+    """Un script qui surveille un dossier hors du paquet, où les dates mentent : remplacé par un plus vieux, effacé, ajouté, avec la date du dossier remise. Le projet neuf n'a que le magasin pour répondre."""
+    f = m.t + "/dossier"; E = dict(CHEMIN_DOSSIER=f); D = {"dossiere": []}; C = 'println!("{}", dossiere::V);'; i = iter(range(99)); date = lambda *p: [os.utime(x, (1.6e9, 1.6e9)) for x in p]
+    def voit(juste, partage=False):
+        time.sleep(.05); d = m.projet(f"p{next(i)}", D, C); r = m.verifie(d, env=E); egal(m.programme(d)[0][1].strip(), juste); assert not partage or "dossiere" not in r.rustc, "aurait dû venir du magasin"; assert m.cargo(d, env=E).rien
+        m.cargo(fixe, env=E); egal(m.programme(fixe)[0][1].strip(), juste, "projet déjà construit")
+    def pose(p, t): open(f + "/neuf", "w").write(t); date(f + "/neuf"); os.rename(f + "/neuf", f"{f}/{p}"); date(f, f + "/sous")
+    fixe = m.projet("fixe", D, C); os.makedirs(f + "/sous"); pose("a", "un"); pose("sous/b", "deux"); voit("a=un,sous/,sous/b=deux"); voit("a=un,sous/,sous/b=deux", True)
+    pose("sous/b", "sept"); voit("a=un,sous/,sous/b=sept"); os.remove(f + "/a"); date(f); voit("sous/,sous/b=sept"); os.mkdir(f + "/vide"); date(f, f + "/vide"); voit("sous/,sous/b=sept,vide/"); voit("sous/,sous/b=sept,vide/", True)
+    os.rmdir(f + "/vide"); date(f); voit("sous/,sous/b=sept"); os.rename(f + "/sous/b", f + "/sous/c"); date(f + "/sous"); voit("sous/,sous/c=sept")
 def fonctionnalites(m):
     a, b = m.projet("a"), m.projet("b", {**TOUT, "feuille": ["plus"]}); m.verifie(a); r = m.verifie(b); assert "feuille" in r.rustc and "haute" in r.rustc and "macros" not in r.rustc, r.rustc
     assert m.verifie(a).rien and m.verifie(b).rien

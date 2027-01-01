@@ -63,7 +63,8 @@ instruction de plus. C'est ce qui donnait autant d'instructions que l'officiel e
   `juste`. `coretests` 3 447 et `alloctests` 2 400, générateur forcé et vérifié : 0 échec. Corpus `build` et `test` : rien de nouveau. `tests/ui` 22 109 passés et 22 connus ;
   sans optimisation 22 107 et 24 connus, les mêmes un par un.
 - **Piège** : deux passes de `tests/ui` avec d'autres réglages dans le même dossier se reprennent leurs résultats (22 371 « ignorés » en 8 secondes). Il faut `--force-rerun`.
-- **Pas fait** : `tests/incremental`, `run-make`, la suite de Cargo, et le débogueur à la main sur une fonction sans cadre de pile au-delà d'un essai.
+- `incremental`, `codegen-units` et `mir-opt` 625 passés, `run-make` 400, la suite de Cargo 4 283 : dans chacune, les mêmes échecs que la référence, un par un (12, 3 et 9).
+- **Pas fait** : le débogueur à la main sur une fonction sans cadre de pile, au-delà d'un essai.
 
 ## Ce qui reste
 - Les sauts inutiles d'un bloc à l'autre, les `setcc` relus deux instructions plus loin, les écritures que personne ne relit.

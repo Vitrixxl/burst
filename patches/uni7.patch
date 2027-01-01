@@ -5306,10 +5306,10 @@ index 00000000..8fe45b00
 +}
 diff --git a/compiler/rustc_codegen_cranelift/src/direct/mod.rs b/compiler/rustc_codegen_cranelift/src/direct/mod.rs
 new file mode 100644
-index 00000000..5e8f9780
+index 00000000..3ea8bd8f
 --- /dev/null
 +++ b/compiler/rustc_codegen_cranelift/src/direct/mod.rs
-@@ -0,0 +1,2750 @@
+@@ -0,0 +1,2753 @@
 +//! Goes from Cranelift IR to x86-64 machine code in one pass, for unoptimized builds.
 +//!
 +//! Cranelift builds a second representation of each function, allocates its registers with a global view and then emits it:
@@ -6601,7 +6601,10 @@ index 00000000..5e8f9780
 +
 +    /// Whether the only user of a comparison is the next instruction, that takes a condition.
 +    fn is_next_condition(&self, func: &Function, inst: Inst, result: Value) -> bool {
-+        if self.vals[result.index()].uses != 1 {
++        // The uses that are left are not all of them: a block that rarely runs is emitted after those that read its values, which
++        // are on the stack.
++        let val = &self.vals[result.index()];
++        if val.uses != 1 || val.is_global {
 +            return false;
 +        }
 +        let mut next = func.layout.next_inst(inst);
@@ -7549,7 +7552,7 @@ index 00000000..5e8f9780
 +                    AtomicRmwOp::Xor => Alu::Xor,
 +                    _ => Alu::And,
 +                };
-+                if op != AtomicRmwOp::Nand && self.vals[result.index()].uses == 0 {
++                if op != AtomicRmwOp::Nand && !self.vals[result.index()].is_used {
 +                    let mem = self.mem(func, address, 0);
 +                    let source = self.reg_of(func, value);
 +                    self.asm.lock_alu_mr(alu, size, mem, source);
