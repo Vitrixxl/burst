@@ -9,7 +9,7 @@ def crate(n, k, lib=40):
     open(d + "/src/lib.rs", "w").write("\n" * (k % 5) + m + "#[test]\nfn essai() { assert!(m3::f3(4) > 0); }\n"); open(d + "/src/main.rs", "w").write(f"fn main() {{ println!(\"{{}}\", " + " + ".join(f"{n}::m{i}::f{i % 6}(5)" for i in range(lib)) + "); }\n"); return d
 def go(d, *a, cible="t", **e):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST"))}; env.update(RUSTC=B + "/rustc", CARGO_BUILD_RUSTC_WRAPPER="", CARGO_TARGET_DIR=f"{d}/{cible}", RUSTFLAGS="-Clinker-features=-lld", CARGO_MAGASIN="0", CARGO_SEMIS="0", CARGO_TERM_COLOR="never", CARGO_BUILD_JOBS="4", RUSTC_RELEASE_GRAPH="1", RUSTC_MODULE_CACHE_LOG=S + "/j", XDG_CACHE_HOME=S + "/cache", **e)
-    open(S + "/j", "w").close(); r = subprocess.run([B + "/cargo", *(a or ("build",)), "--release"], cwd=d, env=env, capture_output=True, text=True); l = [x for x in r.stderr.splitlines() if x.strip() and not any(y in x for y in ("Compiling", "Finished", "Executable"))]; j = [x.split("\t")[:2] for x in open(S + "/j")]
+    open(S + "/j", "w").close(); r = subprocess.run([B + "/cargo", *(a or ("build",)), "--release"], cwd=d, env=env, capture_output=True, text=True); l = [x for x in r.stderr.splitlines() if x.strip() and not any(y in x for y in ("Compiling", "Finished", "Executable", "Blocking waiting for file lock"))]; j = [x.split("\t")[:2] for x in open(S + "/j")]
     return r.returncode, l, j.count(["graph", "found"]), j.count(["optimized", "made"]), r.stderr.count("Compiling")
 md = lambda f: hashlib.md5(open(f, "rb").read()).hexdigest()
 def verifie(quoi, d, n, r):
