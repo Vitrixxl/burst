@@ -27,10 +27,10 @@ burst 9 against the unmodified rustc 1.100.1 of a Linux distribution, same machi
 | `check` | 36.1 → 14.5 s | ÷ 1.6 | 4.71 → 1.70 s | ÷ 1.9 |
 | `test --no-run` | 76.2 → 43.9 s | ÷ 2.2 | 8.95 → 2.90 s | ÷ 2.7 |
 | `build --release` | 129.9 → 78.5 s | ÷ 1.3 | 89.8 → 20.6 s | ÷ 6.8 |
-| Project of 300 crates, `build` | 26.3 → 9.7 s | ÷ 2.3 | 1.41 → 0.40 s | ÷ 10 |
+| Project of 300 crates, `build` | 25.3 → 9.0 s | ÷ 2.4 | 1.40 → 0.36 s | ÷ 10 |
 | `check` | 14.3 → 6.2 s | ÷ 1.6 | 0.60 → 0.25 s | ÷ 3.5 |
 | `build --release` | 45.2 → 31.4 s | ÷ 1.4 | 12.0 → 2.36 s | ÷ 13 |
-| A native program, `--release` with thin LTO | 185 → 54 s | ÷ 2.4 | 146 → 19 s | ÷ 7.5 |
+| A native program, `--release` with thin LTO | 185 → 47 s | ÷ 2.4 | 146 → 20 s | ÷ 7.5 |
 
 Memory at its peak goes down in every case measured (by 5 % to 84 %), except for `check` of the large crate from scratch (+2 %).
 

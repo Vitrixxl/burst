@@ -32,11 +32,12 @@ Contre le rustc de l'utilisateur, sur `ows`, 20 fils (`ensemble.py`). G : millia
 | `check` | 36,1 → 14,5 s | 628 → 402 | 4,71 → 1,70 s | 30,3 → 16,2 |
 | `test --no-run` | 76,2 → 43,9 s | 1 709 → 761 | 8,95 → 2,90 s | 110,8 → 41,1 |
 | `build --release`, sans LTO | 129,9 → 78,5 s | 4 237 → 3 300 | 89,8 → 20,6 s | 2 489 → 367 |
-| `hub`, `build` | 26,3 → 9,7 s | 1 130 → 482 | 1,41 → 0,40 s | 23,6 → 2,33 |
+| `hub`, `build` | 25,3 → 9,0 s (`uni-v8` : 8,9) | 1 130 → 478 | 1,40 → 0,36 s | 23,6 → 2,33 |
 | `check` | 14,3 → 6,2 s | 576 → 357 | 0,60 → 0,25 s | 5,1 → 1,44 |
 | `test --no-run` | 30,4 → 17,0 s (disque lent, à refaire) | 1 685 → 651 | 10,95 → 0,99 s (à refaire) | 117 → 5,9 |
 | `build --release`, sans LTO | 45,2 → 31,4 s | 3 495 → 2 488 | 12,04 → 2,36 s | 565 → 43,8 |
-| `natif`, son programme principal, LTO thin | 184,7 → 53,5 s (`uni-v8` : 42,4, machine plus calme) | 5 492 → 2 309 | 145,6 → 19,2 s | 2 033 → 271 |
+| `natif`, son programme principal, LTO thin | 184,7 → 47,4 s (médiane de 3, alternée avec `uni-v8` : 43,7) | 5 492 → 2 309 | 145,6 → 20,3 s (`uni-v8` : 22,0) | 2 033 → 271 |
+| `natif`, tout l'espace de travail, LTO thin | 209,1 → 147,6 s | 8 491 → 5 802 | 160,3 → 104,9 s | 3 922 → 2 670 |
 
 - `uni-v9` fait 1 à 2 % d'instructions de plus que `uni-v8` à froid, et autant après une modification.
 - **Défaut de vitesse connu** : l'ordonnanceur de notre Cargo parcourt toute la file pour chaque crate qui attend, à chaque événement ; 46 G sur 380 dans un build complet de `hub`. Aucun effet sur le résultat. Corrigé pour burst 10.

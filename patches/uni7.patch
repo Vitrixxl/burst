@@ -10485,7 +10485,7 @@ index 00000000..40ec53c9
 +    }
 +}
 diff --git a/compiler/rustc_codegen_ssa/src/back/link.rs b/compiler/rustc_codegen_ssa/src/back/link.rs
-index a9c9df94..436e2b1b 100644
+index a9c9df94..23237b04 100644
 --- a/compiler/rustc_codegen_ssa/src/back/link.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/link.rs
 @@ -56,6 +56,7 @@ use super::archive::{
@@ -10633,7 +10633,7 @@ index a9c9df94..436e2b1b 100644
  }
  
  fn strip_with_external_utility(sess: &Session, util: &str, out_filename: &Path, options: &[&str]) {
-@@ -2106,6 +2161,18 @@ fn get_object_file_path(sess: &Session, name: &str, self_contained: bool) -> Pat
+@@ -2106,6 +2161,23 @@ fn get_object_file_path(sess: &Session, name: &str, self_contained: bool) -> Pat
      PathBuf::from(name)
  }
  
@@ -10646,13 +10646,18 @@ index a9c9df94..436e2b1b 100644
 +    if env::var_os("MOLD_JOBS").is_none() {
 +        process.env("MOLD_JOBS", "1");
 +    }
++    // It also asks for huge pages for all of its memory. On a machine which has been up for a while, the kernel has to make them
++    // by moving other pages around, which takes longer than what they save.
++    if env::var_os("MIMALLOC_ALLOW_THP").is_none() {
++        process.env("MIMALLOC_ALLOW_THP", "0");
++    }
 +    process
 +}
 +
  fn exec_linker(
      sess: &Session,
      cmd: &Command,
-@@ -2123,7 +2190,7 @@ fn exec_linker(
+@@ -2123,7 +2195,7 @@ fn exec_linker(
      // The theory is that this is then accepted on all linkers and the linker
      // will read all its options out of there instead of looking at the command line.
      if !cmd.very_likely_to_exceed_some_spawn_limit() {
@@ -10661,7 +10666,7 @@ index a9c9df94..436e2b1b 100644
              Ok(child) => {
                  let output = child.wait_with_output();
                  flush_linked_file(&output, out_filename)?;
-@@ -2170,7 +2237,7 @@ fn exec_linker(
+@@ -2170,7 +2242,7 @@ fn exec_linker(
      fs::write(&file, &bytes)?;
      cmd2.arg(format!("@{}", file.display()));
      info!("invoking linker {:?}", cmd2);
@@ -10670,7 +10675,7 @@ index a9c9df94..436e2b1b 100644
      flush_linked_file(&output, out_filename)?;
      return output;
  
-@@ -4188,6 +4255,25 @@ fn add_lld_args(
+@@ -4188,6 +4260,25 @@ fn add_lld_args(
      }
  }
  
