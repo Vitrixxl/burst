@@ -7,8 +7,13 @@
 # An update or a rollback of burst is followed by itself: the links go through the active version.
 set -eu
 self=$(readlink -f "$0"); root=$(dirname "$(dirname "$self")")
-# Installed by `pkg`: apps/burst/<version>/…, and apps/burst/current is the active version
-home=$(dirname "$root"); [ -L "$home/current" ] && [ "$(readlink -f "$home/current")" = "$root" ] && root=$home/current
+# Installed by `pkg`, it is in apps/burst/<version>/, and apps/burst/current is the active version: the links go through it
+up=$root; rest=
+while [ "$up" != / ]; do
+    parent=$(dirname "$up")
+    if [ -L "$parent/current" ] && [ "$(readlink -f "$parent/current")" = "$up" ]; then root=$parent/current$rest; break; fi
+    rest=/$(basename "$up")$rest; up=$parent
+done
 bin=${BURST_BIN:-$HOME/.local/bin}
 tools="cargo rustdoc clippy-driver cargo-clippy cargo-fmt rustfmt"
 

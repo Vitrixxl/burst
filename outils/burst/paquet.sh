@@ -2,11 +2,12 @@
 # paquet.sh <dossier de la chaîne> <numéro, ex. 9> [sortie] : l'archive d'une version de burst, que Software (`pkg add Vitrixxl/burst`) sait installer et mettre à jour.
 # Une seule commande dans bin/, `burst` : Software refuse à raison qu'une archive cache cargo et rustc ; c'est `burst on` qui le fait, une fois pour toutes.
 set -euo pipefail
+# Le dossier de l'archive ne porte pas de numéro : Software garde son nom, et les liens de `burst on` passent par lui d'une version à l'autre
 ici=$(cd "$(dirname "$0")" && pwd); src=$(cd "${1:?chaîne}" && pwd); n=${2:?numéro}; out=$(realpath "${3:-.}"); nom=burst-v$n-x86_64-linux-gnu
-t=$(mktemp -d -p "$out"); trap 'rm -rf "$t"' EXIT; d=$t/$nom; mkdir -p "$d"/{bin,relay,toolchain}
+t=$(mktemp -d -p "$out"); trap 'rm -rf "$t"' EXIT; d=$t/burst; mkdir -p "$d"/{bin,relay,toolchain}
 cp -al "$src"/{bin,lib} "$d/toolchain/" 2>/dev/null || cp -a "$src"/{bin,lib} "$d/toolchain/"; [ -d "$src/libexec" ] && cp -a "$src/libexec" "$d/toolchain/"
 install -m755 "$ici/burst" "$d/bin/burst"; install -m755 "$ici/relay-rustc" "$d/relay/rustc"; cp "$src/version-source" "$d/toolchain/"; printf 'burst %s, %s\n' "$n" "$("$src/bin/rustc" -V)" > "$d/VERSION"
 for f in LICENSE-APACHE LICENSE-MIT COPYRIGHT; do [ -f "${LICENCES:?dossier des sources, pour les licences}/$f" ] && cp "$LICENCES/$f" "$d/"; done
 # Aucun nom privé dans ce qui devient public. INTERDIT : local.interdit sans les motifs d'adresses et de clés, que Cargo et la documentation de Rust contiennent d'origine
 if [ -n "${INTERDIT:-}" ]; then grep -rlaiE -f "$INTERDIT" "$d" && { echo "REFUSÉ : noms privés"; exit 1; }; fi
-tar -C "$t" --sort=name --owner=0 --group=0 --numeric-owner -cf - "$nom" | zstd -T"${J:-4}" -"${Z:-19}" -q -f -o "$out/$nom.tar.zst"; ls -l "$out/$nom.tar.zst" | awk '{print $5/1048576 " Mo", $9}'
+tar -C "$t" --sort=name --owner=0 --group=0 --numeric-owner -cf - burst | zstd -T"${J:-4}" -"${Z:-19}" -q -f -o "$out/$nom.tar.zst"; ls -l "$out/$nom.tar.zst" | awk '{print $5/1048576 " Mo", $9}'
