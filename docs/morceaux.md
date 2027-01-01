@@ -89,6 +89,7 @@ La liste des lignes de débogage a parfois quelques entrées de plus ou de moins
 | `ripgrep` | 10 | **0** | 499 |
 | Programme natif, `quick` | 12, dont 6 avec la version réunie | **0** | 2 749 |
 | `hub` | 11 | **0** | 3 947 |
+| Grosse crate | 3 | **0** | 1 792 |
 
 **`gdb`** (`essais/morceaux/gdb/compare.py`) : le même programme, sans coupe puis coupé au plus fin, 5 jeux d'options (`-O`, 4 et 16 unités, `opt-level` 1 et `s`, pointeurs de pile gardés). Mêmes points d'arrêt, mêmes piles, 520 valeurs comparées, aucune
 différente. Un ou deux arguments sont « optimized out » dans la version coupée et pas dans l'autre. Un défaut d'affichage trouvé, puis corrigé : une statique entièrement calculée à la compilation donnait « No symbol » au lieu de « optimized out ».
