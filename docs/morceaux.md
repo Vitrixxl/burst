@@ -102,7 +102,7 @@ différente. Un ou deux arguments sont « optimized out » dans la version coup�
 destructeur, des vtables et des paniques qui traversent les modules. Avec `coupe.rs`, 11 jeux d'options et 3 tailles de morceaux : 66 comparaisons, 0 différence, et deux constructions toujours identiques.
 
 ## Ce qui n'est pas fait
-- La grosse crate à froid : trouver le nombre d'unités qui coûte moins sans perdre le gain.
+- La grosse crate à froid : passer de 126 à 32 unités (voir le tableau plus bas), une fois mesuré en secondes sur une machine calme.
 - Une autre machine que x86-64, LTO (rien n'y change).
 
 ## Les secondes
@@ -127,6 +127,19 @@ destructeur, des vtables et des paniques qui traversent les modules. Avec `coupe
 - **`hub` gagne peu à 6 fils** : ses commits touchent plusieurs crates à la fois, il y a déjà du travail pour tout le monde.
 - **Le programme natif gagne moins avec beaucoup de cœurs** : sans l'incrémental, son frontal passe de 1,2 à 3,7 s et devient le plus long. Le graphe de dépendances en `--release` (`release-graphe`) le lui rendrait.
 - **La grosse crate paie à froid** : elle passe de 16 à environ 126 unités, qui recopient les mêmes petites fonctions. Son plus gros module fait à lui seul 369 000 : aucune règle qui garde un module entier ne peut le réduire.
+
+## Combien d'unités pour la grosse crate
+Instructions, `archlinux`, même chaîne avec une taille d'unité réglable :
+
+| Unités | À froid | Après trois vrais commits |
+|---|---|---|
+| 16, sans coupe (`uni7`) | 3 104 G | 3 641 G |
+| 16, coupées | 3 192 G (+3 %) | 2 734 G (−25 %) |
+| 32, coupées | 3 348 G (+8 %) | 2 500 G (−31 %) |
+| 64, coupées | 3 438 G (+11 %) | 2 469 G (−32 %) |
+| 126, coupées (`uni-v8`) | 3 492 G (+12 %) | 2 417 G (−34 %) |
+
+La coupe seule coûte 3 % à froid, le reste vient du nombre d'unités. **32 garde presque tout le gain** pour un tiers de surcoût en moins. Les secondes n'ont pas été mesurées, la machine était chargée.
 
 ## Fichiers touchés
 `rustc_llvm` (`PassWrapper.cpp`) ; `rustc_codegen_llvm` (`back/lto.rs`, `back/write.rs`, `back/llvm_backend.rs`, `llvm/ffi.rs`) ; `rustc_codegen_ssa` (`back/write.rs`, `back/cache.rs`, `back/lto.rs`, `traits/write.rs`, `base.rs`) ;
