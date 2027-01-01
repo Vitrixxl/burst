@@ -100,8 +100,8 @@ class Espace:
         t = re.sub(r"thread '(.*?)' \(\d+\)", r"thread '\1'", t.replace(s.w, "/W")); t = re.sub(r"finished in [\d.]+s", "finished", t)
         # la commande d'édition de liens cite des noms tirés au hasard et le dossier de la cible
         t = re.sub(r"rustc[A-Za-z0-9]{6}/", "rustcXXXXXX/", t.replace(s.d, "/D")); t = re.sub(r"\.[0-9a-z]{7}\.rcgu", ".XXXXXXX.rcgu", t); return re.sub(r"/D/[a-z.]+/", "/D/cible/", t)
-    def cargo(s, cible, quoi="build", saute=True, plus=(), tue=None):
-        env = dict(ENV, CARGO_TARGET_DIR=f"{s.d}/{cible}", CARGO_RACCORD_LOG=f"{s.d}/journal", **({} if saute and s.saute else {"CARGO_SPARE_UNITS": "0"}))
+    def cargo(s, cible, quoi="build", saute=True, plus=(), tue=None, dates=False):
+        env = dict(ENV, CARGO_TARGET_DIR=f"{s.d}/{cible}", CARGO_RACCORD_LOG=f"{s.d}/journal", **({"CARGO_CONTENT": "0"} if dates else {}), **({} if saute and s.saute else {"CARGO_SPARE_UNITS": "0"}))
         tout = ["--all-targets"] if not any(p in ("--bin", "-p") for p in plus) and quoi != "test" else []
         t = time.monotonic(); cmd = [f"{T}/cargo", quoi, "--message-format=json", *PROFIL, *tout, *plus]
         if tue is not None:
@@ -153,7 +153,9 @@ class Espace:
             if d and "froid" in quoi and s.nom in FROID_CONNU and not r["code"]: s.connu = True; return
             if d: pb.append(f"{etape} : {quoi} : programmes différents : {d}")
         for f in glob.glob(s.w + "/*/**/*.rs", recursive=True): os.utime(f)
-        compare("tout recompilé", s.cargo("inc"))
+        # Depuis que Cargo compare le contenu, une date neuve ne suffit plus : sans CARGO_CONTENT=0, chaque programme serait comparé à lui-même
+        r = s.cargo("inc", dates=True); compare("tout recompilé", r); oublies = sorted(set(r["prog"]) - set(r["faites"]))
+        if oublies and not r["code"]: pb.append(f"{etape} : rien n'est prouvé, pas recompilés : {oublies}")
         if froid:
             os.rename(s.d + "/inc", s.d + "/garde"); compare("à froid au même endroit", s.cargo("inc")); shutil.rmtree(s.d + "/inc"); os.rename(s.d + "/garde", s.d + "/inc")
         return pb

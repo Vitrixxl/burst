@@ -25,6 +25,8 @@ aussi en `--release`, **sans changer le programme** : `incremental = true` chang
   élément, le fait refaire à chaque build.
 - **Tout ce qui n'est pas dans le graphe est vérifié à part** : autre rustc de même numéro, marques activées ou non, module effacé du cache, position introuvable. L'unité est alors générée comme d'habitude.
 - Seulement là où le cache sert déjà : crates de l'espace de travail, optimisées, sans LTO, hors CI.
+- **Pas pour une bibliothèque partagée Rust** (`dylib`, macro procédurale) : ses métadonnées sont dans le fichier livré, et leurs octets dépendent des morceaux repris du build d'avant. Leur contenu relu est le même, mais le fichier ne le
+  serait pas. Une `.rlib` est dans le même cas, comme en debug depuis la reprise des métadonnées ; ce qui va dans un programme, lui, est identique.
 
 **Deux commandes dans le même dossier.** `build --release` et `test --release` ne se partagent rien : Cargo donne à chacune son dossier (`modules-lib-x`, `modules-test-lib-x`), avec ses modules et son graphe. Passer de l'une à l'autre ne recompile
 rien, et une modification coûte une fois à chacune. Ce que les deux compilent pareil, une bibliothèque liée à des essais d'intégration, est la même unité, faite une seule fois. Deux Cargo en même temps s'attendent,
@@ -76,8 +78,16 @@ Versions : `g18`, puis `g19` qui n'y ajoute que le graphe jamais sans ses résul
 **Ce que ces essais ont trouvé, corrigé depuis**
 - **Le graphe servait sans les résultats qui vont avec** si `query-cache.bin` manquait : rustc plantait, ou prenait un type pour une erreur. Le rustc officiel plante aussi, en incrémental. Maintenant c'est les deux ou aucun.
 - **Un bit changé** dans un bloc compressé donnait un autre programme sans erreur, 1 fois sur 80, ou un plantage.
+- **Cinq endroits lançaient une requête en tenant un verrou** : quatre dans les messages mis de côté (le rustc officiel aussi, en incrémental), un chez nous. Une requête peut attendre un autre fil, qui attend un jeton, qu'un troisième
+  tient en attendant le verrou. Jamais vu bloquer, corrigé quand même : avec le graphe, ces endroits servent aussi en `--release`.
 - **Un rustc vidait l'ancienne session d'un autre** qui avait d'autres options, sous ses pieds.
 - **Une fonction déplacée faisait refaire son unité pour rien.**
+- **Des erreurs affichées deux fois, et une note perdue dans les macros.** Le rustc officiel fait pareil en incrémental : une position y est relative à un élément, et deux messages identiques pour l'œil ne le sont plus pour lui. En `--release`
+  c'était une régression. `tests/ui` ne pouvait pas le voir, `corpus.py --mode release-graphe` si : il compile chaque fichier comme Cargo, deux fois, à travers le graphe.
+- **L'erreur d'un `global_asm!` faux avait une ligne brute de LLVM en trop** dès que le cache des unités servait, depuis `uni-v8` : mon calcul de clé faisait assembler le module une deuxième fois.
+
+**Pas un défaut du graphe** : une fonction décalée d'un multiple de 256 colonnes sur sa ligne gardait son ancienne position en debug incrémental. `g-colonne.py` le retrouve 45 fois sur une version sans le correctif, et jamais en `--release` : le
+graphe y lit le texte de la ligne et la vraie colonne.
 
 **Un piège pour comparer à l'octet** : certaines dépendances ne sont jamais deux fois pareilles, avec le rustc officiel aussi. `age` en est une : une macro procédurale y parcourt une `HashMap`. Il faut les mêmes dépendances déjà compilées des deux côtés.
 

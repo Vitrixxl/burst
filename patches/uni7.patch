@@ -58613,7 +58613,7 @@ index 00000000..2a3f838e
 +    }
 +}
 diff --git a/src/tools/cargo/src/compiler/job_queue/mod.rs b/src/tools/cargo/src/compiler/job_queue/mod.rs
-index a581e113..7aeec179 100644
+index a581e113..6cc50e00 100644
 --- a/src/tools/cargo/src/compiler/job_queue/mod.rs
 +++ b/src/tools/cargo/src/compiler/job_queue/mod.rs
 @@ -112,6 +112,8 @@
@@ -58668,8 +58668,8 @@ index a581e113..7aeec179 100644
 +    with_metadata: HashSet<Unit>,
 +    /// The running jobs that the end of the build depends on, with the number of threads that each of them has.
 +    critical: HashMap<JobId, usize>,
-+    /// How many tokens have been left to those while there was something else to start.
-+    tokens_to_request: usize,
++    /// How many tokens have been asked for and have not come yet.
++    requested_tokens: usize,
      pending_queue: Vec<(Unit, Job, usize)>,
      print: DiagnosticPrinter<'gctx>,
 +    order: Order,
@@ -58848,7 +58848,7 @@ index a581e113..7aeec179 100644
 +            waits_for_memory: false,
 +            with_metadata: HashSet::default(),
 +            critical: HashMap::default(),
-+            tokens_to_request: 0,
++            requested_tokens: 0,
              pending_queue: Vec::new(),
              print: DiagnosticPrinter::new(
                  build_runner.bcx.gctx,
@@ -58858,16 +58858,33 @@ index a581e113..7aeec179 100644
              finished: 0,
              per_package_future_incompat_reports: Vec::new(),
          };
-@@ -588,19 +688,38 @@ impl<'gctx> DrainState<'gctx> {
+@@ -564,9 +664,7 @@ impl<'gctx> DrainState<'gctx> {
+         scope: &'s Scope<'s, '_>,
+     ) -> CargoResult<()> {
+         // Dequeue as much work as we can, learning about everything
+-        // possible that can run. Note that this is also the point where we
+-        // start requesting job tokens. Each job after the first needs to
+-        // request a token.
++        // possible that can run.
+         while let Some((unit, job, priority)) = self.queue.dequeue() {
+             // We want to keep the pieces of work in the `pending_queue` sorted
+             // by their priorities, and insert the current job at its correctly
+@@ -577,9 +675,6 @@ impl<'gctx> DrainState<'gctx> {
+                 .pending_queue
+                 .partition_point(|&(_, _, p)| p <= priority);
+             self.pending_queue.insert(idx, (unit, job, priority));
+-            if self.active.len() + self.pending_queue.len() > 1 {
+-                jobserver_helper.request_token();
+-            }
+         }
+ 
+         // Now that we've learned of all possible work that we can execute
+@@ -588,19 +683,34 @@ impl<'gctx> DrainState<'gctx> {
          // The `pending_queue` is sorted in ascending priority order, and we
          // remove items from its end to schedule the highest priority items
          // sooner.
 +        self.waits_for_memory = false;
-+        if self.next_to_start(build_runner).is_some() {
-+            for _ in 0..std::mem::take(&mut self.tokens_to_request) {
-+                jobserver_helper.request_token();
-+            }
-+        }
++        self.request_tokens(build_runner, jobserver_helper);
          while self.has_extra_tokens() && !self.pending_queue.is_empty() {
 -            let (unit, job, _) = self.pending_queue.pop().unwrap();
 +            let Some(next) = self.next_to_start(build_runner) else { break };
@@ -58904,10 +58921,50 @@ index a581e113..7aeec179 100644
              self.run(&unit, job, build_runner, scope);
          }
  
-@@ -611,26 +730,48 @@ impl<'gctx> DrainState<'gctx> {
+@@ -611,26 +721,87 @@ impl<'gctx> DrainState<'gctx> {
          self.active.len() < self.tokens.len() + 1
      }
  
++    /// Asks for the tokens of the jobs that could start now.
++    ///
++    /// Each token that comes wakes this thread up, and all it can do with one that is of no use is to give it back. It must not
++    /// be asked for again until there is a use for it: these would keep coming and going during the whole build, and the threads
++    /// of rustc couldn't have them in the meantime.
++    fn request_tokens(
++        &mut self,
++        build_runner: &BuildRunner<'_, '_>,
++        jobserver_helper: &HelperThread,
++    ) {
++        // One of the jobs does without: it has the token that this process was started with.
++        let useful = (self.active.len() + self.can_start(build_runner)).saturating_sub(1);
++        let expected = self.tokens.len() + self.requested_tokens;
++        for _ in expected..useful {
++            jobserver_helper.request_token();
++            self.requested_tokens += 1;
++        }
++    }
++
++    /// How many jobs of the pending queue could start now, at most, if there were enough tokens. See [`Self::next_to_start`].
++    fn can_start(&self, build_runner: &BuildRunner<'_, '_>) -> usize {
++        let pending = self.pending_queue.len();
++        let places = self.places_left(build_runner);
++        if places >= pending {
++            return pending;
++        }
++        let critical = self.shortest_critical_chain(build_runner);
++        let anyway = self.pending_queue.iter().filter(|(unit, job, _)| {
++            job.freshness().is_fresh() || self.queue.longest_chain(unit) >= critical
++        });
++        pending.min(places + anyway.count())
++    }
++
++    /// How many jobs can start without taking the place of the threads of those that everything else waits for.
++    fn places_left(&self, build_runner: &BuildRunner<'_, '_>) -> usize {
++        let jobs = build_runner.bcx.build_config.jobs as usize;
++        let reserved = self.critical.values().map(|threads| threads - 1).sum::<usize>();
++        jobs.saturating_sub(self.active.len() + reserved.min(jobs / 4))
++    }
++
 +    /// Which job of the pending queue is the next one: the last one, that has the highest priority, unless it would take the
 +    /// place of the threads of those that everything else waits for.
 +    ///
@@ -58915,14 +58972,13 @@ index a581e113..7aeec179 100644
 +    /// is kept for them at most: with more, some are empty. This also makes the build need less memory, as fewer crates are
 +    /// compiled at the same time.
 +    fn next_to_start(&self, build_runner: &BuildRunner<'_, '_>) -> Option<usize> {
-+        let jobs = build_runner.bcx.build_config.jobs as usize;
-+        let reserved = self.critical.values().map(|threads| threads - 1).sum::<usize>();
-+        if self.active.len() + reserved.min(jobs / 4) < jobs {
++        if self.places_left(build_runner) > 0 {
 +            return self.pending_queue.len().checked_sub(1);
 +        }
-+        self.pending_queue
-+            .iter()
-+            .rposition(|(unit, job, _)| job.freshness().is_fresh() || self.is_critical(build_runner, unit))
++        let critical = self.shortest_critical_chain(build_runner);
++        self.pending_queue.iter().rposition(|(unit, job, _)| {
++            job.freshness().is_fresh() || self.queue.longest_chain(unit) >= critical
++        })
 +    }
 +
      fn handle_event(
@@ -58960,7 +59016,7 @@ index a581e113..7aeec179 100644
                  let mut shell = build_runner.bcx.gctx.shell();
                  shell.print_ansi_stderr(err.as_bytes())?;
                  shell.err().write_all(b"\n")?;
-@@ -680,32 +821,17 @@ impl<'gctx> DrainState<'gctx> {
+@@ -680,32 +851,17 @@ impl<'gctx> DrainState<'gctx> {
                          trace!("end: {:?}", id);
                          self.finished += 1;
                          let unit = self.active.remove(&id).unwrap();
@@ -59004,7 +59060,7 @@ index a581e113..7aeec179 100644
                          }
                          unit
                      }
-@@ -727,19 +853,20 @@ impl<'gctx> DrainState<'gctx> {
+@@ -727,19 +883,20 @@ impl<'gctx> DrainState<'gctx> {
                              .insert(build_runner.files().metadata(&unit).unit_id());
                          self.queue.finish(&unit, &artifact);
                      }
@@ -59030,7 +59086,7 @@ index a581e113..7aeec179 100644
                  let package_id = unit.pkg.package_id();
                  let is_local = unit.is_local();
                  self.per_package_future_incompat_reports
-@@ -750,7 +877,7 @@ impl<'gctx> DrainState<'gctx> {
+@@ -750,12 +907,13 @@ impl<'gctx> DrainState<'gctx> {
                      });
              }
              Message::UnusedExterns(id, unused_externs) => {
@@ -59039,18 +59095,20 @@ index a581e113..7aeec179 100644
                  build_runner
                      .unused_dep_state
                      .record_unused_externs_for_unit(unit, unused_externs);
-@@ -779,12 +906,21 @@ impl<'gctx> DrainState<'gctx> {
+             }
+             Message::Token(acquired_token) => {
++                self.requested_tokens -= 1;
+                 let token = acquired_token.context("failed to acquire jobserver token")?;
+                 self.tokens.push(token);
+             }
+@@ -779,12 +937,17 @@ impl<'gctx> DrainState<'gctx> {
          if events.is_empty() {
              loop {
                  self.tick_progress();
 -                self.tokens.truncate(self.active.len() - 1);
-+                // The tokens will be needed as soon as there is memory: they are only asked for once.
++                // The tokens will be needed as soon as there is memory.
 +                if !self.waits_for_memory {
-+                    let used = self.active.len() - 1;
-+                    if !self.pending_queue.is_empty() {
-+                        self.tokens_to_request += self.tokens.len().saturating_sub(used);
-+                    }
-+                    self.tokens.truncate(used);
++                    self.tokens.truncate(self.active.len() - 1);
 +                }
                  match self.messages.pop(Duration::from_millis(500)) {
                      Some(message) => {
@@ -59062,7 +59120,7 @@ index a581e113..7aeec179 100644
                      None => continue,
                  }
              }
-@@ -817,12 +953,16 @@ impl<'gctx> DrainState<'gctx> {
+@@ -817,12 +980,16 @@ impl<'gctx> DrainState<'gctx> {
          // successful and otherwise wait for pending work to finish if it failed
          // and then immediately return (or keep going, if requested by the build
          // config).
@@ -59081,7 +59139,7 @@ index a581e113..7aeec179 100644
                  if let Err(e) = self.spawn_work_if_possible(build_runner, jobserver_helper, scope) {
                      self.handle_error(&mut build_runner.bcx.gctx.shell(), &mut errors, e);
                  }
-@@ -840,13 +980,33 @@ impl<'gctx> DrainState<'gctx> {
+@@ -840,13 +1007,33 @@ impl<'gctx> DrainState<'gctx> {
              // don't actually use, and if this happens just relinquish it back
              // to the jobserver itself.
              for event in self.wait_for_events() {
@@ -59115,7 +59173,7 @@ index a581e113..7aeec179 100644
          let mut global_stats = GlobalDiagnosticStats::new();
          drop(unused_dependencies::lint_build_results(
              build_runner,
-@@ -924,9 +1084,17 @@ impl<'gctx> DrainState<'gctx> {
+@@ -924,9 +1111,17 @@ impl<'gctx> DrainState<'gctx> {
          new_err: impl Into<ErrorToHandle>,
      ) {
          let new_err = new_err.into();
@@ -59134,7 +59192,7 @@ index a581e113..7aeec179 100644
                  self.progress.indicate_error();
                  let _ = shell.warn("build failed, waiting for other jobs to finish...");
              }
-@@ -1010,6 +1178,12 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1010,6 +1205,12 @@ impl<'gctx> DrainState<'gctx> {
          let lock_manager = build_runner.lock_manager.clone();
          let warning_handling = build_runner.bcx.gctx.warning_handling().unwrap_or_default();
  
@@ -59147,7 +59205,7 @@ index a581e113..7aeec179 100644
          let doit = move |diag_dedupe| {
              let state = JobState::new(
                  id,
-@@ -1018,14 +1192,17 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1018,14 +1219,17 @@ impl<'gctx> DrainState<'gctx> {
                  rmeta_required,
                  lock_manager,
                  warning_handling,
@@ -59167,7 +59225,7 @@ index a581e113..7aeec179 100644
                  doit(Some(&self.diag_dedupe));
              }
              false => {
-@@ -1034,6 +1211,32 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1034,6 +1238,42 @@ impl<'gctx> DrainState<'gctx> {
          }
      }
  
@@ -59177,30 +59235,40 @@ index a581e113..7aeec179 100644
 +    /// The others can be compiled in any order: a few more seconds for one of them do not make the build any longer. And if
 +    /// everything was critical, nothing would be.
 +    fn is_critical(&self, build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> bool {
-+        let others = self.pending_queue.iter().map(|(unit, _, _)| unit);
-+        let others = others.chain(self.active.values()).filter(|other| *other != unit);
-+        let chain = self.queue.longest_chain(unit);
-+        let mut longest = self.queue.longest_chain_left();
-+        let mut longer = 0;
-+        for other in others {
-+            // Only what is left of it, if the next ones don't have to wait for it anymore.
-+            let left = if self.with_metadata.contains(other) {
-+                self.queue.longest_chain_after(other)
-+            } else {
-+                self.queue.longest_chain(other)
-+            };
-+            longest = longest.max(left);
-+            longer += usize::from(left > chain);
-+        }
-+        let jobs = build_runner.bcx.build_config.jobs as usize;
++        self.queue.longest_chain(unit) >= self.shortest_critical_chain(build_runner)
++    }
++
++    /// How long the chain of a unit that has not started has to be for it to be critical. It is the same for all of them, and
++    /// it takes a look at the whole queue: this is called for each thing that happens, not for each unit that waits.
++    fn shortest_critical_chain(&self, build_runner: &BuildRunner<'_, '_>) -> usize {
++        let units = self.pending_queue.iter().map(|(unit, _, _)| unit);
++        let mut left: Vec<usize> = units
++            .chain(self.active.values())
++            .map(|unit| {
++                // Only what is left of it, if the next ones don't have to wait for it anymore.
++                if self.with_metadata.contains(unit) {
++                    self.queue.longest_chain_after(unit)
++                } else {
++                    self.queue.longest_chain(unit)
++                }
++            })
++            .collect();
++        let longest = left.iter().copied().max().unwrap_or(0);
++        let longest = longest.max(self.queue.longest_chain_left());
 +        // Costs are only estimates, and the times are not proportional to them.
-+        chain * 2 >= longest && longer < jobs.div_ceil(5)
++        let few = (build_runner.bcx.build_config.jobs as usize).div_ceil(5);
++        let few_are_longer = if left.len() < few {
++            0
++        } else {
++            *left.select_nth_unstable_by(few - 1, |a, b| b.cmp(a)).1
++        };
++        longest.div_ceil(2).max(few_are_longer)
 +    }
 +
      fn emit_log_messages(
          &self,
          unit: &Unit,
-@@ -1078,7 +1281,7 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1078,7 +1318,7 @@ impl<'gctx> DrainState<'gctx> {
          let count = self.warning_count.entry(id).or_default();
          count.total += 1;
          if lint {
@@ -59209,7 +59277,7 @@ index a581e113..7aeec179 100644
              // If this is an upstream dep but we *do* want warnings, make sure that they
              // don't fail compilation.
              if unit.is_local() {
-@@ -1102,6 +1305,48 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1102,6 +1342,48 @@ impl<'gctx> DrainState<'gctx> {
          }
      }
  
@@ -59258,7 +59326,7 @@ index a581e113..7aeec179 100644
      /// Displays a final report of the warnings emitted by a particular job.
      fn report_warning_count(
          &mut self,
-@@ -1194,13 +1439,18 @@ impl<'gctx> DrainState<'gctx> {
+@@ -1194,13 +1476,18 @@ impl<'gctx> DrainState<'gctx> {
          artifact: Artifact,
          build_runner: &mut BuildRunner<'_, '_>,
      ) -> CargoResult<()> {
@@ -59278,7 +59346,7 @@ index a581e113..7aeec179 100644
          let unblocked = self.queue.finish(unit, &artifact);
          match artifact {
              Artifact::All => self.timings.unit_finished(build_runner, id, unblocked),
-@@ -1307,6 +1557,15 @@ feature resolver. Try updating to diesel 1.4.8 to fix this error.
+@@ -1307,6 +1594,15 @@ feature resolver. Try updating to diesel 1.4.8 to fix this error.
      }
  }
  

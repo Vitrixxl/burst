@@ -1,0 +1,6 @@
+#!/bin/sh
+# burst 9 starts the first build of a new git worktree from what its neighbour has compiled. It could take the output of a build script
+# or of a macro that reads a folder, made before the last change of that folder: the program was then an old one, without a word.
+# This is off until burst 10, that fixes it. `CARGO_SEMIS=1` turns it on again.
+export CARGO_SEMIS="${CARGO_SEMIS:-0}"
+exec "$(dirname "$(readlink -f "$0")")/../libexec/cargo" "$@"

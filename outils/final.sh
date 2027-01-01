@@ -27,6 +27,8 @@ cd $S || exit 1; unset RUSTFLAGS
 if git rev-parse -q --verify ows/$branche > /dev/null; then git checkout -q -f -B "$branche" "ows/$branche" || exit 1; else git checkout -q -f "$branche" || exit 1; fi
 grep -q RUSTFLAGS_COMPILATEUR src/bootstrap/src/core/builder/cargo.rs || git am -q $F/bootstrap.patch || exit 1
 C=$(git rev-parse --short=12 HEAD); ARBRE=$( (git rev-parse HEAD^{tree}; git diff HEAD) | sha256sum | cut -c1-12)
+# Ce dont rustc, sa std, clippy, rustdoc et rustfmt dépendent : tout sauf Cargo. Un changement de Cargo seul ne refait que lui, et l'assemblage
+ARBRE_R=$( (git ls-tree -r HEAD | grep -v "	src/tools/cargo/"; git diff HEAD -- . ":!src/tools/cargo") | sha256sum | cut -c1-12)
 echo "commit $C ($(git log -1 --format=%s))"
 
 # --- outils du script
@@ -124,12 +126,12 @@ f_opt() { [ -n "$H" ] || return 1; conf opt 1; x opt opt "$LTO $USE -Clink-args=
 # cargo ne dépend pas de rustc : il se compile à côté, dans son propre dossier, pendant les longues fins à un seul fil de rustc et de clippy
 f_cargo() { [ -n "$H" ] || return 1; conf cargo 1; x cargo cargo "$LTO $USE" build --stage 1 src/tools/cargo; }
 etape cargo "$ARBRE $H" f_cargo & pc=$!
-etape opt "$ARBRE $H" f_opt
+etape opt "$ARBRE_R $H" f_opt
 wait $pc || exit 1
 
 # --- 3. la std des trois cibles, compilée par LLVM et pour tout x86-64 : elle finit dans les programmes
 f_std() { conf opt 1; x std opt "$LTO $USE -Clink-args=-Wl,-q" build --stage 1 library --target $CIBLES; }
-etape std "$ARBRE $H" f_std
+etape std "$ARBRE_R $H" f_std
 
 # --- 4. BOLT : librustc_driver et la dylib Cranelift : on échantillonne un entraînement, on réordonne le code
 CLIF=lib/rustlib/$T/codegen-backends/librustc_codegen_cranelift-1.100.1.so
@@ -151,7 +153,7 @@ f_bolt() {
   rm -f $F/perf.data; $R/tc/bolt/bin/rustc -V; }
 # garde <commande> : la lance, et l'arrête si la machine n'a plus ni mémoire ni échange
 garde() { "$@" & local p=$!; while kill -0 $p 2>/dev/null; do awk '/MemAvailable/{a=$2} /SwapFree/{b=$2} END {exit !(a<700000 && b<700000)}' /proc/meminfo && { echo "mémoire à bout : arrêt de BOLT"; pkill -f 'llvm-bolt|perf2bolt'; break; }; sleep 1; done; wait $p; }
-etape bolt "$ARBRE $H $(sha256sum $F/entraine.py | cut -c1-8)" f_bolt
+etape bolt "$ARBRE_R $H $(sha256sum $F/entraine.py | cut -c1-8)" f_bolt
 
 # --- 5. la chaîne finale
 f_assemble() { local d=$R/tc/$nom b=$S/build-opt/$T/stage1/lib/rustlib c

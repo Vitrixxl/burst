@@ -26,6 +26,7 @@ class Monde:
         open(s.home + "/config.toml", "w").write(f'[source.crates-io]\nreplace-with = "ici"\n[source.ici]\nlocal-registry = "{t}/registre"\n')
         s.env = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST", "T3", "CLAUDE"))} | dict(
             CARGO_HOME=s.home, CARGO_BUILD_RUSTC_WRAPPER="", RUSTC=O.rustc, TERM="xterm", CLAUDE_X_ESSAI="oui", RUSTFLAGS="-Clinker-features=-lld", CARGO_TERM_COLOR="never", CARGO_LOG="cargo::compiler::magasin=info")
+        if os.environ.get("CONTENU"): s.env.update(RUSTC_BOOTSTRAP="1", CARGO_UNSTABLE_CHECKSUM_FRESHNESS="true", CARGO_BUILD_FINGERPRINT="content")  # l'option officielle
         s.env.pop("COLORTERM", None); d = os.path.dirname(O.rustc) + "/rustdoc"
         if os.path.exists(d): s.env["RUSTDOC"] = d
     def projet(s, nom, deps=TOUT, corps=CORPS, **k): d = f"{s.t}/{nom}"; projet(d, deps, corps, **k); return d

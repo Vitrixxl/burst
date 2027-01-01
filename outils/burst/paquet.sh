@@ -6,7 +6,7 @@ set -euo pipefail
 ici=$(cd "$(dirname "$0")" && pwd); src=$(cd "${1:?chaîne}" && pwd); n=${2:?numéro}; out=$(realpath "${3:-.}"); nom=burst-v$n-x86_64-linux-gnu
 t=$(mktemp -d -p "$out"); trap 'rm -rf "$t"' EXIT; d=$t/burst; mkdir -p "$d"/{bin,relay,toolchain}
 cp -al "$src"/{bin,lib} "$d/toolchain/" 2>/dev/null || cp -a "$src"/{bin,lib} "$d/toolchain/"; [ -d "$src/libexec" ] && cp -a "$src/libexec" "$d/toolchain/"
-install -m755 "$ici/burst" "$d/bin/burst"; install -m755 "$ici/relay-rustc" "$d/relay/rustc"; cp "$src/version-source" "$d/toolchain/"; printf 'burst %s, %s\n' "$n" "$("$src/bin/rustc" -V)" > "$d/VERSION"
+install -m755 "$ici/burst" "$d/bin/burst"; install -m755 "$ici/relay-rustc" "$d/relay/rustc"; [ -z "${RELAIS_CARGO:-}" ] || { mkdir -p "$d/toolchain/libexec"; mv "$d/toolchain/bin/cargo" "$d/toolchain/libexec/cargo"; install -m755 "$ici/relay-cargo" "$d/toolchain/bin/cargo"; }; cp "$src/version-source" "$d/toolchain/"; printf 'burst %s, %s\n' "$n" "$("$src/bin/rustc" -V)" > "$d/VERSION"
 for f in LICENSE-APACHE LICENSE-MIT COPYRIGHT; do [ -f "${LICENCES:?dossier des sources, pour les licences}/$f" ] && cp "$LICENCES/$f" "$d/"; done
 # Aucun nom privé dans ce qui devient public. INTERDIT : local.interdit sans les motifs d'adresses et de clés, que Cargo et la documentation de Rust contiennent d'origine
 if [ -n "${INTERDIT:-}" ]; then grep -rlaiE -f "$INTERDIT" "$d" && { echo "REFUSÉ : noms privés"; exit 1; }; fi

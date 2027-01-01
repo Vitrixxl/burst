@@ -178,8 +178,8 @@ class Espace:
                     assert t.count(x) >= 1, (s.nom, f, x); t = t.replace(x, y, 1)
             s.ecrit(f, t)
     def propre(s, t): return re.sub(r"thread '(.*?)' \(\d+\)", r"thread '\1'", t.replace(s.w, "/W"))
-    def cargo(s, cible, quoi="build", saute=True, plus=(), tue=None):
-        env = dict(ENV, CARGO_TARGET_DIR=f"{s.d}/{cible}", RUSTC_RACCORD_CHECK="1", CARGO_RACCORD_LOG=JOURNAL, **({} if saute and s.saute and not o.sans else {"CARGO_SPARE_UNITS": "0"}))
+    def cargo(s, cible, quoi="build", saute=True, plus=(), tue=None, dates=False):
+        env = dict(ENV, CARGO_TARGET_DIR=f"{s.d}/{cible}", RUSTC_RACCORD_CHECK="1", CARGO_RACCORD_LOG=JOURNAL, **({"CARGO_CONTENT": "0"} if dates else {}), **({} if saute and s.saute and not o.sans else {"CARGO_SPARE_UNITS": "0"}))
         t = time.monotonic(); cmd = [f"{T}/cargo", quoi, "--message-format=json", *PROFIL, *plus]
         if tue is not None:
             p = subprocess.Popen(cmd, cwd=s.w, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -243,7 +243,7 @@ def cas(nom):
             avant = s.objets("inc"); sautees = [c for c in ("milieu", "haut") if c not in inc["faites"]]
             for c in sautees: os.utime(f"{s.w}/{c}/src/lib.rs")
             if sautees:
-                force = s.cargo("inc"); apres = s.objets("inc")
+                force = s.cargo("inc", dates=True); apres = s.objets("inc")
                 if not set(sautees) <= set(force["faites"]): pb.append(f"{sautees} n'ont pas été recompilées de force : {force['faites']}")
                 for c in sautees:
                     if avant[c] != apres[c]: pb.append(f"{c} a été sautée à tort : {[n for f in apres[c] for n in apres[c][f] if avant[c].get(f, {}).get(n) != apres[c][f][n]]}")
