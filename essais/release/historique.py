@@ -7,6 +7,8 @@ if commits[:1] == ["modifs"]:
     # Pas de commits : on en fabrique, chacun change un à quatre fichiers au hasard (ligne dans une fonction, fonction déplacée en fin de fichier, lignes vides, commentaire en tête, fonction de plus)
     nombre = int(commits[1]); M = random.Random(1000 + int(graine)); g = lambda *a: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@x", *a], cwd=f"{P}/target/h-{projet}-{tc}-{graine}/src", check=True, capture_output=True, text=True).stdout.strip()
 CONF = {"just": ["--config", "profile.release.lto=false", "--config", "profile.release.codegen-units=16"]}.get(projet, [])
+libre = int(re.search(r"MemAvailable:\s+(\d+)", open("/proc/meminfo").read())[1]) >> 20
+if projet == "fleet" and libre < 10: sys.exit(f"{libre} Go libres : la grosse crate en demande 5, et il doit en rester 4. Reporté")
 shutil.rmtree(S, ignore_errors=True); os.makedirs(S); shutil.copytree(f"{P}/bench/{projet}", D, symlinks=True); autre = os.environ.get("AUTRE")
 if commits[:1] == ["modifs"]:
     shutil.rmtree(D + "/.git", ignore_errors=True); g("init", "-q"); g("add", "-A", "-f"); g("commit", "-q", "-m", "0"); commits = [g("rev-parse", "HEAD")]; F = re.compile(r"\n(?:pub(?:\([a-z]+\))? )?(?:async )?fn [^\n;{]*\{\n")
@@ -22,7 +24,8 @@ if commits[:1] == ["modifs"]:
         g("commit", "-q", "-a", "-m", ", ".join(dits)); commits.append(g("rev-parse", "HEAD"))
 if projet == "fleet" and not os.path.exists(S + "/api"): os.symlink(f"{P}/bench/api", S + "/api")
 env = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST"))}
-env.update(RUSTC=f"{P}/tc/{tc}/bin/rustc", CARGO_BUILD_RUSTC_WRAPPER="", CARGO_TARGET_DIR=T, RUSTFLAGS="-Clinker-features=-lld --cap-lints=warn", CARGO_MAGASIN="0", CARGO_SEMIS="0", CARGO_TERM_COLOR="never", CARGO_BUILD_JOBS=os.environ.get("JOBS", "4"), CARGO_RELEASE_GRAPH="0", RUSTC_MODULE_CACHE_LOG=J)
+env.update(RUSTC=f"{P}/tc/{tc}/bin/rustc", CARGO_BUILD_RUSTC_WRAPPER="", CARGO_TARGET_DIR=T, RUSTFLAGS="-Clinker-features=-lld --cap-lints=warn", CARGO_MAGASIN="0", CARGO_SEMIS="0", CARGO_TERM_COLOR="never", CARGO_BUILD_JOBS=str(min(int(os.environ.get("JOBS", "4")), int(os.environ.get("FILS_MAX", "4")))), CARGO_RELEASE_GRAPH="0", RUSTC_MODULE_CACHE_LOG=J)
+env.setdefault("RUSTC_GRAPH_FREE", "3000")  # en Mo : sinon, sur un disque presque plein, la limite commune efface les graphes et l'essai ne les traverse pas
 if os.environ.get("DEBUG"): env["CARGO_PROFILE_RELEASE_DEBUG"] = os.environ["DEBUG"]
 # Le numéro du commit, que des scripts de build mettent dans le programme, n'est relu que quand Cargo relance ces scripts, avec le Cargo officiel aussi : il serait celui d'un commit d'avant
 os.makedirs(S + "/faux"); open(S + "/faux/git", "w").write("#!/bin/sh\necho 0123456789\n"); os.chmod(S + "/faux/git", 0o755); env["PATH"] = S + "/faux:" + env["PATH"]
@@ -76,7 +79,9 @@ for n in range(int(etapes)):
     for _ in range(A.choice([0, 0, 1, 1, 2])):
         a = A.choice(["tue"] * 4 + ["marques", "sans graphe", "check", "test", "unités", "debug", "efface"] + ["autre"] * 2 * bool(autre)); j = A.choice([x for x in range(len(commits)) if x != i]) if a == "tue" or A.random() < .5 else i; va(commits[j])
         if a == "tue": s = .15 * (min(duree, 12) / .15) ** A.random(); r = go(tue=s, **G); tues += r is None; a += f" {s:.1f} s" + " (fini avant)" * (r is not None)
-        elif a == "marques": go(RUSTC_MODULE_CACHE_PLAIN="1", **G)
+        elif a == "marques":
+            go(RUSTC_MODULE_CACHE_PLAIN="1", **G)  # un réglage que Cargo ne connaît pas : sans nouvelle date, il laisserait ce programme-là en place
+            for f in glob.glob(D + "/**/*.rs", recursive=True): os.utime(f)
         elif a == "sans graphe": go()
         elif a == "check": go("check", **G)
         elif a == "test": go("test", conf=["--no-run"], **G)
@@ -94,4 +99,4 @@ for n in range(int(etapes)):
         os.makedirs(S + "/ecarts", exist_ok=True)
         for f in d[:6]:
             if os.path.exists(T + f): shutil.copy(T + f, f"{S}/ecarts/{n + 1}-{os.path.basename(f)}-passe")
-print(f"graine {graine} : {etapes} étapes, {tues} builds tués, {unites} unités reprises par le graphe, {comparés} fichiers comparés, {mal} étapes en écart"); os.unlink(J); mal or shutil.rmtree(S); sys.exit(bool(mal))
+print(f"graine {graine} : {etapes} étapes, {tues} builds tués, {unites} unités reprises par le graphe, {comparés} fichiers comparés, {mal} étapes en écart" + " ; RIEN REPRIS, l'essai ne prouve rien" * (not unites)); os.unlink(J); mal or shutil.rmtree(S); sys.exit(bool(mal or not unites))
