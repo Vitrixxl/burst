@@ -103,7 +103,8 @@ destructeur, des vtables et des paniques qui traversent les modules. Avec `coupe
 
 ## Ce qui n'est pas fait
 - Parfois, presque tous les morceaux d'une crate changent après l'import alors que peu d'unités ont changé (217 sur 224 pour 11 unités sur 94). **Cause** (`contenu.py`) : LLVM importe dans l'ordre des noms des unités. Une coupe bouge, 3 unités sur 62 changent de nom, et
-  l'ordre change dans presque toutes les autres. Corrigé en rangeant ce qui est importé par nom de fonction ; en cours de vérification.
+  l'ordre change dans presque toutes les autres. Rangé maintenant par nom de fonction (`2c8dfdd6`) : 217 → 115 morceaux refaits dans ce cas, −18 % d'instructions. Ceux qui restent citent une unité qui a changé de nom.
+  **C'est rare** : sur 20 vrais commits de `just` et `hub`, 913 → 903 morceaux refaits et −0,6 % d'instructions. Vérifié : `tests/ui` coupé au plus fin, 66 programmes, 13 commits à l'octet près.
 - Une autre machine que x86-64, LTO (rien n'y change).
 
 ## Les secondes
