@@ -2,6 +2,7 @@
 """pointe.py <projet> <build|check>[-froid] <configs...> : au moment où la RAM propre est la plus haute après une modification, quels processus la prennent ?
 Trois modifications par config ; la pointe médiane est détaillée. À froid : un seul passage."""
 import json, os, re, subprocess, sys, threading, time, shutil
+import signal; signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # le fichier modifié est toujours remis
 R = os.path.expanduser("~/.cache/rustc-rapide"); __file__ = R + "/bench.py"; exec(open(R + "/bench.py").read().rsplit("main()", 1)[0])
 p, quoi, *cs = sys.argv[1:]; froid = quoi.endswith('-froid'); quoi = quoi.split('-')[0]; P = PROJ[p]; d = f"{B}/{P['dir']}"; f = f"{d}/{P['edit']}"
 def photo(sid):

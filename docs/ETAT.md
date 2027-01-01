@@ -1,15 +1,26 @@
-# Où en est le travail (1er janvier 2027, 8 h)
+# Où en est le travail (1er janvier 2027, 12 h 30)
 
 **÷ 4 est atteint et dépassé en `--release` après une modification (÷ 4,6 à ÷ 6,9) ; en développement, c'est ÷ 2,3 à ÷ 3,6 à froid et ÷ 2,5 à ÷ 3,4 après une modification, avec moins de CPU partout.** Les deux points faibles : `check` à froid et un gros espace de travail avec LTO. Rien n'est installé chez l'utilisateur.
 
 ## En bref
 - Tout est sur la branche **`uni`** : `patches/uni.patch`, un seul correctif sur les sources officielles. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
-- Dernière chaîne optimisée (PGO, ThinLTO, BOLT) : **`uni-v8`**, vérifiée et mesurée, prête à installer. Ne pas installer celles d'avant `uni-v6`, `uni-v3` comprise : elles peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
+- **`uni-v8` ne doit pas être installée** : elle était annoncée prête, une relecture neuve a montré que non. `uni-v9` (`351cb6de`) corrige ce qui suit ; elle est construite, ses vérifications finissent. Ne rien installer avant qu'elles soient écrites ici.
+- Ne pas installer non plus celles d'avant `uni-v6`, `uni-v3` comprise : elles peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
 - `outils/bascule.sh active <chaîne>`, `coupe` ou `etat` : installe une chaîne sans root par des liens dans `~/.local/bin`, et revient en arrière. Pas encore utilisé chez l'utilisateur.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
 
-## `uni-v8` (1er janvier 2027)
+## Ce que `uni-v9` corrige (1er janvier 2027)
+`tests/ui` ne lance pas rustc comme Cargo. `essais/corpus/corpus.py` le fait : ses 20 366 fichiers compilés avec les options de Cargo, par notre chaîne et par l'officielle, messages et codes comparés, en `check`, `check` incrémental, `build`, `--release` et `test`. Défauts trouvés là et par la relecture, tous dans l'affichage des erreurs, aucun programme faux :
+- **`cargo check` plantait** sur des erreurs courantes dans une `const fn` (« should never serialize an ErrorGuaranteed »), depuis `uni-v2` : les métadonnées étaient écrites avant que tous les corps soient contrôlés.
+- Des erreurs manquaient après une erreur fatale, et des avertissements étaient retenus.
+- En incrémental, certaines erreurs étaient affichées deux fois, depuis `uni-v3`.
+- La note « encountered while instantiating » se perdait, et une constante fausse pouvait planter au lieu d'être signalée.
+- À part cela : `#[inline(never)]` n'est plus recopié dans chaque unité en LTO (programmes plus petits), et `gdb` voit « optimized out » là où il montrait une valeur périmée.
+
+Même source sans profil (`c42`) : toutes les suites ont les mêmes échecs connus que `c34`, et les cinq modes de `corpus.py` ne plantent nulle part ; il reste 31 à 64 messages différents par mode : noms de symboles et chemins de la bibliothèque standard, qui changent à chaque construction, et point d'entrée des erreurs de cycle ; plus un code de sortie différent, `large-byval-align`, une limite connue de Cranelift.
+
+## `uni-v8` (1er janvier 2027) : retirée, chiffres gardés pour comparer
 Branche `v8` (`aaecf180`), PGO avec un profil pris le même jour sur `b33a6991`, ThinLTO et BOLT. Par-dessus `uni-v7` :
 - **`--release` sans LTO** : cache des unités ([unites.md](unites.md)) et unités coupées en morceaux après ThinLTO ([morceaux.md](morceaux.md)) ; le cache sert aussi aux profils optimisés avec `incremental = true`.
 - **`--release` avec LTO** (`57d53e49`, `f62f0d19`, `36be77a6`, `aaecf180`) : le programme compile aussi les fonctions que les statiques de ses dépendances appellent ; une crate y est découpée par module, comme quand elle est compilée seule ; noms courts pour ce que plusieurs modules partagent.
