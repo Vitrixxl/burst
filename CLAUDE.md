@@ -1,4 +1,4 @@
-# rustc-rapide
+# burst (dossier local : rustc-rapide)
 
 rustc et cargo 1.100.1 modifiés pour compiler plus vite. Lis [docs/ETAT.md](docs/ETAT.md) d'abord, puis `LOCAL.md` (pas dans git : machines, chemins,
 projets mesurés) et la note du chantier que tu reprends.

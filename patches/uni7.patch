@@ -8787,7 +8787,7 @@ index 3f89777b..315160ff 100644
  
  impl LlvmCodegenBackend {
 diff --git a/compiler/rustc_codegen_llvm/src/back/lto.rs b/compiler/rustc_codegen_llvm/src/back/lto.rs
-index d52e34d3..43dc6b63 100644
+index d52e34d3..5a86b205 100644
 --- a/compiler/rustc_codegen_llvm/src/back/lto.rs
 +++ b/compiler/rustc_codegen_llvm/src/back/lto.rs
 @@ -7,11 +7,14 @@ use std::{io, iter, slice};
@@ -8888,7 +8888,7 @@ index d52e34d3..43dc6b63 100644
  }
  
  impl ModuleBufferMethods for ModuleBuffer {
-@@ -708,18 +747,91 @@ pub(crate) fn optimize_and_codegen_thin_module(
+@@ -708,18 +747,92 @@ pub(crate) fn optimize_and_codegen_thin_module(
      shared_emitter: &SharedEmitter,
      tm_factory: TargetMachineFactoryFn<LlvmCodegenBackend>,
      thin_module: ThinModule<LlvmCodegenBackend>,
@@ -8970,6 +8970,7 @@ index d52e34d3..43dc6b63 100644
 +        return result;
 +    }
 +    let mut cached_import = None;
++    let mut content_after_import = None;
 +
      // Right now the implementation we've got only works over serialized
      // modules, so we create a fresh new LLVM context and parse the module
@@ -8982,16 +8983,21 @@ index d52e34d3..43dc6b63 100644
      let mut module = ModuleCodegen::new_regular(thin_module.name(), module_llvm);
      // Given that the newly created module lacks a thinlto buffer for embedding, we need to re-add it here.
      if cgcx.module_config.embed_bitcode() {
-@@ -776,6 +888,51 @@ pub(crate) fn optimize_and_codegen_thin_module(
+@@ -776,6 +889,63 @@ pub(crate) fn optimize_and_codegen_thin_module(
              save_temp_bitcode(cgcx, &module, "thin-lto-after-import");
          }
  
++        // The order of what is imported depends on the names of the modules that it comes from, and nothing else does.
++        if cgcx.cache.is_some() {
++            unsafe { llvm::LLVMRustSortImported(llmod) };
++        }
++
 +        // From now on, only what is in this module matters.
 +        if let Some((cache, key_before)) = cached {
-+            let key = {
++            let (key, content) = {
 +                let _timer = prof.generic_activity_with_arg("module_cache_key", thin_module.name());
-+                let content = ModuleBuffer::content(llmod, true);
-+                cache.key("after import", content.data())
++                let content = ModuleBuffer::content(llmod, false);
++                (cache.key("after import", content.data()), content)
 +            };
 +            if let Some(paths) = cache.get(key).map(|path| vec![path])
 +                && let Some(result) = copy_objects(paths)
@@ -9002,6 +9008,7 @@ index d52e34d3..43dc6b63 100644
 +            }
 +            cache::log("after import", thin_module.name(), "made");
 +            cached_import = Some((cache, key_before, key));
++            content_after_import = Some(content);
 +        }
 +
 +        if let How::WithRealLines(real_emitter) = how {
@@ -9009,7 +9016,7 @@ index d52e34d3..43dc6b63 100644
 +            let edited = ModuleBuffer::edited(llmod, &|text| cgcx.finisher.edit(text));
 +            let Some(edited) = edited else { fail_to_edit(real_emitter, thin_module.name()) };
 +            module.module_llvm =
-+                ModuleLlvm::parse(cgcx, tm_factory, module_name, edited.data(), dcx);
++                ModuleLlvm::parse(cgcx, Arc::clone(&tm_factory), module_name, edited.data(), dcx);
 +        } else if let Some(sizes) = cgcx.cut_sizes {
 +            let _timer = prof.generic_activity_with_arg("LLVM_cut_module", thin_module.name());
 +            if let Some(parts) = ModuleBuffer::parts(llmod, sizes, MAX_PARTS) {
@@ -9031,10 +9038,16 @@ index d52e34d3..43dc6b63 100644
 +            }
 +        }
 +
++        // The uses of each value are still in the order of the imports, which the content does not say.
++        if let Some(content) = content_after_import {
++            module.module_llvm =
++                ModuleLlvm::parse(cgcx, tm_factory, module_name, content.data(), dcx);
++        }
++
          // Alright now that we've done everything related to the ThinLTO
          // analysis it's time to run some optimizations! Here we use the same
          // `run_pass_manager` as the "fat" LTO above except that we tell it to
-@@ -787,7 +944,77 @@ pub(crate) fn optimize_and_codegen_thin_module(
+@@ -787,7 +957,77 @@ pub(crate) fn optimize_and_codegen_thin_module(
              save_temp_bitcode(cgcx, &module, "thin-lto-after-pm");
          }
      }
@@ -9384,7 +9397,7 @@ index 29448f14..a57d3a9a 100644
  
                  (file, line, col)
 diff --git a/compiler/rustc_codegen_llvm/src/llvm/ffi.rs b/compiler/rustc_codegen_llvm/src/llvm/ffi.rs
-index 655a79e3..488bc25d 100644
+index 655a79e3..a3849d35 100644
 --- a/compiler/rustc_codegen_llvm/src/llvm/ffi.rs
 +++ b/compiler/rustc_codegen_llvm/src/llvm/ffi.rs
 @@ -467,6 +467,8 @@ pub(crate) enum PassBuilderOptLevel {
@@ -9404,7 +9417,7 @@ index 655a79e3..488bc25d 100644
          RunEnzyme: *const c_void,
          PrintBeforeEnzyme: bool,
          PrintAfterEnzyme: bool,
-@@ -2546,11 +2549,26 @@ unsafe extern "C" {
+@@ -2546,11 +2549,27 @@ unsafe extern "C" {
      pub(crate) fn LLVMRustModuleInstructionStats(M: &Module) -> u64;
  
      pub(crate) fn LLVMRustModuleSerialize(M: &Module, is_thin: bool) -> &'static mut Buffer;
@@ -9415,6 +9428,7 @@ index 655a79e3..488bc25d 100644
 +        MaxParts: size_t,
 +        Parts: *mut Option<&'static mut Buffer>,
 +    ) -> size_t;
++    pub(crate) fn LLVMRustSortImported(M: &Module);
 +    pub(crate) fn LLVMRustModuleContent(M: &Module, WithUseLists: bool) -> &'static mut Buffer;
 +    pub(crate) fn LLVMRustModuleText(M: &Module, Text: &RustString);
 +    pub(crate) fn LLVMRustModuleFromText(
@@ -29273,7 +29287,7 @@ index 00000000..919d8838
 +pub static EXIT_CHILD: rustc_data_structures::AtomicRef<fn(i32)> =
 +    rustc_data_structures::AtomicRef::new(&((|code| std::process::exit(code)) as fn(i32)));
 diff --git a/compiler/rustc_interface/src/tests.rs b/compiler/rustc_interface/src/tests.rs
-index 0d584be4..de9dc155 100644
+index 0d584be4..0fe81864 100644
 --- a/compiler/rustc_interface/src/tests.rs
 +++ b/compiler/rustc_interface/src/tests.rs
 @@ -721,7 +721,6 @@ fn test_unstable_options_tracking_hash() {
@@ -29308,6 +29322,14 @@ index 0d584be4..de9dc155 100644
      tracked!(profiler_runtime, "abc".to_string());
      tracked!(reg_struct_return, true);
      tracked!(regparm, Some(3));
+@@ -896,6 +896,7 @@ fn test_unstable_options_tracking_hash() {
+     tracked!(share_generics, Some(true));
+     tracked!(simulate_remapped_rust_src_base, Some(PathBuf::from("/rustc/abc")));
+     tracked!(small_data_threshold, Some(16));
++    tracked!(small_units, true);
+     tracked!(split_lto_unit, Some(true));
+     tracked!(src_hash_algorithm, Some(SourceFileHashAlgorithm::Sha1));
+     tracked!(stack_protector, StackProtector::All);
 diff --git a/compiler/rustc_interface/src/util.rs b/compiler/rustc_interface/src/util.rs
 index 912f1392..4a94d2e0 100644
 --- a/compiler/rustc_interface/src/util.rs
@@ -29679,7 +29701,7 @@ index f847d4c6..273fb9ca 100644
  
          // All lints that appear with a non-allow level must be run.
 diff --git a/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp b/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
-index beb63ad6..49b6d75a 100644
+index beb63ad6..97cfaf28 100644
 --- a/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
 +++ b/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
 @@ -3,12 +3,16 @@
@@ -30004,7 +30026,40 @@ index beb63ad6..49b6d75a 100644
      // The rest of this closure is a workaround for
      // https://bugs.llvm.org/show_bug.cgi?id=38184 where during ThinLTO imports
      // we accidentally import wasm custom sections into different modules,
-@@ -1587,6 +1789,580 @@ extern "C" LLVMRustBuffer *LLVMRustModuleSerialize(LLVMModuleRef M,
+@@ -1552,6 +1754,32 @@ extern "C" bool LLVMRustPrepareThinLTOImport(const LLVMRustThinLTOData *Data,
+   return true;
+ }
+ 
++// Puts what was imported after the rest, sorted by name. LLVM imports the
++// functions of a module after those of another one that has a lower name, so a
++// module that has a new name would change the order of everything in the others.
++extern "C" void LLVMRustSortImported(LLVMModuleRef M) {
++  Module &Mod = *unwrap(M);
++  auto Sort = [](auto &&All, auto Insert) {
++    SmallVector<GlobalObject *, 0> Imported;
++    for (GlobalObject &GV : All)
++      if (GV.hasName() && GV.isDeclarationForLinker())
++        Imported.push_back(&GV);
++    llvm::sort(Imported, [](const GlobalObject *A, const GlobalObject *B) {
++      return A->getName() < B->getName();
++    });
++    for (GlobalObject *GV : Imported) {
++      GV->removeFromParent();
++      Insert(GV);
++    }
++  };
++  Sort(Mod.functions(), [&](GlobalObject *GV) {
++    Mod.getFunctionList().push_back(cast<Function>(GV));
++  });
++  Sort(Mod.globals(), [&](GlobalObject *GV) {
++    Mod.insertGlobalVariable(cast<GlobalVariable>(GV));
++  });
++}
++
+ extern "C" LLVMRustBuffer *LLVMRustModuleSerialize(LLVMModuleRef M,
+                                                    bool is_thin) {
+   auto Ret = std::make_unique<LLVMRustBuffer>();
+@@ -1587,6 +1815,580 @@ extern "C" LLVMRustBuffer *LLVMRustModuleSerialize(LLVMModuleRef M,
    return Ret.release();
  }
  
@@ -31113,7 +31168,7 @@ index 27b36c23..dd3ef34d 100644
          self.root.tables.adt_async_destructor.len > 0
      }
 diff --git a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
-index 154cf4f0..8bee90b1 100644
+index 154cf4f0..3dcaa49d 100644
 --- a/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 +++ b/compiler/rustc_metadata/src/rmeta/decoder/cstore_impl.rs
 @@ -25,7 +25,7 @@ use rustc_span::{Span, Symbol, bug, kw};
@@ -31158,16 +31213,17 @@ index 154cf4f0..8bee90b1 100644
  
      visibility => { cdata.get_visibility(tcx, def_id.index) }
      adt_def => { cdata.get_adt_def(tcx, def_id.index) }
-@@ -331,6 +343,8 @@ provide! { tcx, def_id, other, cdata,
+@@ -331,6 +343,9 @@ provide! { tcx, def_id, other, cdata,
      attrs_for_def => { tcx.arena.alloc_from_iter(cdata.get_item_attrs(tcx, def_id.index)) }
      is_mir_available => { cdata.is_item_mir_available(def_id.index) }
      cross_crate_inlinable => { table_direct }
 +    is_codegen_deferred => { table_direct }
 +    defers_codegen => { cdata.root.defers_codegen }
++    has_small_units => { cdata.root.has_small_units }
  
      dylib_dependency_formats => { cdata.get_dylib_dependency_formats(tcx) }
      is_private_dep => { cdata.private_dep }
-@@ -385,6 +399,7 @@ provide! { tcx, def_id, other, cdata,
+@@ -385,6 +400,7 @@ provide! { tcx, def_id, other, cdata,
  
      traits => { tcx.arena.alloc_from_iter(cdata.get_traits(tcx)) }
      trait_impls_in_crate => { tcx.arena.alloc_from_iter(cdata.get_trait_impls(tcx)) }
@@ -31175,7 +31231,7 @@ index 154cf4f0..8bee90b1 100644
      implementations_of_trait => { cdata.get_implementations_of_trait(tcx, other) }
      crate_incoherent_impls => { cdata.get_incoherent_impls(tcx, other) }
  
-@@ -639,6 +654,7 @@ impl CStore {
+@@ -639,6 +655,7 @@ impl CStore {
          if cdata.root.is_proc_macro_crate() {
              LoadedMacro::ProcMacro(cdata.load_proc_macro(tcx, id.index))
          } else {
@@ -31183,7 +31239,7 @@ index 154cf4f0..8bee90b1 100644
              LoadedMacro::MacroDef {
                  def: cdata.get_macro(tcx, id.index),
                  ident: cdata.item_ident(tcx, id.index),
-@@ -649,6 +665,7 @@ impl CStore {
+@@ -649,6 +666,7 @@ impl CStore {
          }
      }
  
@@ -31191,7 +31247,7 @@ index 154cf4f0..8bee90b1 100644
      pub fn def_span_untracked(&self, tcx: TyCtxt<'_>, def_id: DefId) -> Span {
          self.get_crate_data(def_id.krate).get_span(tcx, def_id.index)
      }
-@@ -751,6 +768,10 @@ impl CrateStore for CStore {
+@@ -751,6 +769,10 @@ impl CrateStore for CStore {
          self.get_crate_data(cnum).root.stable_crate_id
      }
  
@@ -31249,7 +31305,7 @@ index 949d7630..a892b9ec 100644
  }
  
 diff --git a/compiler/rustc_metadata/src/rmeta/encoder.rs b/compiler/rustc_metadata/src/rmeta/encoder.rs
-index afa5646b..2cb8a081 100644
+index afa5646b..a58d0563 100644
 --- a/compiler/rustc_metadata/src/rmeta/encoder.rs
 +++ b/compiler/rustc_metadata/src/rmeta/encoder.rs
 @@ -3,18 +3,22 @@ use std::cell::RefCell;
@@ -32588,15 +32644,16 @@ index afa5646b..2cb8a081 100644
          let target_modifiers = stat!("target-modifiers", || self.encode_target_modifiers());
          let denied_partial_mitigations = stat!("denied-partial-mitigations", || self
              .encode_enabled_denied_partial_mitigations());
-@@ -764,6 +1487,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -764,6 +1487,8 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
                  panic_runtime: find_attr!(attrs, PanicRuntime),
                  profiler_runtime: find_attr!(attrs, ProfilerRuntime),
                  symbol_mangling_version: tcx.sess.opts.get_symbol_mangling_version(),
 +                defers_codegen: tcx.defers_codegen(LOCAL_CRATE),
++                has_small_units: tcx.has_small_units(LOCAL_CRATE),
  
                  crate_deps,
                  dylib_dependency_formats,
-@@ -810,6 +1534,8 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -810,6 +1535,8 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
          };
          tcx.untracked().local_crate_hash.set(hash).expect("local_crate_hash set twice");
  
@@ -32605,7 +32662,7 @@ index afa5646b..2cb8a081 100644
          let unhashed = stat!("final", || {
              // Indexed by dependency `CrateNum`, matching the numbering `encode_crate_deps` uses.
              // Slot 0 (`LOCAL_CRATE`) is filler; this crate's own value is `extra_filename`.
-@@ -821,11 +1547,27 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -821,11 +1548,27 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
                  }
              }
  
@@ -32635,7 +32692,7 @@ index afa5646b..2cb8a081 100644
  
          let total_bytes = self.position();
  
-@@ -894,6 +1636,16 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -894,6 +1637,16 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
      }
  }
  
@@ -32652,7 +32709,7 @@ index afa5646b..2cb8a081 100644
  struct AnalyzeAttrState {
      is_exported: bool,
      is_doc_hidden: bool,
-@@ -1125,6 +1877,14 @@ fn should_encode_stability(def_kind: DefKind) -> bool {
+@@ -1125,6 +1878,14 @@ fn should_encode_stability(def_kind: DefKind) -> bool {
      }
  }
  
@@ -32667,7 +32724,7 @@ index afa5646b..2cb8a081 100644
  /// Whether we should encode MIR. Return a pair, resp. for CTFE and for LLVM.
  ///
  /// Computing, optimizing and encoding the MIR is a relatively expensive operation.
-@@ -1145,7 +1905,7 @@ fn should_encode_stability(def_kind: DefKind) -> bool {
+@@ -1145,7 +1906,7 @@ fn should_encode_stability(def_kind: DefKind) -> bool {
  /// const fn f() -> usize { 0 }
  /// pub struct S { pub a: [usize; f()] }
  /// ```
@@ -32676,7 +32733,7 @@ index afa5646b..2cb8a081 100644
      tcx: TyCtxt<'_>,
      reachable_set: &LocalDefIdSet,
      def_id: LocalDefId,
-@@ -1164,7 +1924,8 @@ fn should_encode_mir(
+@@ -1164,7 +1925,8 @@ fn should_encode_mir(
                  || (tcx.sess.opts.output_types.should_codegen()
                      && reachable_set.contains(&def_id)
                      && (tcx.generics_of(def_id).requires_monomorphization(tcx)
@@ -32686,7 +32743,7 @@ index afa5646b..2cb8a081 100644
              // Comptime fns do not have optimized MIR at all.
              let opt =
                  opt && !matches!(tcx.constness(def_id), hir::Constness::Const { always: true });
-@@ -1177,6 +1938,11 @@ fn should_encode_mir(
+@@ -1177,6 +1939,11 @@ fn should_encode_mir(
      }
  }
  
@@ -32698,7 +32755,7 @@ index afa5646b..2cb8a081 100644
  fn should_encode_variances<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId, def_kind: DefKind) -> bool {
      match def_kind {
          DefKind::Struct
-@@ -1424,11 +2190,16 @@ fn should_encode_const(def_kind: DefKind) -> bool {
+@@ -1424,11 +2191,16 @@ fn should_encode_const(def_kind: DefKind) -> bool {
      }
  }
  
@@ -32716,7 +32773,7 @@ index afa5646b..2cb8a081 100644
              is_doc_hidden: false,
          };
          let attr_iter = tcx
-@@ -1436,268 +2207,321 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -1436,268 +2208,321 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
              .iter()
              .filter(|attr| analyze_attr(*attr, &mut state));
  
@@ -33269,7 +33326,7 @@ index afa5646b..2cb8a081 100644
          }
      }
  
-@@ -1725,51 +2549,107 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -1725,51 +2550,107 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
          let params_in_repr = self.tcx.params_in_repr(def_id);
          record!(self.tables.params_in_repr[def_id] <- params_in_repr);
  
@@ -33410,7 +33467,7 @@ index afa5646b..2cb8a081 100644
          }
      }
  
-@@ -1778,32 +2658,26 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -1778,32 +2659,26 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
          let tcx = self.tcx;
          let def_id = local_def_id.to_def_id();
  
@@ -33460,7 +33517,7 @@ index afa5646b..2cb8a081 100644
      }
  
      fn encode_explicit_item_bounds(&mut self, def_id: DefId) {
-@@ -1824,7 +2698,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -1824,7 +2699,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
          let item = tcx.associated_item(def_id);
  
          if matches!(item.container, AssocContainer::Trait | AssocContainer::TraitImpl(_)) {
@@ -33469,7 +33526,7 @@ index afa5646b..2cb8a081 100644
          }
  
          record!(self.tables.assoc_container[def_id] <- item.container);
-@@ -1859,76 +2733,81 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -1859,76 +2734,81 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
          record_array!(self.tables.rendered_precise_capturing_args[def_id] <- precise_capturing_args);
      }
  
@@ -33610,7 +33667,7 @@ index afa5646b..2cb8a081 100644
          if tcx.sess.opts.output_types.should_codegen()
              && tcx.sess.opts.optimize != OptLevel::No
              && tcx.sess.opts.incremental.is_none()
-@@ -1987,7 +2866,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -1987,7 +2867,7 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
          let tcx = self.tcx;
  
          let (_, macro_def, _) = tcx.hir_expect_item(def_id).expect_macro();
@@ -33619,7 +33676,7 @@ index afa5646b..2cb8a081 100644
          record!(self.tables.macro_definition[def_id.to_def_id()] <- &*macro_def.body);
      }
  
-@@ -2003,32 +2882,53 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -2003,32 +2883,53 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
          self.lazy_array(foreign_modules.iter().map(|(_, m)| m).cloned())
      }
  
@@ -33697,7 +33754,7 @@ index afa5646b..2cb8a081 100644
      }
  
      fn encode_proc_macros(&mut self) -> Option<ProcMacroData> {
-@@ -2142,9 +3042,13 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -2142,9 +3043,13 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
              .crates(())
              .iter()
              .map(|&cnum| {
@@ -33712,7 +33769,7 @@ index afa5646b..2cb8a081 100644
                      host_hash: self.tcx.crate_host_hash(cnum),
                      kind: self.tcx.crate_dep_kind(cnum),
                      is_private: self.tcx.is_private_dep(cnum),
-@@ -2261,16 +3165,6 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -2261,16 +3166,6 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
  
              if of_trait {
                  let header = tcx.impl_trait_header(def_id);
@@ -33729,7 +33786,7 @@ index afa5646b..2cb8a081 100644
                  let trait_ref = header.trait_ref.instantiate_identity().skip_norm_wip();
                  let simplified_self_ty = fast_reject::simplify_type(
                      self.tcx,
-@@ -2281,28 +3175,21 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -2281,28 +3176,21 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
                      .entry(trait_ref.def_id)
                      .or_default()
                      .push((id.owner_id.def_id.local_def_index, simplified_self_ty));
@@ -33768,7 +33825,7 @@ index afa5646b..2cb8a081 100644
              })
              .collect();
  
-@@ -2357,6 +3244,44 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
+@@ -2357,6 +3245,44 @@ impl<'a, 'tcx> EncodeContext<'a, 'tcx> {
          self.lazy_array(exported_symbols.iter().cloned())
      }
  
@@ -33813,7 +33870,7 @@ index afa5646b..2cb8a081 100644
      fn encode_dylib_dependency_formats(&mut self) -> LazyArray<Option<LinkagePreference>> {
          empty_proc_macro!(self);
          let formats = self.tcx.dependency_formats(());
-@@ -2382,23 +3307,102 @@ fn prefetch_mir(tcx: TyCtxt<'_>) {
+@@ -2382,23 +3308,102 @@ fn prefetch_mir(tcx: TyCtxt<'_>) {
          return;
      }
  
@@ -33929,7 +33986,7 @@ index afa5646b..2cb8a081 100644
  }
  
  // NOTE(eddyb) The following comment was preserved for posterity, even
-@@ -2520,50 +3524,63 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, path: &Path, ref_path: Option<&Path>) {
+@@ -2520,50 +3525,63 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, path: &Path, ref_path: Option<&Path>) {
  
      let dep_node = tcx.metadata_dep_node();
  
@@ -34015,7 +34072,7 @@ index afa5646b..2cb8a081 100644
          // Prefetch some queries used by metadata encoding.
          // This is not necessary for correctness, but is only done for performance reasons.
          // It can be removed if it turns out to cause trouble or be detrimental to performance.
-@@ -2576,33 +3593,38 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, path: &Path, ref_path: Option<&Path>) {
+@@ -2576,33 +3594,38 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, path: &Path, ref_path: Option<&Path>) {
          );
      }
  
@@ -34079,7 +34136,7 @@ index afa5646b..2cb8a081 100644
      if let Some(ref_path) = ref_path {
          let _prof_timer = tcx.prof.verbose_generic_activity("generate_crate_metadata_stub");
  
-@@ -2618,10 +3640,60 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, path: &Path, ref_path: Option<&Path>) {
+@@ -2618,10 +3641,60 @@ pub fn encode_metadata(tcx: TyCtxt<'_>, path: &Path, ref_path: Option<&Path>) {
      }
  }
  
@@ -34143,7 +34200,7 @@ index afa5646b..2cb8a081 100644
  ) {
      // By default the crate hash (SVH) is computed from the bytes of the encoded metadata,
      // Under `-Z metadata-crate-hash=no` the SVH comes from the legacy `crate_hash` query instead and
-@@ -2670,28 +3742,13 @@ fn with_encode_metadata_header(
+@@ -2670,28 +3743,13 @@ fn with_encode_metadata_header(
      // Same with crate_hash.
      encoder.emit_raw_bytes(&Fingerprint::ZERO.to_le_bytes());
  
@@ -34179,7 +34236,7 @@ index afa5646b..2cb8a081 100644
  
      // Encode the rustc version string in a predictable location.
      rustc_version(tcx.sess.cfg_version).encode(&mut ecx);
-@@ -2727,6 +3784,16 @@ fn with_encode_metadata_header(
+@@ -2727,6 +3785,16 @@ fn with_encode_metadata_header(
          tcx.dcx().emit_fatal(FailWriteFile { path: ecx.opaque.path(), err });
      }
  
@@ -34196,7 +34253,7 @@ index afa5646b..2cb8a081 100644
      if let Err(err) = file.seek(SeekFrom::Start(pos_before_seek)) {
          tcx.dcx().emit_fatal(FailWriteFile { path: ecx.opaque.path(), err });
      }
-@@ -2750,6 +3817,13 @@ fn encode_crate_hash(mut file: &File, hash: Svh) -> Result<(), std::io::Error> {
+@@ -2750,6 +3818,13 @@ fn encode_crate_hash(mut file: &File, hash: Svh) -> Result<(), std::io::Error> {
      Ok(())
  }
  
@@ -37118,7 +37175,7 @@ index 00000000..26770d3e
 +    let _ = std::fs::File::create(&uses.path).and_then(|mut file| file.write_all(&bytes));
 +}
 diff --git a/compiler/rustc_metadata/src/rmeta/mod.rs b/compiler/rustc_metadata/src/rmeta/mod.rs
-index e3f3257a..0b3a074e 100644
+index e3f3257a..86cb8805 100644
 --- a/compiler/rustc_metadata/src/rmeta/mod.rs
 +++ b/compiler/rustc_metadata/src/rmeta/mod.rs
 @@ -6,7 +6,9 @@ use decoder::LazyDecoder;
@@ -37223,15 +37280,16 @@ index e3f3257a..0b3a074e 100644
  
      syntax_contexts: SyntaxContextTable,
      expn_data: ExpnDataTable,
-@@ -316,6 +332,7 @@ pub(crate) struct CrateRoot {
+@@ -316,6 +332,8 @@ pub(crate) struct CrateRoot {
      panic_runtime: bool,
      profiler_runtime: bool,
      symbol_mangling_version: SymbolManglingVersion,
 +    defers_codegen: Option<OptLevel>,
++    has_small_units: bool,
  
      specialization_enabled_in: bool,
  }
-@@ -363,6 +380,7 @@ impl RawDefId {
+@@ -363,6 +381,7 @@ impl RawDefId {
  #[derive(Encodable, BlobDecodable)]
  pub(crate) struct CrateDep {
      pub name: Symbol,
@@ -37239,7 +37297,7 @@ index e3f3257a..0b3a074e 100644
      pub hash: Svh,
      pub host_hash: Option<Svh>,
      pub kind: CrateDepKind,
-@@ -371,7 +389,8 @@ pub(crate) struct CrateDep {
+@@ -371,7 +390,8 @@ pub(crate) struct CrateDep {
  
  #[derive(MetadataEncodable, LazyDecodable)]
  pub(crate) struct TraitImpls {
@@ -37249,7 +37307,7 @@ index e3f3257a..0b3a074e 100644
      impls: LazyArray<(DefIndex, Option<SimplifiedType>)>,
  }
  
-@@ -381,6 +400,9 @@ pub(crate) struct IncoherentImpls {
+@@ -381,6 +401,9 @@ pub(crate) struct IncoherentImpls {
      impls: LazyArray<DefIndex>,
  }
  
@@ -37259,7 +37317,7 @@ index e3f3257a..0b3a074e 100644
  /// Define `LazyTables` and `TableBuilders` at the same time.
  macro_rules! define_tables {
      (
-@@ -400,13 +422,64 @@ macro_rules! define_tables {
+@@ -400,13 +423,64 @@ macro_rules! define_tables {
          }
  
          impl TableBuilders {
@@ -37327,7 +37385,7 @@ index e3f3257a..0b3a074e 100644
      }
  }
  
-@@ -437,6 +510,7 @@ define_tables! {
+@@ -437,6 +511,7 @@ define_tables! {
      module_children_reexports: Table<DefIndex, LazyArray<ModChild>>,
      ambig_module_children: Table<DefIndex, LazyArray<AmbigModChild>>,
      cross_crate_inlinable: Table<DefIndex, bool>,
@@ -37335,7 +37393,7 @@ index e3f3257a..0b3a074e 100644
      asyncness: Table<DefIndex, ty::Asyncness>,
      constness: Table<DefIndex, hir::Constness>,
      safety: Table<DefIndex, hir::Safety>,
-@@ -502,14 +576,14 @@ define_tables! {
+@@ -502,14 +577,14 @@ define_tables! {
      assoc_container: Table<DefIndex, LazyValue<ty::AssocContainer>>,
      macro_definition: Table<DefIndex, LazyValue<ast::DelimArgs>>,
      deduced_param_attrs: Table<DefIndex, LazyArray<DeducedParamAttrs>>,
@@ -40632,7 +40690,7 @@ index 02865e81..1269de73 100644
          |tcx, id| tcx.resolutions(()).expn_that_defined.get(&id).copied().unwrap_or(ExpnId::root());
  }
 diff --git a/compiler/rustc_middle/src/ich.rs b/compiler/rustc_middle/src/ich.rs
-index 6e0a8557..5627c92b 100644
+index 6e0a8557..de5bda44 100644
 --- a/compiler/rustc_middle/src/ich.rs
 +++ b/compiler/rustc_middle/src/ich.rs
 @@ -1,3 +1,4 @@
@@ -40684,7 +40742,15 @@ index 6e0a8557..5627c92b 100644
      #[inline]
      pub fn stable_hash_controls(&self) -> StableHashControls {
          self.stable_hash_controls
-@@ -119,7 +121,9 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
+@@ -90,6 +92,7 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
+         const TAG_VALID_SPAN: u8 = 0;
+         const TAG_INVALID_SPAN: u8 = 1;
+         const TAG_RELATIVE_SPAN: u8 = 2;
++        const TAG_VALID_SPAN_FAR_RIGHT: u8 = 3;
+ 
+         #[inline]
+         fn pack_span_location(
+@@ -119,7 +122,9 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
              return;
          }
  
@@ -40695,7 +40761,7 @@ index 6e0a8557..5627c92b 100644
          if let Some(parent) = parent
              && parent.contains(span)
          {
-@@ -127,8 +131,8 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
+@@ -127,8 +132,8 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
              // a subset of the cases from the `file.contains(parent.lo)`. But we can do this check
              // cheaply without the expensive `span_data_to_lines_and_cols` query.
              Hash::hash(&TAG_RELATIVE_SPAN, hasher);
@@ -40706,7 +40772,7 @@ index 6e0a8557..5627c92b 100644
              return;
          }
  
-@@ -147,11 +151,14 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
+@@ -147,12 +152,23 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
              // This span is relative to another span in the same file,
              // only hash the relative position.
              Hash::hash(&TAG_RELATIVE_SPAN, hasher);
@@ -40717,13 +40783,23 @@ index 6e0a8557..5627c92b 100644
              return;
          }
  
+-        Hash::hash(&TAG_VALID_SPAN, hasher);
 +        if rustc_span::padding::is_enabled() && file.padding.is_some() {
 +            rustc_span::padding::cross();
 +        }
-         Hash::hash(&TAG_VALID_SPAN, hasher);
++        // Only 8 bits of the columns fit in `pack_span_location`. Without the others, code moved by a
++        // multiple of 256 columns would keep its previous location, in panic messages for instance.
++        let high_cols = (col_lo.0 >> 8, col_hi.0 >> 8);
++        if high_cols == (0, 0) {
++            Hash::hash(&TAG_VALID_SPAN, hasher);
++        } else {
++            Hash::hash(&TAG_VALID_SPAN_FAR_RIGHT, hasher);
++            Hash::hash(&high_cols, hasher);
++        }
          Hash::hash(&file.stable_id, hasher);
  
-@@ -164,7 +171,7 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
+         // Hash both the length and the end location (line/column) of a span. If we hash only the
+@@ -164,7 +180,7 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
          // length of the span, but we only hash the end location. So hash both.
  
          let col_line = pack_span_location(line_lo, col_lo, line_hi, col_hi);
@@ -40732,7 +40808,7 @@ index 6e0a8557..5627c92b 100644
          Hash::hash(&col_line, hasher);
          Hash::hash(&len, hasher);
      }
-@@ -173,11 +180,17 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
+@@ -173,11 +189,17 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
      fn def_path_hash(&self, raw_def_id: RawDefId) -> Fingerprint {
          let def_id = DefId::from_raw_def_id(raw_def_id);
          if let Some(def_id) = def_id.as_local() {
@@ -40753,7 +40829,7 @@ index 6e0a8557..5627c92b 100644
      }
  
      /// Assert that the provided `StableHashCtxt` is configured with the default
-@@ -207,3 +220,31 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
+@@ -207,3 +229,31 @@ impl<'a> StableHashCtxt for StableHashState<'a> {
          self.stable_hash_controls
      }
  }
@@ -41377,7 +41453,7 @@ index a54ca4fa..868727bc 100644
      /// Collect items that are used, i.e., actually needed for codegen.
      ///
 diff --git a/compiler/rustc_middle/src/queries.rs b/compiler/rustc_middle/src/queries.rs
-index ddaf12f9..546b7c0e 100644
+index ddaf12f9..9f8e7f75 100644
 --- a/compiler/rustc_middle/src/queries.rs
 +++ b/compiler/rustc_middle/src/queries.rs
 @@ -67,7 +67,9 @@ use rustc_data_structures::unord::{UnordMap, UnordSet};
@@ -41533,7 +41609,7 @@ index ddaf12f9..546b7c0e 100644
      /// <div class="warning">
      ///
      /// Do not call this query directly: Invoke `normalize` instead.
-@@ -2789,6 +2862,36 @@ rustc_queries! {
+@@ -2789,6 +2862,43 @@ rustc_queries! {
          separate_provide_extern
      }
  
@@ -41541,6 +41617,13 @@ index ddaf12f9..546b7c0e 100644
 +    /// which optimization level they have to be.
 +    query defers_codegen(_: CrateNum) -> Option<OptLevel> {
 +        desc { "looking up who compiles the functions of a crate" }
++        separate_provide_extern
++    }
++
++    /// Whether this crate is likely to change (`-Zsmall-units`): the program that compiles its functions splits it in smaller
++    /// codegen units, to have less to compile again.
++    query has_small_units(_: CrateNum) -> bool {
++        desc { "looking up whether a crate is likely to change" }
 +        separate_provide_extern
 +    }
 +
@@ -41570,7 +41653,7 @@ index ddaf12f9..546b7c0e 100644
      /// Perform monomorphization-time checking on this item.
      /// This is used for lints/errors that can only be checked once the instance is fully
      /// monomorphized.
-@@ -2796,14 +2899,24 @@ rustc_queries! {
+@@ -2796,14 +2906,24 @@ rustc_queries! {
          desc { "monomorphization-time checking" }
      }
  
@@ -41596,7 +41679,7 @@ index ddaf12f9..546b7c0e 100644
      }
  
      query anon_const_kind(def_id: DefId) -> ty::AnonConstKind {
-@@ -2901,6 +3014,8 @@ rustc_queries! {
+@@ -2901,6 +3021,8 @@ rustc_queries! {
      non_query CompileMonoItem
      /// Special task for emitting crate metadata.
      non_query Metadata
@@ -43899,10 +43982,10 @@ index e8ff3c3a..330d43ef 100644
          checker.visit_body(body);
      }
 diff --git a/compiler/rustc_mir_transform/src/cross_crate_inline.rs b/compiler/rustc_mir_transform/src/cross_crate_inline.rs
-index ca47b27d..3d30a995 100644
+index ca47b27d..f45c3ceb 100644
 --- a/compiler/rustc_mir_transform/src/cross_crate_inline.rs
 +++ b/compiler/rustc_mir_transform/src/cross_crate_inline.rs
-@@ -1,18 +1,89 @@
+@@ -1,18 +1,90 @@
  use rustc_hir::attrs::InlineAttr;
  use rustc_hir::def::DefKind;
 -use rustc_hir::def_id::LocalDefId;
@@ -43924,6 +44007,7 @@ index ca47b27d..3d30a995 100644
  pub(super) fn provide(providers: &mut Providers) {
      providers.cross_crate_inlinable = cross_crate_inlinable;
 +    providers.defers_codegen = defers_codegen;
++    providers.has_small_units = |tcx, _: LocalCrate| tcx.sess.opts.unstable_opts.small_units;
 +    providers.is_codegen_deferred = is_codegen_deferred;
 +}
 +
@@ -45335,7 +45419,7 @@ index 3d925baa..192c70f0 100644
      for (bb, data) in traversal::mono_reachable(body, tcx, instance) {
          visitor.visit_basic_block_data(bb, data)
 diff --git a/compiler/rustc_monomorphize/src/partitioning.rs b/compiler/rustc_monomorphize/src/partitioning.rs
-index 43ce9634..cac822f7 100644
+index 43ce9634..6aa73e78 100644
 --- a/compiler/rustc_monomorphize/src/partitioning.rs
 +++ b/compiler/rustc_monomorphize/src/partitioning.rs
 @@ -92,21 +92,25 @@
@@ -45420,7 +45504,7 @@ index 43ce9634..cac822f7 100644
          debug_dump(tcx, "MERGE", &codegen_units);
      }
  
-@@ -198,7 +213,412 @@ where
+@@ -198,7 +213,421 @@ where
      codegen_units
  }
  
@@ -45461,16 +45545,23 @@ index 43ce9634..cac822f7 100644
 +/// be done by then. But the smaller the units, the larger the program.
 +const MAX_SIZE_OF_UNIT: usize = 300_000;
 +
++/// The same for the crates that are likely to change (see `TyCtxt::has_small_units`): after a change, this is what has to be
++/// compiled again. In a large program, that takes a quarter less time than with the size above, and the program is 2 % larger once
++/// compressed. With 100 000, it would be a third less time, for 4 % more.
++const MAX_SIZE_OF_SMALL_UNIT: usize = 150_000;
++
 +/// When the whole program is not large, a unit of that size would be all that is left to wait for: it is at most this part of it, but
 +/// not less than `MIN_MAX_SIZE_OF_UNIT`.
 +const MAX_PART_OF_UNIT: usize = 16;
 +const MIN_MAX_SIZE_OF_UNIT: usize = 100_000;
 +
 +/// `total` is the size of the program.
-+fn max_size_of_unit(total: usize) -> usize {
++fn max_size_of_unit(tcx: TyCtxt<'_>, krate: CrateNum, total: usize) -> usize {
 +    // It must not change each time that the program does.
 +    let max = total.next_power_of_two() / MAX_PART_OF_UNIT;
-+    max.clamp(MIN_MAX_SIZE_OF_UNIT, MAX_SIZE_OF_UNIT)
++    let largest =
++        if tcx.has_small_units(krate) { MAX_SIZE_OF_SMALL_UNIT } else { MAX_SIZE_OF_UNIT };
++    max.clamp(MIN_MAX_SIZE_OF_UNIT, largest)
 +}
 +
 +/// The size under which a unit is put together with another one: a module costs something, however small it is, and what two of
@@ -45567,10 +45658,12 @@ index 43ce9634..cac822f7 100644
 +        }
 +        sizes.insert(krate, size);
 +    }
-+    let max_size = max_size_of_unit(sizes.values().sum());
++    let total = sizes.values().sum();
++    let max_size = |krate| max_size_of_unit(tcx, krate, total);
 +    let by_module = tcx.sess.codegen_units().as_usize() > 1;
-+    let is_large =
-+        |krate| sizes[&krate] > max_size || by_module && sizes[&krate] >= 2 * MIN_SIZE_OF_PART;
++    let is_large = |krate| {
++        sizes[&krate] > max_size(krate) || by_module && sizes[&krate] >= 2 * MIN_SIZE_OF_PART
++    };
 +    // In a crate that is split, they are parted like the others.
 +    for (item, (krate, several)) in users {
 +        if (several || is_large(krate))
@@ -45586,9 +45679,9 @@ index 43ce9634..cac822f7 100644
 +    for (krate, items) in items_of_crates {
 +        if is_large(krate) {
 +            let split = if by_module {
-+                split_by_module(cx, items, inlined_items, sizes[&krate], max_size)
++                split_by_module(cx, items, inlined_items, sizes[&krate], max_size(krate))
 +            } else {
-+                split_crate(cx, items, inlined_items, max_size)
++                split_crate(cx, items, inlined_items, max_size(krate))
 +            };
 +            for items in split {
 +                let part = id_of_part(tcx, &items);
@@ -45834,7 +45927,7 @@ index 43ce9634..cac822f7 100644
  where
      I: Iterator<Item = MonoItem<'tcx>>,
  {
-@@ -216,31 +636,60 @@ where
+@@ -216,31 +645,60 @@ where
      let cgu_name_builder = &mut CodegenUnitNameBuilder::new(cx.tcx);
      let cgu_name_cache = &mut UnordMap::default();
  
@@ -45912,7 +46005,7 @@ index 43ce9634..cac822f7 100644
  
          let mut can_be_internalized = true;
          let (linkage, visibility) = mono_item_linkage_and_visibility(
-@@ -256,27 +705,32 @@ where
+@@ -256,27 +714,32 @@ where
          }
          let size_estimate = mono_item.size_estimate(cx.tcx);
  
@@ -45956,7 +46049,7 @@ index 43ce9634..cac822f7 100644
          }
      }
  
-@@ -295,21 +749,216 @@ where
+@@ -295,21 +758,216 @@ where
          cgu.compute_size_estimate();
      }
  
@@ -46091,7 +46184,7 @@ index 43ce9634..cac822f7 100644
 -        });
 +        }
 +        max = max.max(parts);
-     }
++    }
 +
 +    let mut result = Vec::new();
 +    if parts > 1 {
@@ -46110,7 +46203,7 @@ index 43ce9634..cac822f7 100644
 +    while result.len() > max {
 +        let last = result.pop().unwrap();
 +        result.last_mut().unwrap().extend(last);
-+    }
+     }
 +
 +    codegen_units.extend(result.into_iter().filter_map(|part| {
 +        let mut modules = part.into_iter();
@@ -46184,7 +46277,7 @@ index 43ce9634..cac822f7 100644
  }
  
  // This function requires the CGUs to be sorted by name on input, and ensures
-@@ -327,6 +976,12 @@ fn merge_codegen_units<'tcx>(
+@@ -327,6 +985,12 @@ fn merge_codegen_units<'tcx>(
      let mut cgu_contents: UnordMap<Symbol, Vec<Symbol>> =
          codegen_units.iter().map(|cgu| (cgu.name(), vec![cgu.name()])).collect();
  
@@ -46197,7 +46290,7 @@ index 43ce9634..cac822f7 100644
      // If N is the maximum number of CGUs, and the CGUs are sorted from largest
      // to smallest, we repeatedly find which CGU in codegen_units[N..] has the
      // greatest overlap of inlined items with codegen_units[N-1], merge that
-@@ -417,8 +1072,6 @@ fn merge_codegen_units<'tcx>(
+@@ -417,8 +1081,6 @@ fn merge_codegen_units<'tcx>(
          // Don't update `cgu_contents`, that's only for incremental builds.
      }
  
@@ -46206,7 +46299,7 @@ index 43ce9634..cac822f7 100644
      // Rename the newly merged CGUs.
      if cx.tcx.sess.opts.incremental.is_some() {
          // If we are doing incremental compilation, we want CGU names to
-@@ -469,47 +1122,135 @@ fn merge_codegen_units<'tcx>(
+@@ -469,47 +1131,135 @@ fn merge_codegen_units<'tcx>(
          // A sorted order here ensures what follows can be deterministic.
          codegen_units.sort_by(|a, b| a.name().as_str().cmp(b.name().as_str()));
      } else {
@@ -46375,7 +46468,7 @@ index 43ce9634..cac822f7 100644
  fn compute_inlined_overlap<'tcx>(cgu1: &CodegenUnit<'tcx>, cgu2: &CodegenUnit<'tcx>) -> usize {
      // Either order works. We pick the one that involves iterating over fewer
      // items.
-@@ -708,6 +1449,23 @@ fn compute_codegen_unit_name(
+@@ -708,6 +1458,23 @@ fn compute_codegen_unit_name(
      volatile: bool,
      cache: &mut CguNameCache,
  ) -> Symbol {
@@ -46399,7 +46492,7 @@ index 43ce9634..cac822f7 100644
      // Find the innermost module that is not nested within a function.
      let mut current_def_id = def_id;
      let mut cgu_def_id = None;
-@@ -733,20 +1491,7 @@ fn compute_codegen_unit_name(
+@@ -733,20 +1500,7 @@ fn compute_codegen_unit_name(
          current_def_id = tcx.parent(current_def_id);
      }
  
@@ -46421,7 +46514,7 @@ index 43ce9634..cac822f7 100644
  }
  
  // Anything we can't find a proper codegen unit for goes into this.
-@@ -771,7 +1516,52 @@ fn mono_item_linkage_and_visibility<'tcx>(
+@@ -771,7 +1525,52 @@ fn mono_item_linkage_and_visibility<'tcx>(
          can_export_generics,
          always_export_generics,
      );
@@ -46475,7 +46568,7 @@ index 43ce9634..cac822f7 100644
  }
  
  type CguNameCache = UnordMap<(DefId, bool), Symbol>;
-@@ -1146,6 +1936,13 @@ where
+@@ -1146,6 +1945,13 @@ where
      let mut symbols: Vec<_> =
          mono_items.map(|mono_item| (mono_item, mono_item.symbol_name(tcx))).collect();
  
@@ -46489,7 +46582,7 @@ index 43ce9634..cac822f7 100644
      symbols.sort_by_key(|sym| sym.1);
  
      for &[(mono_item1, ref sym1), (mono_item2, ref sym2)] in symbols.array_windows() {
-@@ -1167,13 +1964,30 @@ where
+@@ -1167,13 +1973,30 @@ where
  }
  
  fn collect_and_partition_mono_items(tcx: TyCtxt<'_>, (): ()) -> MonoItemPartitions<'_> {
@@ -46521,7 +46614,7 @@ index 43ce9634..cac822f7 100644
      // Perform checks that need to operate on the entire mono item graph
      target_specific_checks(tcx, &items, &usage_map);
  
-@@ -1270,7 +2084,15 @@ fn collect_and_partition_mono_items(tcx: TyCtxt<'_>, (): ()) -> MonoItemPartitio
+@@ -1270,7 +2093,15 @@ fn collect_and_partition_mono_items(tcx: TyCtxt<'_>, (): ()) -> MonoItemPartitio
          }
      }
  
@@ -46538,7 +46631,7 @@ index 43ce9634..cac822f7 100644
  }
  
  /// Outputs stats about instantiation counts and estimated size, per `MonoItem`'s
-@@ -1357,15 +2179,17 @@ pub(crate) fn provide(providers: &mut Providers) {
+@@ -1357,15 +2188,17 @@ pub(crate) fn provide(providers: &mut Providers) {
          |tcx, def_id| tcx.collect_and_partition_mono_items(()).all_mono_items.contains(&def_id);
  
      providers.queries.codegen_unit = |tcx, name| {
@@ -46558,7 +46651,7 @@ index 43ce9634..cac822f7 100644
              // "Normal" functions size estimate: the number of
              // statements, plus one for the terminator.
              InstanceKind::Item(..)
-@@ -1390,6 +2214,18 @@ pub(crate) fn provide(providers: &mut Providers) {
+@@ -1390,6 +2223,18 @@ pub(crate) fn provide(providers: &mut Providers) {
              }
              // Other compiler-generated shims size estimate: 1
              _ => 1,
@@ -50756,7 +50849,7 @@ index 4a644d3b..6caf6726 100644
                      f(buf);
                  }
 diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
-index 753a4ed0..66492583 100644
+index 753a4ed0..be310101 100644
 --- a/compiler/rustc_session/src/config.rs
 +++ b/compiler/rustc_session/src/config.rs
 @@ -10,7 +10,9 @@ use std::hash::Hash;
@@ -51008,7 +51101,7 @@ index 753a4ed0..66492583 100644
  }
  
  // Parse a string passed to one of the `--jobs` options or `-Zthreads`.
-@@ -2708,6 +2837,10 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -2708,6 +2837,13 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
      let mut collected_options = Default::default();
  
      let mut unstable_opts = UnstableOptions::build(early_dcx, matches, &mut collected_options);
@@ -51016,10 +51109,13 @@ index 753a4ed0..66492583 100644
 +    if std::env::var_os("RUSTC_DEFER_CODEGEN").is_some_and(|value| value == "1") {
 +        unstable_opts.defer_codegen = true;
 +    }
++    if std::env::var_os("RUSTC_SMALL_UNITS").is_some_and(|value| value == "1") {
++        unstable_opts.small_units = true;
++    }
  
      // `-Zassumptions-on-binders` requires the next trait solver globally. Normalize after
      // parsing so the effective config is independent of flag order and so consumers that
-@@ -3005,6 +3138,31 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3005,6 +3141,31 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
              .collect()
      };
  
@@ -51051,7 +51147,7 @@ index 753a4ed0..66492583 100644
      // Ideally we would use `SourceMap::working_dir` instead, but we don't have access to it
      // so we manually create the potentially-remapped working directory
      let working_dir = {
-@@ -3016,8 +3174,9 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3016,8 +3177,9 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
              remap_path_prefix.clone(),
              unstable_opts.remap_cwd_prefix.as_deref(),
              remap_path_scope,
@@ -51062,7 +51158,7 @@ index 753a4ed0..66492583 100644
      };
  
      let verbose = matches.opt_present("verbose") || unstable_opts.verbose_internals;
-@@ -3028,6 +3187,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3028,6 +3190,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
          unstable_opts.threads.as_deref(),
          unstable_opts.no_parallel_backend,
          unstable_opts.unstable_options,
@@ -51071,7 +51167,7 @@ index 753a4ed0..66492583 100644
      );
  
      Options {
-@@ -3069,6 +3230,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3069,6 +3233,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
          json_future_incompat,
          pretty,
          working_dir,
@@ -51094,7 +51190,7 @@ index 10c62d93..b2928906 100644
  
      // This is somewhat expensive relative to other work when compiling `fn main() {}` as `dladdr`
 diff --git a/compiler/rustc_session/src/options.rs b/compiler/rustc_session/src/options.rs
-index 0e067130..7c5e92e1 100644
+index 0e067130..c4e72093 100644
 --- a/compiler/rustc_session/src/options.rs
 +++ b/compiler/rustc_session/src/options.rs
 @@ -435,6 +435,11 @@ top_level_options!(
@@ -51156,6 +51252,16 @@ index 0e067130..7c5e92e1 100644
          "print the result of the monomorphization collection pass (default: no)"),
      print_type_sizes: bool = (false, parse_bool, [UNTRACKED],
          "print layout information for each type encountered (default: no)"),
+@@ -2869,6 +2880,9 @@ written to standard error output)"),
+     /// o/w tests have closure@path
+     span_free_formats: bool = (false, parse_bool, [UNTRACKED],
+         "exclude spans when debug-printing compiler state (default: no)"),
++    small_units: bool = (false, parse_bool, [TRACKED],
++        "split this crate in more modules in the program that compiles its functions (`-Z defer-codegen`), \
++        because it is likely to change (default: no)"),
+     split_dwarf_inlining: bool = (false, parse_bool, [TRACKED],
+         "provide minimal debug info in the object/executable to facilitate online \
+          symbolication/stack traces in the absence of .dwo/.dwp files when using Split DWARF"),
 diff --git a/compiler/rustc_session/src/parse.rs b/compiler/rustc_session/src/parse.rs
 index b9555e65..ebbfec0d 100644
 --- a/compiler/rustc_session/src/parse.rs
@@ -57167,10 +57273,10 @@ index e23a2ecc..385f5a46 100644
          } else {
 diff --git a/src/tools/cargo/src/compiler/deferred.rs b/src/tools/cargo/src/compiler/deferred.rs
 new file mode 100644
-index 00000000..bd62982e
+index 00000000..52d9c41b
 --- /dev/null
 +++ b/src/tools/cargo/src/compiler/deferred.rs
-@@ -0,0 +1,167 @@
+@@ -0,0 +1,174 @@
 +//! Which crates are left to be compiled by the programs that use them.
 +//!
 +//! With LTO, what LLVM makes of a dependency is optimized once more in the final program, and most of a dependency is not
@@ -57281,6 +57387,13 @@ index 00000000..bd62982e
 +        // It takes some space, for nothing on a machine that builds everything only once.
 +        && !is_ci();
 +    is_worth_it.then(|| build_runner.files().fingerprint_file_path(unit, "modules-"))
++}
++
++/// Whether this is a part of the project, among the crates that are compiled that way and the programs that compile them.
++pub fn is_likely_to_change(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> bool {
++    let is_concerned = build_runner.deferred.contains(unit)
++        || !build_runner.deferred.is_empty() && matches!(build_runner.lto[unit], Lto::Run(_));
++    is_concerned && unit.is_local()
 +}
 +
 +/// Whether [`module_cache`] is used instead of an incremental build, even though the profile asks for one.
@@ -62853,7 +62966,7 @@ index 00000000..d557566d
 +    std::env::join_paths(dirs).unwrap_or_else(|_| list.to_os_string())
 +}
 diff --git a/src/tools/cargo/src/compiler/mod.rs b/src/tools/cargo/src/compiler/mod.rs
-index a2e6f378..15449d0d 100644
+index a2e6f378..96eca48c 100644
 --- a/src/tools/cargo/src/compiler/mod.rs
 +++ b/src/tools/cargo/src/compiler/mod.rs
 @@ -36,6 +36,7 @@ mod compilation;
@@ -63207,7 +63320,7 @@ index a2e6f378..15449d0d 100644
      let gctx = build_runner.bcx.gctx;
      let is_primary = build_runner.is_primary_package(unit);
      let is_workspace = build_runner.bcx.ws.is_member(&unit.pkg);
-@@ -847,8 +986,24 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -847,8 +986,28 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
          base.arg("-Z").arg("crate-attr=allow(unused_features)");
      }
  
@@ -63221,6 +63334,10 @@ index a2e6f378..15449d0d 100644
 +        // For `sccache`, which only looks at the variables that start with `CARGO_`.
 +        base.env("CARGO_RUSTC_DEFER_CODEGEN", "1");
 +    }
++    if deferred::is_likely_to_change(build_runner, unit) {
++        base.env("RUSTC_SMALL_UNITS", "1");
++        base.env("CARGO_RUSTC_SMALL_UNITS", "1");
++    }
 +
      base.inherit_jobserver(&build_runner.jobserver);
 -    build_deps_args(&mut base, build_runner, unit)?;
@@ -63233,7 +63350,7 @@ index a2e6f378..15449d0d 100644
      add_cap_lints(build_runner.bcx, unit, &mut base);
      if let Some(args) = build_runner.bcx.extra_args_for(unit) {
          base.args(args);
-@@ -890,6 +1045,10 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
+@@ -890,6 +1049,10 @@ fn prepare_rustc(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> CargoResult
          base.env("CARGO_TARGET_TMPDIR", tmp.display().to_string());
      }
  
@@ -63244,7 +63361,7 @@ index a2e6f378..15449d0d 100644
      // Added last to reduce the risk of RUSTFLAGS or `[lints]` from interfering with
      // `unused_dependencies` tracking
      base.arg("--force-warn=unused_crate_dependencies");
-@@ -1113,6 +1272,7 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
+@@ -1113,6 +1276,7 @@ fn rustdoc(build_runner: &mut BuildRunner<'_, '_>, unit: &Unit) -> CargoResult<W
      }
  
      Ok(Work::new(move |state| {
@@ -63252,7 +63369,7 @@ index a2e6f378..15449d0d 100644
          add_custom_flags(
              &mut rustdoc,
              &build_script_outputs.lock().unwrap(),
-@@ -1504,7 +1664,10 @@ fn build_base_args(
+@@ -1504,7 +1668,10 @@ fn build_base_args(
  
      add_codegen_linker(cmd, build_runner, unit, bcx.gctx.target_applies_to_host()?);
  
@@ -63264,7 +63381,7 @@ index a2e6f378..15449d0d 100644
          add_codegen_incremental(cmd, build_runner, unit)
      }
  
-@@ -2019,6 +2182,9 @@ struct OutputOptions {
+@@ -2019,6 +2186,9 @@ struct OutputOptions {
      /// of empty files are not created. If this is None, the output will not
      /// be cached (such as when replaying cached messages).
      cache_cell: Option<(PathBuf, OnceCell<File>)>,
@@ -63274,7 +63391,7 @@ index a2e6f378..15449d0d 100644
      /// If `true`, display any diagnostics.
      /// Other types of JSON messages are processed regardless
      /// of the value of this flag.
-@@ -2027,6 +2193,8 @@ struct OutputOptions {
+@@ -2027,6 +2197,8 @@ struct OutputOptions {
      /// cache will be filled with diagnostics from dependencies. When the
      /// cache is replayed without `-vv`, we don't want to show them.
      show_diagnostics: bool,
@@ -63283,7 +63400,7 @@ index a2e6f378..15449d0d 100644
      /// Tracks the number of warnings we've seen so far.
      warnings_seen: usize,
      /// Tracks the number of errors we've seen so far.
-@@ -2036,8 +2204,6 @@ struct OutputOptions {
+@@ -2036,8 +2208,6 @@ struct OutputOptions {
  impl OutputOptions {
      fn for_dirty(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let path = build_runner.files().message_cache_path(unit);
@@ -63292,7 +63409,7 @@ index a2e6f378..15449d0d 100644
          let cache_cell = Some((path, OnceCell::new()));
  
          let show_diagnostics = true;
-@@ -2047,12 +2213,22 @@ impl OutputOptions {
+@@ -2047,12 +2217,22 @@ impl OutputOptions {
          OutputOptions {
              format,
              cache_cell,
@@ -63315,7 +63432,7 @@ index a2e6f378..15449d0d 100644
      fn for_fresh(build_runner: &BuildRunner<'_, '_>, unit: &Unit) -> OutputOptions {
          let cache_cell = None;
  
-@@ -2065,7 +2241,9 @@ impl OutputOptions {
+@@ -2065,7 +2245,9 @@ impl OutputOptions {
          OutputOptions {
              format,
              cache_cell,
@@ -63325,7 +63442,7 @@ index a2e6f378..15449d0d 100644
              warnings_seen: 0,
              errors_seen: 0,
          }
-@@ -2122,7 +2300,15 @@ fn on_stderr_line(
+@@ -2122,7 +2304,15 @@ fn on_stderr_line(
          // Check if caching is enabled.
          if let Some((path, cell)) = &mut options.cache_cell {
              // Cache the output, which will be replayed later when Fresh.
@@ -63342,7 +63459,7 @@ index a2e6f378..15449d0d 100644
              debug_assert!(!line.contains('\n'));
              f.write_all(line.as_bytes())?;
              f.write_all(&[b'\n'])?;
-@@ -2146,7 +2332,9 @@ fn on_stderr_line_inner(
+@@ -2146,7 +2336,9 @@ fn on_stderr_line_inner(
      // something like that), so skip over everything that doesn't look like a
      // JSON message.
      if !line.starts_with('{') {
@@ -63353,7 +63470,7 @@ index a2e6f378..15449d0d 100644
          return Ok(true);
      }
  
-@@ -2175,7 +2363,9 @@ fn on_stderr_line_inner(
+@@ -2175,7 +2367,9 @@ fn on_stderr_line_inner(
          for item in &report.future_incompat_report {
              count_diagnostic(&*item.diagnostic.level, options);
          }
@@ -63364,7 +63481,7 @@ index a2e6f378..15449d0d 100644
          return Ok(true);
      }
  
-@@ -2391,7 +2581,9 @@ fn on_stderr_line_inner(
+@@ -2391,7 +2585,9 @@ fn on_stderr_line_inner(
              "obtained unused externs list from rustc: `{:?}`",
              uext.unused_extern_names
          );
@@ -63375,7 +63492,7 @@ index a2e6f378..15449d0d 100644
          return Ok(true);
      }
  
-@@ -2585,36 +2777,47 @@ fn replay_output_cache(
+@@ -2585,36 +2781,47 @@ fn replay_output_cache(
  ) -> Work {
      let target = target.clone();
      Work::new(move |state| {

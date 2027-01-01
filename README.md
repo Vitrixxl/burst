@@ -1,4 +1,4 @@
-# rustc-rapide
+# burst
 
 Patches that make `rustc` and `cargo` **1.100.1** compile faster while asking for less CPU and memory, without changing what the language
 accepts or what programs do. The goal is 4 times less waiting on real projects.
