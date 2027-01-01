@@ -39,7 +39,7 @@
 | Interface d'avance | les fils d'appoint préparent l'écriture des métadonnées en `check`, comme ils le faisaient déjà en `build` |
 | Forme des coroutines | ils calculent aussi la forme des fonctions `async`. Le fil principal en transformait plus d'un millier, seul, pendant 2 s |
 | Douze fils | au premier `check`, la moitié de la machine au plus |
-| Seulement si ça sert | un fil de plus par millier de fonctions, à partir de quatre. Sans ça, la pointe de RAM de `hub` montait de 5 % sans rien gagner |
+| Seulement si ça sert | un fil de plus par millier de fonctions, à partir de quatre. Sans ça, la pointe de RAM de `hub` montait de 5 % sans rien gagner. **Il en reste sans doute 3 %** : 958 → 989 Mo sur dix paires, machine chargée (± 2 %), hausse dans huit |
 
 Grosse crate seule, `ows`, chaînes sans profil, trois passages à tour de rôle : **12,5 → 8,3 s** ; avec ses dépendances, 19,0 → 15,3 s (machine un peu bruitée). Instructions de tout le build +0,7 %, pointe de RAM 2 165 → 2 060 Mo (−5 %).
 
