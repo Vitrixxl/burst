@@ -1,11 +1,40 @@
 # burst
 
 Patches that make `rustc` and `cargo` **1.100.1** compile faster while asking for less CPU and memory, without changing what the language
-accepts or what programs do. The goal is 4 times less waiting on real projects.
+accepts or what programs do. The goal is 4 times less waiting on real projects: reached for `--release` after a change, not everywhere yet.
 
-> **Status: work in progress, nothing to install yet.** In a crate of 106,000 lines, a build after adding one line takes 3.6 s instead of 14.4 s,
-> with less than half of the CPU time and of the memory, and one from scratch 17.8 s instead of 67. A project of 300 crates builds in 12.6 s instead
-> of 33.6. Other cases are between 1.4 and 3.6 times faster. See [docs/ETAT.md](docs/ETAT.md) (in French) for what is measured, what is not, and what comes next.
+## Install
+
+Linux x86-64, a CPU with AVX2 (2013 or later), glibc 2.39 or later. Take the archive of the [latest release](https://github.com/Vitrixxl/burst/releases/latest), unpack it
+where it will stay, then:
+
+```sh
+./burst/bin/burst on                         # cargo, rustc, rustdoc, clippy and rustfmt become burst's, by links in ~/.local/bin
+burst off                                    # back to the system's, which is never touched
+```
+
+`burst on` first compiles and runs a small program, and changes nothing if that fails or if another `cargo` is already in `~/.local/bin`.
+
+**Good to know**: in development builds, a debugger shows functions and lines but not variables. `RUSTC_DEV_BACKEND=llvm cargo build` gives them back, more slowly.
+
+## What it gives
+
+burst 9 against the unmodified rustc 1.100.1 of a Linux distribution, same machine, 20 threads, no shared cache. Instructions are for all processes together.
+
+| | From scratch | Instructions | After a change | Instructions |
+|---|---|---|---|---|
+| Crate of 106,000 lines, `build` | 64.9 → 18.1 s | ÷ 2.1 | 7.24 → 2.24 s | ÷ 2.5 |
+| `check` | 36.1 → 14.5 s | ÷ 1.6 | 4.71 → 1.70 s | ÷ 1.9 |
+| `test --no-run` | 76.2 → 43.9 s | ÷ 2.2 | 8.95 → 2.90 s | ÷ 2.7 |
+| `build --release` | 122.2 → 78.5 s | ÷ 1.3 | 90.9 → 20.6 s | ÷ 6.8 |
+| Project of 300 crates, `build` | 26.3 → 9.7 s | ÷ 2.3 | 1.41 → 0.40 s | ÷ 10 |
+| `check` | 14.3 → 6.2 s | ÷ 1.6 | 0.60 → 0.25 s | ÷ 3.5 |
+| `build --release` | 45.2 → 31.4 s | ÷ 1.4 | 12.0 → 2.36 s | ÷ 13 |
+| A native program, `--release` with thin LTO | 185 → 54 s | ÷ 2.4 | 146 → 19 s | ÷ 7.5 |
+
+Memory at its peak goes down in every case measured (by 5 % to 84 %), except for `check` of the large crate from scratch (+2 %).
+
+See [docs/ETAT.md](docs/ETAT.md) (in French) for what is measured, what is not, and what comes next.
 
 ## What the patches do
 

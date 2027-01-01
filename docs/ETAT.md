@@ -1,12 +1,12 @@
-# Où en est le travail (1er janvier 2027, 12 h 30)
+# Où en est le travail (1er janvier 2027, 13 h 30)
 
-**÷ 4 est atteint et dépassé en `--release` après une modification (÷ 4,6 à ÷ 6,9) ; en développement, c'est ÷ 2,3 à ÷ 3,6 à froid et ÷ 2,5 à ÷ 3,4 après une modification, avec moins de CPU partout.** Les deux points faibles : `check` à froid et un gros espace de travail avec LTO. Rien n'est installé chez l'utilisateur.
+**÷ 4 est atteint et dépassé en `--release` après une modification (÷ 4,6 à ÷ 6,9) ; en développement, c'est ÷ 2,3 à ÷ 3,6 à froid et ÷ 2,5 à ÷ 3,4 après une modification, avec moins de CPU partout.** Les deux points faibles : `check` à froid et un gros espace de travail avec LTO. burst 9 est la première version installée chez l'utilisateur.
 
 ## En bref
-- Tout est sur la branche **`uni`** : `patches/uni.patch`, un seul correctif sur les sources officielles. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
-- **`uni-v8` ne doit pas être installée** : elle était annoncée prête, une relecture neuve a montré que non. `uni-v9` (`351cb6de`) corrige ce qui suit ; elle est construite, ses vérifications finissent. Ne rien installer avant qu'elles soient écrites ici.
+- `patches/uni.patch` est la source exacte de la version publiée, un seul correctif sur les sources officielles ; `patches/uni7.patch`, celle de la suivante, en cours. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
+- **Version installable : burst 9**, la chaîne `uni-v9` (`351cb6de`), publiée sur GitHub. `uni-v8` ne doit pas être installée : ses défauts d'affichage sont décrits plus bas.
 - Ne pas installer non plus celles d'avant `uni-v6`, `uni-v3` comprise : elles peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
-- `outils/bascule.sh active <chaîne>`, `coupe` ou `etat` : installe une chaîne sans root par des liens dans `~/.local/bin`, et revient en arrière. Pas encore utilisé chez l'utilisateur.
+- `outils/burst/` : la commande `burst`, l’archive de chaque version et son essai (voir « Installer et mettre à jour »). `outils/bascule.sh` fait la même chose pour une chaîne de travail, sans archive.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
 
@@ -19,6 +19,32 @@
 - À part cela : `#[inline(never)]` n'est plus recopié dans chaque unité en LTO (programmes plus petits), et `gdb` voit « optimized out » là où il montrait une valeur périmée.
 
 Même source sans profil (`c42`) : toutes les suites ont les mêmes échecs connus que `c34`, et les cinq modes de `corpus.py` ne plantent nulle part ; il reste 31 à 64 messages différents par mode : noms de symboles et chemins de la bibliothèque standard, qui changent à chaque construction, et point d'entrée des erreurs de cycle ; plus un code de sortie différent, `large-byval-align`, une limite connue de Cranelift.
+
+**La version exacte, vérifiée le 1er janvier** : `coupure` 134 cas, `semis` 64, `relier` 171, `raccord` 95, `magasin` 48, `faux` 160, `juste`, `calculs`, `jetons` 72, documentation, 36 builds de vrais commits rejoués, 40 comparés à froid : 0 échec. `corpus.py` en `check`, `check` incrémental, `build` et `--release` : les mêmes écarts que `c42`, aucun nouveau.
+96 crates publiques en `--release`, contre l'officiel : 13 368 essais réussis des deux côtés sans LTO ; en LTO thin 13 319 contre 13 108, l'officiel plantant (SIGSEGV) sur `wide`, que `uni-v9` compile. `natif` : ses 187 essais comme l'officiel, à froid et après une modification.
+Taille de `natif` sous Linux contre l'officiel : −2,4 % brut, −0,6 % sans symboles, +1,0 % compressé (`uni-v8` : +1,1, +1,9 et +3,3).
+
+Contre le rustc de l'utilisateur, sur `ows`, 20 fils (`ensemble.py`). G : milliards d'instructions, tous les processus ensemble ; c'est le chiffre à comparer d'une version à l'autre, la charge des autres ne le change presque pas.
+
+| | À froid | G | Après une modification | G |
+|---|---|---|---|---|
+| Grosse crate, `build` | 64,9 → 18,1 s | 1 094 → 528 | 7,24 → 2,24 s | 46,6 → 18,5 |
+| `check` | 36,1 → 14,5 s | 628 → 402 | 4,71 → 1,70 s | 30,3 → 16,2 |
+| `test --no-run` | 76,2 → 43,9 s | 1 709 → 761 | 8,95 → 2,90 s | 110,8 → 41,1 |
+| `build --release`, sans LTO | 122,2 → 78,5 s (ancienne référence) | 4 237 → 3 300 | 90,9 → 20,6 s | 2 489 → 367 |
+| `hub`, `build` | 26,3 → 9,7 s | 1 130 → 482 | 1,41 → 0,40 s | 23,6 → 2,33 |
+| `check` | 14,3 → 6,2 s | 576 → 357 | 0,60 → 0,25 s | 5,1 → 1,44 |
+| `test --no-run` | 30,4 → 17,0 s (disque lent, à refaire) | 1 685 → 651 | 10,95 → 0,99 s (à refaire) | 117 → 5,9 |
+| `build --release`, sans LTO | 45,2 → 31,4 s | 3 495 → 2 488 | 12,04 → 2,36 s | 565 → 43,8 |
+| `natif`, son programme principal, LTO thin | 184,7 → 53,5 s (`uni-v8` : 42,4, machine plus calme) | 5 492 → 2 309 | 145,6 → 19,2 s | 2 033 → 271 |
+
+- `uni-v9` fait 1 à 2 % d'instructions de plus que `uni-v8` à froid, et autant après une modification.
+- **Défaut de vitesse connu** : l'ordonnanceur de notre Cargo parcourt toute la file pour chaque crate qui attend, à chaque événement ; 46 G sur 380 dans un build complet de `hub`. Aucun effet sur le résultat. Corrigé pour burst 10.
+- **Défauts connus, sans correctif dans burst 9** : du code décalé d'un multiple de 256 colonnes garde son ancienne position (l'officiel aussi) ; une erreur manque sur un tuple de vecteurs redimensionnables (instable, aarch64) ; un fichier remis avec une vieille date n'est pas recompilé (l'officiel aussi).
+
+## Installer et mettre à jour
+Une version est une release GitHub, faite par `outils/burst/paquet.sh`. `burst on` active la chaîne par des liens dans `~/.local/bin`, `burst off` rend celle du système. Les liens passent par la version active : une mise à jour ou un retour en arrière est suivi sans rien refaire.
+`outils/burst/essai.sh <ancienne> <nouvelle>` joue installation, mise à jour, retour, coupure et suppression dans un dossier personnel jetable, `sccache` allumé. L'essai avec le vrai installeur a montré que les liens ne suivaient pas la version quand le dossier de l'archive portait un numéro : il n'en porte plus.
 
 ## `uni-v8` (1er janvier 2027) : retirée, chiffres gardés pour comparer
 Branche `v8` (`aaecf180`), PGO avec un profil pris le même jour sur `b33a6991`, ThinLTO et BOLT. Par-dessus `uni-v7` :
