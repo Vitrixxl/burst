@@ -2,7 +2,7 @@
 """ensemble.py <projet> <chaînes,…> [-j N] [-r passages] : à froid puis après trois modifications, chaînes alternées, sorties en mémoire si elles tiennent. Temps, CPU, instructions de tout le build."""
 import argparse, json, os, re, shutil, signal, statistics, subprocess, sys
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # le fichier modifié est toujours remis
-R = os.path.expanduser("~/.cache/rustc-rapide"); a = argparse.ArgumentParser(); a.add_argument("projet"); a.add_argument("tc"); a.add_argument("-j", type=int, default=8); a.add_argument("-r", type=int, default=1); a.add_argument("-q", default="build"); o = a.parse_args()
+R = os.path.expanduser("~/.cache/rustc-rapide"); a = argparse.ArgumentParser(); a.add_argument("projet"); a.add_argument("tc"); a.add_argument("-j", type=int, default=8); a.add_argument("-r", type=int, default=1); a.add_argument("-q", default="build"); a.add_argument("-m", type=int, default=3, help="modifications mesurées, après une première pour chauffer"); o = a.parse_args()
 P = json.load(open(R + "/projets.json"))[o.projet]; S = f"{R}/bench/{P['dir']}"; f = S + "/" + P["edit"]; orig = open(f).read(); base = re.sub(r"\n    std::hint::black_box\(\d+u64\); // banc", "", orig)
 m = re.search(r"\n(?:pub(?:\([a-z]+\))? )?(?:async )?fn [^\n;]*\{\n", base); e0 = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST"))}; n = 100
 def go(t, T):
@@ -14,7 +14,7 @@ try:
     for _ in range(o.r):
         for t in o.tc.split(","):
             T = f"{R}/target/ens-{o.projet}-{t}"; shutil.rmtree(T, ignore_errors=True); open(f, "w").write(base); F.setdefault(t, []).append(go(t, T))
-        for _ in range(4):
+        for _ in range(o.m + 1):
             for t in o.tc.split(","): n += 1; open(f, "w").write(base[:m.end()-1] + f"\n    std::hint::black_box({n}u64); // banc" + base[m.end()-1:]); M.setdefault(t, []).append(go(t, f"{R}/target/ens-{o.projet}-{t}"))
 finally:
     open(f, "w").write(orig)

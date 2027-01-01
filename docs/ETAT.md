@@ -81,6 +81,26 @@ Une crate y démarre dès les métadonnées de ses dépendances, donc parfois av
 - Vérifié sur `c12`, qui réunit le générateur, l'ordre de lancement et ces corrections : messages identiques à l'officiel dans 4 modes ; `essais/jetons.py`, 10 builds, tous les jetons rendus ; `coupure` 87 cas, `faux` 160 sur 160, 80 constructions sans plantage.
   Suite de Cargo : 4 278 passés et 6 échecs, les 5 déjà connus et un qui vient du nom du dossier de construction (`build-m`). `tests/ui` n'a pas encore été relancé sur cette réunion.
 
+## `uni-v7`, prête à installer (1er janvier 2027, 1 h)
+Branche `v7` (`2df4162f`), PGO avec un profil neuf, ThinLTO et BOLT. **Proposée à l'utilisateur, pas installée.** Sur la chaîne exacte : `faux` 160 sur 160, `juste`, `coupure` 134, `relier` 171, `semis` 64, `raccord` 95, 36 builds de vrais commits, 100 programmes au hasard, 861 essais de documentation,
+`clippy` et `rustfmt` comme `uni-v6` : 0 échec. Suites officielles et suite de Cargo sur la même source sans profil. 96 crates publiques en `--release` (13 367 essais), 0 régression.
+
+Contre le rustc de l'utilisateur, sur `ows`, 20 fils, machine calme, sans le magasin (`ensemble.py`, modification : médiane de 3) :
+
+| | À froid | CPU | Après une modification | CPU |
+|---|---|---|---|---|
+| Grosse crate, `build` | 66,5 → 18,7 s (÷ 3,6) | 218 → 123 s | 7,02 → 2,31 s (÷ 3,0) | 7,0 → 3,8 s |
+| `check` | 36,2 → 14,9 s (÷ 2,4) | 127 → 89 s | 4,74 → 1,93 s (÷ 2,5) | 4,7 → 3,0 s |
+| `test --no-run` | 78,3 → 44,1 s (÷ 1,8) | 307 → 164 s | 8,98 → 2,97 s (÷ 3,0) | 16,7 → 8,6 s |
+| `hub`, `build` | 26,7 → 9,3 s (÷ 2,9) | 260 → 133 s | 1,21 → 0,37 s (÷ 3,3) | 1,9 → 0,6 s |
+| `check` | 15,1 → 6,7 s (÷ 2,3) | 135 → 95 s | 0,60 → 0,24 s (÷ 2,5) | 0,9 → 0,3 s |
+| `test --no-run` | 31,3 → 13,0 s (÷ 2,4) | 397 → 169 s | 10,33 → 2,73 s (÷ 3,8) | 10,5 → 1,8 s |
+| `build --release`, sans LTO | 45,1 → 31,9 s (÷ 1,4) | 773 → 562 s | 12,24 → 4,05 s (÷ 3,0) | 115 → 34 s |
+| `natif`, tout l'espace de travail, `build --release` avec LTO | 205,8 → 151,5 s (÷ 1,4) | 1 762 → 1 180 s | 156,3 → 103,1 s (÷ 1,5) | 691 → 498 s |
+
+- **Avec LTO, le gain dépend du nombre de programmes** : le code différé s'éteint au-delà de 3. `natif` en entier en a plus ; un seul de ses programmes passe de 295 à 131 s à froid et de 167 à 40 s après une modification (`archlinux`, 12 fils).
+- **Point faible** : à froid, les petits programmes en LTO thin n'y gagnent rien (`tokei` 20,8 → 23,0 s contre `uni-v6`, et +5,5 % d'instructions à l'exécution). En cours.
+
 ## Mesures de `uni-v6`, contre le rustc de l'utilisateur
 Sur `ows`, 31 décembre vers 1 h, en alternance, avec un fil d'un autre programme à côté. Tous les processus du build, liens compris. Meilleur de 2 passages (6 pour les modifications).
 

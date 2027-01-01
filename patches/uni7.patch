@@ -808,7 +808,7 @@ index 92b3f77c..384b1201 100644
          // lowering the register constraints in this case.
          let asm_arch =
 diff --git a/compiler/rustc_ast_lowering/src/lib.rs b/compiler/rustc_ast_lowering/src/lib.rs
-index 4bc61a22..885d30de 100644
+index 4bc61a22..e083591f 100644
 --- a/compiler/rustc_ast_lowering/src/lib.rs
 +++ b/compiler/rustc_ast_lowering/src/lib.rs
 @@ -38,6 +38,7 @@
@@ -1030,7 +1030,7 @@ index 4bc61a22..885d30de 100644
 +        Some((kind, mutability, path, resolved))
 +    };
 +    let first = tests.first()?;
-+    let (kind, mutability, first_path, first_resolved) = path_of(first)?;
++    let (kind, mutability, _, first_resolved) = path_of(first)?;
 +    let [first_segment] = first_resolved.segments else { return None };
 +
 +    let arena = tcx.hir_arena;
@@ -1065,7 +1065,7 @@ index 4bc61a22..885d30de 100644
 +        }]);
 +        let path = arena.alloc(hir::Path { span, res, segments });
 +        let kind_of_path = hir::ExprKind::Path(hir::QPath::Resolved(None, path));
-+        let path = arena.alloc(hir::Expr { hir_id: path_id, kind: kind_of_path, span, ..*first_path });
++        let path = arena.alloc(hir::Expr { hir_id: path_id, kind: kind_of_path, span });
 +        let test = hir::ExprKind::AddrOf(kind, mutability, path);
 +        nodes.nodes[path_id.local_id].node = hir::Node::Expr(path);
 +        nodes.nodes[segment_id.local_id].node = hir::Node::PathSegment(&segments[0]);
