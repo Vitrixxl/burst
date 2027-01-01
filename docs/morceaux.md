@@ -147,7 +147,7 @@ Les 4 s perdues à froid sont rendues après quatre modifications. D'un passage 
 | **32 (livré)** | 178,3 et 181,7 s | **34,1 s** | 206 s |
 | 64 | 178,4 s | 39,3 s, dont un commit qui a tout refait | 260 s |
 
-En instructions, une nuit plus tôt : à froid 3 192 G avec 16 unités, 3 348 avec 32, 3 438 avec 64, 3 492 avec 126, contre 3 104 sans la coupe.
+En instructions, mesurées plus tôt dans la nuit : à froid 3 192 G avec 16 unités, 3 348 avec 32, 3 438 avec 64, 3 492 avec 126, contre 3 104 sans la coupe.
 
 ## Fichiers touchés
 `rustc_llvm` (`PassWrapper.cpp`) ; `rustc_codegen_llvm` (`back/lto.rs`, `back/write.rs`, `back/llvm_backend.rs`, `llvm/ffi.rs`) ; `rustc_codegen_ssa` (`back/write.rs`, `back/cache.rs`, `back/lto.rs`, `traits/write.rs`, `base.rs`) ;
