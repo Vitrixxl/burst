@@ -33,6 +33,22 @@
 | Un rustc déjà démarré, dupliqué pour chaque crate | écarté : 9 ms pour une crate vide (25 avec l'officiel), soit 3 % du CPU au plus |
 | Demander la mémoire par paquets de 64 Ko | écarté : 223 → 158 ms de noyau par Go, pour 21 Go demandés par `hub`, soit 2 % du CPU |
 
+## Écrit : plus de fils pour le premier `check` d'une grosse crate (branche `froid2`)
+| Commit | |
+|---|---|
+| Interface d'avance | les fils d'appoint préparent l'écriture des métadonnées en `check`, comme ils le faisaient déjà en `build` |
+| Forme des coroutines | ils calculent aussi la forme des fonctions `async`. Le fil principal en transformait plus d'un millier, seul, pendant 2 s |
+| Douze fils | au premier `check`, la moitié de la machine au plus |
+| Seulement si ça sert | un fil de plus par millier de fonctions, à partir de quatre. Sans ça, la pointe de RAM de `hub` montait de 5 % sans rien gagner |
+
+Grosse crate seule, `ows`, chaînes sans profil, trois passages à tour de rôle : **12,5 → 8,3 s** ; avec ses dépendances, 19,0 → 15,3 s (machine un peu bruitée). Instructions de tout le build +0,7 %, pointe de RAM 2 165 → 2 060 Mo (−5 %).
+
+**Les jetons de Cargo bornent le tout** : trois grosses crates à la fois avec 8 places consomment 8,0 cœurs au plus, d'après le noyau. Compter les fils « actifs » dans `/proc` trompe : ils se relaient pendant qu'on les compte.
+
+**Vérifié** : `fils` (4 561 fichiers, 1 fil contre 12, 0 différent), `corpus.py --fils 12` en `check`, `check-inc` et `build`, `tests/ui` avec 12 fils, `jetons.py`. Sans `--fils`, `corpus.py` en `check` n'utilise qu'un fil et n'essaie rien de tout ça.
+
+**Défaut ancien trouvé en route, pas corrigé** : en `build`, dès deux fils, une crate qui dépasse une limite de récursion très basse perd le message « queries overflow the depth limit! ». La compilation échoue quand même.
+
 ## Les outils (`outils/froid`)
 - `neuf.py` : un build neuf, chaque rustc profilé, cœurs occupés toutes les 50 ms, vrai graphe de Cargo.
 - `lit.py` : la charge, le plus long chemin étape par étape, et le rejeu sur N cœurs (`SIM` : chaque étape deux fois plus courte).
