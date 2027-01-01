@@ -38,6 +38,7 @@ compilé et gardé dans le cache à part (`ModuleCutter`, dans `PassWrapper.cpp`
 | Ranger par appels plutôt que dans l'ordre du source | presque rien sur les copies ; gardé, ça ne coûte rien |
 | Couper toutes les unités | `hub` à froid +6 % : la moitié n'étaient coupées qu'en deux. D'où le seuil de 16 000 |
 | 64 unités au lieu de 16 | programmes 2,9 % plus lents, mesuré par l'agent de `release-suite` |
+| Répartir entre plusieurs unités les 204 exemplaires de `tokio::task::task_local` de la grosse crate (369 000 à eux seuls) | pire partout : à froid +32 % d'instructions au lieu de +12 %, et 654 G au lieu de 522 G après le premier commit. Chaque unité recopie les petites fonctions que ces exemplaires utilisent |
 
 ## Les profils `-O` avec `incremental = true`
 rustc sait reprendre une unité après ThinLTO, mais la clé (`ThinLTOKeysMap`) contient l'empreinte de chaque module importé : une unité change, toutes celles qui importent d'elle sont refaites, soit les 16. Cargo ne demande plus
@@ -85,6 +86,8 @@ La liste des lignes de débogage a parfois quelques entrées de plus ou de moins
 | | Commits | Fichiers différents | Unités et morceaux repris |
 |---|---|---|---|
 | `just` | 10 | **0** | 1 376 |
+| `ripgrep` | 10 | **0** | 499 |
+| Programme natif, `quick` | 12, dont 6 avec la version réunie | **0** | 2 749 |
 
 **`gdb`** (`essais/morceaux/gdb/compare.py`) : le même programme, sans coupe puis coupé au plus fin, 5 jeux d'options (`-O`, 4 et 16 unités, `opt-level` 1 et `s`, pointeurs de pile gardés). Mêmes points d'arrêt, mêmes piles, 466 valeurs comparées, aucune
 différente. Un ou deux arguments sont « optimized out » dans la version coupée et pas dans l'autre. Un défaut d'affichage trouvé, puis corrigé : une statique entièrement calculée à la compilation donnait « No symbol » au lieu de « optimized out ».
