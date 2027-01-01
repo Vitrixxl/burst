@@ -40,7 +40,10 @@ Contre le rustc de l'utilisateur, sur `ows`, 20 fils, machine réservée, sans l
 | `natif`, tout l'espace de travail, LTO thin | 203,3 → 147,2 s (÷ 1,4) | 1 740 → 1 162 s | 154,6 → 100,9 s (÷ 1,5) | 683 → 493 s |
 
 - **Par rapport à `uni-v7`**, le gain est en `--release` après une modification : `hub` 4,05 → 2,36 s ; le reste bouge peu (`check` de la grosse crate 1,93 → 1,69 s).
-- **Les programmes de `natif` grossissent** (version d'essai sans profil, même code) : +6,0 % compressé en WebAssembly contre l'officiel. Cause cherchée.
+- **RAM de pointe de tout le build** (`pointe.py`) : grosse crate `build` à froid 3 480 → 2 789 Mo, `check` à froid 2 139 → 2 158 (pareil, au bruit près), après une modification 1 868 → 864 et 1 211 → 795 ; `hub` `build` à froid 1 748 → 1 393, `check` 1 412 → 1 274, après une modification 849 → 140 et 136 → 105.
+- **Les programmes liés en LTO grossissent un peu** : `natif` sous Linux 36,99 → 37,40 Mo (+1,1 % ; +3,3 % sans symboles et compressé), WebAssembly +6,0 % compressé (gzip, version d'essai sans profil). Cause trouvée : des fonctions `#[inline(never)]` et du code de destruction recopiés dans chaque unité, 1 078 Ko en double
+  au lieu de 172. Correction en cours. `uni-v8` n'a pas la bibliothèque standard de `wasm32-wasip1-threads` (`cibles.sh` l'ajoute).
+- **96 crates publiques en `--release`**, chacune à froid, après une modification, puis avec l'officiel : 13 368 essais réussis des trois côtés, 0 écart. `time`, `tokio-util`, `regex`, `regex-automata` et `nom` repassées avec plus d'options : pareil. Six crates n'ont aucun essai qui tourne, même avec l'officiel. LTO thin sur ces crates : en cours.
 - **`RUSTC_IMAGE` ne doit pas être allumé** : une relecture neuve a trouvé un programme faux sans message (un même fichier chargé par deux modules), une erreur acceptée à tort, trois plantages à la place d'une erreur et deux avertissements périmés. Sans l'image, le même cas passe : 40 builds comparés à froid, 0 écart.
 
 ## Prochaine version, en cours (branche `uni7`)

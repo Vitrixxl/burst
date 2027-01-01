@@ -1,0 +1,5 @@
+#!/bin/bash
+# passes <rustc> <args…> (RUSTC_WRAPPER) : les étapes de chaque rustc dans $PF/<crate>-<pid>, sans les mêler à ses messages, que Cargo garde et répète
+n=; p=; for a in "$@"; do [ "$p" = --crate-name ] && n=$a; p=$a; done
+[ -z "$n" ] || [ "$n" = ___ ] && exec "$@"
+f=$PF/$n-$$; "$@" -Ztime-passes 2> $f.tout; c=$?; grep -av '^time:' $f.tout >&2; grep -a '^time:' $f.tout > $f; rm $f.tout; exit $c

@@ -59,16 +59,18 @@ le même dossier, par exemple deux Cargo qui partagent un `target` sans verrou c
 - **Disque**, cache compressé seul → avec le graphe : `just` 11 → 67 Mo, `hub` 156 → 451, grosse crate 99 → 590. Avant la compression, le cache seul prenait 24, 417 et 192 Mo.
 
 ## Vérifié
+`g18` et `g19` sauf où c'est dit ; `g19` n'y ajoute que le graphe jamais sans ses résultats. `tests/ui` est passé sur `g20`, la réunion avec `uni7` 2e975384.
+
 | Essai (`outils/release`, `essais/release`) | Résultat |
 |---|---|
-| `historique.py` : commits dans le désordre, builds tués net, réglages changés puis remis, `test --release` et `check` au milieu, morceaux du cache effacés. Chaque programme et chaque `.rlib` contre un build sans graphe et au cache vide | @@HISTO@@ |
+| `historique.py` : commits dans le désordre, builds tués net, réglages changés puis remis, `test --release` et `check` au milieu, morceaux du cache effacés. Chaque programme et chaque `.rlib` contre un build sans graphe et au cache vide | `g18` : `ripgrep` 12 étapes, `hub` 5 ; `g19` : `just` 10, grosse crate 8 avec des modifications tirées au hasard : 312 fichiers comparés, 0 différence à l'octet près |
 | `positions.py` : lignes, colonnes et piles de panique contre les vraies lignes données à LLVM, normal et avec des détours forcés | 48 versions, 0 écart |
 | `pannes.py` : 17 programmes, 3 débogages, échecs forcés, contre le rustc officiel | 102 cas, 0 écart, environ 1 500 unités reprises |
 | `g-avert.py` : résultats ou graphe effacés, vidés, coupés, avec un avertissement dans la crate, en debug et en `--release` | 80 cas, 0 écart |
 | `g-bit.py` : un seul bit changé au hasard, puis deux builds | 390 essais, 0 écart |
 | `g-conflits.py` : 8 rustc en même temps dans le même dossier, d'autres sources et d'autres options, 53 tués | 50 tours, 0 écart |
 | `g-limites.py` : `build` et `test` dans le même dossier, limite commune, fichiers abîmés | 0 écart |
-| `tests/ui` avec `-O`, le cache et le graphe, trois passages ; au dernier, chaque résultat repris est recalculé et comparé (`-Zincremental-verify-ich`) | @@UI@@ |
+| `tests/ui` avec `-O`, le cache et le graphe, trois passages ; au dernier, chaque résultat repris est recalculé et comparé (`-Zincremental-verify-ich`) | 21 993 passés et 138 échecs à chaque passage, tous parmi les 140 déjà connus avec ces options ; 15 200 unités reprises par le graphe aux deux derniers |
 
 **Ce que ces essais ont trouvé, corrigé depuis**
 - **Le graphe servait sans les résultats qui vont avec** si `query-cache.bin` manquait : rustc plantait, ou prenait un type pour une erreur. Le rustc officiel plante aussi, en incrémental. Maintenant c'est les deux ou aucun.

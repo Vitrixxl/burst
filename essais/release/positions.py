@@ -3,7 +3,7 @@
 (lignes ajoutées ou enlevées, éléments déplacés), compilée en -O avec le cache des unités et avec les vraies lignes données à LLVM (RUSTC_MODULE_CACHE_PLAIN=1). Les deux programmes doivent dire les mêmes fichiers, lignes et colonnes : messages de
 panique, piles d'appels complètes (fonctions intégrées comprises), DW_AT_decl_line. Et le programme fait avec le cache doit être, à l'octet près, celui d'un cache vide."""
 import collections, glob, hashlib, os, random, re, shutil, subprocess, sys
-P = os.path.expanduser("~/.cache/rustc-partage"); tc, graine, tours, *r = sys.argv[1:]; debug = r[0] if r else "1"; R = random.Random(int(graine)); B = f"{P}/tc/{tc}/bin"; S = f"{P}/target/positions-{tc}-{graine}-{os.environ.get('PANNE', '')[:3]}{debug.strip(chr(34))}"; D = S + "/src-crate"
+P = os.environ.get("PARTAGE") or os.path.expanduser("~/.cache/rustc-partage"); tc, graine, tours, *r = sys.argv[1:]; debug = r[0] if r else "1"; R = random.Random(int(graine)); B = f"{P}/tc/{tc}/bin"; S = f"{P}/target/positions-{tc}-{graine}-{os.environ.get('PANNE', '')[:3]}{debug.strip(chr(34))}"; D = S + "/src-crate"
 DUMP = os.path.expanduser("~/.cache/rustc-rapide/llvm-ci/bin/llvm-dwarfdump")
 shutil.rmtree(S, ignore_errors=True); os.makedirs(D + "/src"); os.makedirs(D + "/outils/src")
 open(D + "/Cargo.toml", "w").write(f'[package]\nname = "pos"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\noutils = {{ path = "outils" }}\n[workspace]\nmembers = ["outils"]\n[profile.release]\ndebug = {debug}\ncodegen-units = 16\n')
@@ -58,6 +58,8 @@ def ecrit():
     m = "use pos::*;\nfn main() {\n    std::panic::set_hook(Box::new(|i| println!(\"{i}\\n{}\", std::backtrace::Backtrace::force_capture())));\n" + "".join(f"    println!(\"--- {j}\"); let _ = std::panic::catch_unwind(|| {q(p, a)});\n" for j, (p, a) in enumerate(ap)) + "}\n"
     open(D + "/src/main.rs", "w").write(m); open(D + "/outils/src/lib.rs", "w").write(outils(decal)); return len(ap)
 env = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST"))}; env.update(RUSTC=B + "/rustc", CARGO_BUILD_RUSTC_WRAPPER="", CARGO_TARGET_DIR=S + "/t", RUSTFLAGS="-Clinker-features=-lld --cap-lints=allow -Aunconditional_panic -Aarithmetic_overflow " + os.environ.get("FLAGS", ""), CARGO_MAGASIN="0", CARGO_SEMIS="0", CARGO_TERM_COLOR="never", CARGO_BUILD_JOBS="2", RUSTC_MODULE_CACHE_LOG=S + "/journal")
+env["CARGO_RELEASE_GRAPH"] = "0"
+if os.environ.get("GRAPHE"): env.update(RUSTC_RELEASE_GRAPH="1", CARGO_RELEASE_GRAPH="1")
 if os.environ.get("PANNE"): env["RUSTC_MODULE_CACHE_FAIL"] = os.environ["PANNE"]  # ces unités font semblant de ne pas pouvoir être corrigées
 def fait(**e):
     open(S + "/journal", "w").close(); subprocess.run(["find", D, "-name", "*.rs", "-exec", "touch", "{}", "+"]); r = subprocess.run(["nice", "-n", "19", B + "/cargo", "build", "--release", "-q"], cwd=D, env={**env, **e}, capture_output=True, text=True)
@@ -76,7 +78,7 @@ def lignes(x):
         elif re.search(r"DW_AT_(decl|call)_(line|file)", l) and "/rustc/" not in nom: r.append(nom + l.strip())
     return sorted(r)
 def caches(depuis, vers): [os.rename(d, d.replace(depuis, vers)) for d in glob.glob(S + f"/t/release/**/{depuis}*", recursive=True) if os.path.basename(d).startswith(depuis)]
-mal = 0
+mal = echanges = 0; garde = []
 for t in range(int(tours) + 1):
     if t:
         for _ in range(R.randint(1, 3)):
@@ -85,10 +87,12 @@ for t in range(int(tours) + 1):
             elif a < .6: l.remove(x); l.insert(R.randrange(len(l) + 1), x)
             elif a < .75: l.insert(R.randrange(len(l) + 1), element())
             elif a < .85 and len(l) > 5: l.remove(x)
+            elif a < (1 if os.environ.get("GRAPHE") else .95) and re.search(r"\{\n", x[0]) and re.search(r"= (?=\w)", x[0]):  # une fin de ligne et un espace échangés : mêmes octets, autres lignes
+                z = list(x[0]); i = R.choice([m.end() - 1 for m in re.finditer(r"\{\n", x[0])]); j = R.choice([m.end() - 1 for m in re.finditer(r"= (?=\w)", x[0])]); z[i], z[j] = z[j], z[i]; y = ("".join(z), x[1]); vides[id(y)] = vides[id(x)]; l[l.index(x)] = y; garde.append(x); echanges += 1
             else: decal = R.randint(0, 4)
     appels = ecrit(); a = fait(); caches("modules-", "ecarte-"); jette = lambda: subprocess.run(f"find {S}/t -name 'modules-*' -prune -exec rm -r {{}} +", shell=True); v = fait(); jette(); s = fait(RUSTC_MODULE_CACHE_PLAIN="1"); jette(); caches("ecarte-", "modules-")
     e = [n for n, x in (("octets", a[0] != v[0]), ("messages et piles", a[1] != s[1]), ("lignes de debug", a[2] != s[2])) if x]; mal += bool(e); c = a[3]
-    print(f"tour {t}: {appels} appels, {a[1].count('panicked at')} paniques, {len(re.findall(r'^ +at ', a[1], re.M))} lignes de pile, {len(a[2])} attributs ; détours {sum(k[0] == 'lines' for k in c.elements())}, repris {c['optimized', 'found']}/{c['optimized', 'found'] + c['optimized', 'made']}, vide {v[3]['optimized', 'found']}, sans {s[3]['optimized', 'found']} ; {'ÉCART ' + ', '.join(e) if e else 'pareil'}", flush=True)
+    print(f"tour {t}: {appels} appels, {a[1].count('panicked at')} paniques, {len(re.findall(r'^ +at ', a[1], re.M))} lignes de pile, {len(a[2])} attributs ; détours {sum(k[0] == 'lines' for k in c.elements())}, par le graphe {c['graph', 'found']}, repris {c['optimized', 'found']}/{c['optimized', 'found'] + c['optimized', 'made']}, vide {v[3]['optimized', 'found']}, sans {s[3]['optimized', 'found']} ; {'ÉCART ' + ', '.join(e) if e else 'pareil'}", flush=True)
     if e:
         for q, x in (("avec", a), ("sans", s)): open(f"{S}/{q}-{t}.txt", "w").write(x[1] + "\n" + "\n".join(x[2]))
-print(mal, "écarts"); sys.exit(bool(mal))
+print(mal, "écarts,", echanges, "échanges"); sys.exit(bool(mal))

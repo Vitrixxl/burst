@@ -2,7 +2,7 @@
 """pannes.py <chaîne> [cas…] : ce que notre lecteur de DWARF ne comprend pas, ou fait semblant de ne pas comprendre (RUSTC_MODULE_CACHE_FAIL). Aucune erreur ne doit se voir : par rapport au rustc officiel (tc/base),
 mêmes messages à la compilation, une seule fois, et même sortie du programme (paniques, piles). Et le programme fait avec un cache rempli est celui d'un cache vide, à l'octet près."""
 import collections, concurrent.futures, hashlib, os, re, shutil, subprocess, sys
-P = os.path.expanduser("~/.cache/rustc-partage"); R = os.path.expanduser("~/.cache/rustc-rapide"); tc = sys.argv[1]; voulus = sys.argv[2:]; S = f"{P}/target/pannes-{tc}"; shutil.rmtree(S, ignore_errors=True)
+P = os.environ.get("PARTAGE") or os.path.expanduser("~/.cache/rustc-partage"); R = os.path.expanduser("~/.cache/rustc-rapide"); tc = sys.argv[1]; voulus = sys.argv[2:]; S = f"{P}/target/pannes-{tc}"; shutil.rmtree(S, ignore_errors=True)
 HAUT = """use std::panic::Location;
 #[track_caller]
 #[inline(never)]
@@ -44,6 +44,8 @@ def essai(cas, debug, unites):
     def fait(ch, t, **e):
         B = f"{R}/tc/base/bin" if ch == "base" else f"{P}/tc/{ch}/bin"; env = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST", "LD_LIB"))}; env.update(RUSTC=B + "/rustc", CARGO_BUILD_RUSTC_WRAPPER="", CARGO_TARGET_DIR=f"{d}/{t}", RUSTFLAGS="-Clinker-features=-lld " + os.environ.get("FLAGS", ""), CARGO_MAGASIN="0", CARGO_SEMIS="0", CARGO_TERM_COLOR="never", CARGO_BUILD_JOBS="2", CARGO_INCREMENTAL="0", RUSTC_MODULE_CACHE_LOG=f"{d}/journal", **e)
         if ch == "base": env["LD_LIBRARY_PATH"] = f"{R}/tc/base/lib"
+        else: env["CARGO_RELEASE_GRAPH"] = "1" if os.environ.get("GRAPHE") else "0"
+        if ch != "base" and os.environ.get("GRAPHE"): env["RUSTC_RELEASE_GRAPH"] = "1"
         open(d + "/journal", "w").close(); os.utime(d + "/src/main.rs"); c = f"{P}/tc/{tc}/bin/cargo"; r = subprocess.run(["nice", "-n", "19", c, "build", "--release"], cwd=d, env=env, capture_output=True, text=True); m = "\n".join(l for l in r.stderr.splitlines() if not re.search(r"Compiling|Finished|Blocking", l)); m = re.sub(r"cas\.[0-9a-f]+-cgu\.\w+", "UNITE", m)
         if r.returncode: return ("échec", m, None, [])
         x = f"{d}/{t}/release/cas"; o = subprocess.run([x], capture_output=True, text=True, timeout=60); return (o.returncode, m, o.stdout, [l.split("\t") for l in open(d + "/journal")], hashlib.md5(open(x, "rb").read()).hexdigest())
@@ -52,6 +54,7 @@ def essai(cas, debug, unites):
         t = "t" + nom[:3]; source(0); a = fait(tc, t, **e); source(3); b = fait(tc, t, **e); shutil.rmtree(f"{d}/{t}", ignore_errors=True); c = fait(tc, t, **e); shutil.rmtree(f"{d}/{t}", ignore_errors=True)
         for l in a[3] + b[3] + c[3]:
             if l[0] in ("lines", "locations"): vus[nom, l[1]] += 1
+            if l[:2] == ["graph", "found"]: vus[nom, "unité reprise par le graphe"] += 1
         for quoi, x, y in (("officiel", a, o0), ("officiel, 3 lignes plus bas", b, o3)):
             if x[1] != y[1]: mal.append(f"{nom}, messages ({quoi}) :\n{x[1][:700]}\n--- attendu\n{y[1][:700]}")
             if cas == "info-octets": x, y = (z[:2] + (re.sub(r"(?m)^\S*cas::.*\n", "", str(z[2])),) for z in (x, y))  # le débogage est abîmé : la pile s'arrête n'importe où, avec le rustc officiel aussi

@@ -93,8 +93,5 @@ avant l'optimisation, jusqu'à quatre, et LLVM décide comme il l'aurait fait po
 
 ## Ce qui reste, par ordre de secondes gagnées
 1. **Une grosse unité sur plusieurs fils.** LLVM sait couper un module après l'optimisation (`SplitModule`) : les intégrations sont faites, la vitesse ne devrait pas bouger. Au plus 14 s sur les 58 de la grosse crate, estimé, pas essayé.
-2. **Le graphe de dépendances en `--release`, sans changer le code.** Une modification sans effet coûte encore 4,2 s sur `hub` (34 G) et 27 s sur la grosse crate (271 G) : frontal, IR, clés.
-   Avec `incremental = true` (`hub`, 16 unités, `m2`) : 0,9 s et 9 G quand rien ne change, mais 10,3 s et 139 G pour une ligne, 7,5 s et 75 G pour une constante, donc pas mieux que le cache. Le graphe coûte
-   1,5 % d'instructions à froid. L'idée est de réunir les deux : le frontal repris par le graphe, le code par le cache.
-   Une dizaine d'endroits de rustc changent le code en incrémental ; branche `release-graphe`, écrite, **jamais compilée**.
+2. **Le graphe de dépendances en `--release`, sans changer le code : fait**, voir [graphe.md](graphe.md). Une modification sans effet : `hub` 1,85 → 0,49 s, grosse crate 16,9 → 3,1 s.
 3. **Une clé plus fine pour le second passage** : dans la grosse crate, 13 unités sont relues entières (0,8 s chacune) pour conclure que rien n'a changé.
