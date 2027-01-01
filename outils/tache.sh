@@ -24,6 +24,8 @@ lance) m=$2 n=$3; [[ $n =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "nom : lettres, chiffr
   { echo "n=$n; RESERVE=${RESERVE:-}; VITE=${VITE:-}"; echo "cat > /tmp/tache-$n.sh <<'FIN_DU_SCRIPT'"; echo "$s"; echo "FIN_DU_SCRIPT"; cat <<'E'
 r=~/.cache/rustc-rapide/RESERVEE; [ -n "$(find $r -mmin -60 2>/dev/null)" ] && [ -z "$RESERVE" ] && { echo "RESERVEE $(head -1 $r)"; exit; }
 d=~/.cache/rustc-rapide/taches/$n; [ -f $d/sid ] && [ ! -f $d/code ] && kill -0 $(cat $d/sid) 2>/dev/null && { echo "DEJA"; exit; }
+# MAX_OWS : deux tâches vives au plus sur le PC de l'utilisateur, sauf VITE
+if [ "$(uname -n)" = ows ] && [ -z "$VITE" ]; then v=0; for t in ~/.cache/rustc-rapide/taches/*/; do [ -f $t/sid ] && [ ! -f $t/code ] && kill -0 $(cat $t/sid) 2>/dev/null && ! ps -o stat= -s $(cat $t/sid) 2>/dev/null | grep -q T && v=$((v+1)); done; ch=$(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -rn | head -1); [ $v -ge 2 ] || [ ${ch:-0} -ge 92000 ] && { echo "RESERVEE ows a déjà $v tâches ou est trop chaude (${ch%000} °C) : prends une autre machine ou réessaie plus tard"; exit; }; fi
 rm -rf $d; mkdir -p $d; mv /tmp/tache-$n.sh $d/script; cd ~/.cache/rustc-rapide; p=19; [ "$(nice)" -lt 0 ] && p=39; [ -n "$VITE" ] && p=$((p-8))
 setsid nohup bash -c 'echo $$ > $0/sid; n=$(nproc); i=0; [ $1 = 11 ] || [ $1 = 31 ] && i=240; while [ $(cut -d. -f1 /proc/loadavg) -ge $((n*5/4)) ] && [ $i -lt 240 ]; do echo "en attente : machine pleine" > $0/sortie; sleep $((5+RANDOM%6)); i=$((i+1)); done; g=; [ $(uname -n) = ows ] && g="$HOME/.cache/rustc-rapide/jeu.sh fige"; nice -n $1 ionice -c3 $g bash $0/script > $0/sortie 2>&1; echo $? > $0/code.neuf; mv $0/code.neuf $0/code' $d $p > /dev/null 2>&1 < /dev/null &
 E

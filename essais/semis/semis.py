@@ -15,7 +15,7 @@ a.add_argument("--ou", default=R + "/target"); a.add_argument("--garde", action=
 o = a.parse_args(); T = f"{R}/tc/{o.chaine}/bin"
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST", "GIT"))}
 VIDE = R + "/target/cargo-home-vide"; os.makedirs(VIDE, exist_ok=True)  # sans le rustc-wrapper de la machine : un wrapper vide coupe le cache d'informations de Cargo, dont le semis se sert
-ENV.update(CARGO_HOME=VIDE, CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=os.path.expanduser("~/.cargo/cc-rapide"), RUSTC=f"{T}/rustc", CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never", CARGO_BUILD_JOBS=o.fils, LC_ALL="C", TERM="xterm",
+ENV.update(CARGO_HOME=VIDE, CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=os.path.expanduser("~/.cargo/cc-rapide"), RUSTC=f"{T}/rustc", **({"RUSTDOC": f"{T}/rustdoc"} if os.path.exists(f"{T}/rustdoc") else {}), CARGO_NET_OFFLINE="true", CARGO_TERM_COLOR="never", CARGO_BUILD_JOBS=o.fils, LC_ALL="C", TERM="xterm",
            RUSTFLAGS="-Clinker-features=-lld", GIT_AUTHOR_NAME="x", GIT_AUTHOR_EMAIL="x@x", GIT_COMMITTER_NAME="x", GIT_COMMITTER_EMAIL="x@x")
 
 SANS = {"CARGO_SEMIS": "0", "CARGO_MAGASIN": "0"}
@@ -215,7 +215,6 @@ def cas(nom):
         n = p.voisin_de(f"{base}/{k.get('nom', 'neuf')}"); r = sh(["git", "worktree", "add", "-q", "--detach", n.d], p.d); assert r.returncode == 0, r.stderr
         g(p, n); avant = None if k.get("occupe") else p.empreinte(); progs = None if k.get("occupe") or k.get("disparu") else p.programmes(profil)
         faites, x = compare(n, p, "neuf", profil, plus, k.get("court")); pb += x; premier = faites
-        if o.magasin and isinstance(attendu, list): attendu = sorted(attendu + ["evadee"] * (nom != "cargo clean -p, puis plus rien du voisin"))  # son script écrit à côté du programme : ni magasin, ni semis
         if attendu is not None and (faites != attendu if isinstance(attendu, list) else len(faites) < attendu): pb.append(f"recompile {faites} au lieu de {attendu}")
         if k.get("court"): return nom, premier, [], pb
         if getattr(p, "enfant", None): p.enfant.wait()

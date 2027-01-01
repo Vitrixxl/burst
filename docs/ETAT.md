@@ -1,14 +1,35 @@
-# Où en est le travail (1er janvier 2027, 13 h 30)
+# Où en est le travail (1er janvier 2027, 20 h 30)
 
-**÷ 4 est atteint et dépassé en `--release` après une modification (÷ 4,6 à ÷ 6,9) ; en développement, c'est ÷ 2,3 à ÷ 3,6 à froid et ÷ 2,5 à ÷ 3,4 après une modification, avec moins de CPU partout.** Les deux points faibles : `check` à froid et un gros espace de travail avec LTO. burst 9 est la première version installée chez l'utilisateur.
+**÷ 4 est atteint et dépassé en `--release` après une modification (÷ 4,6 à ÷ 6,9) ; en développement, c'est ÷ 2,3 à ÷ 3,6 à froid et ÷ 2,5 à ÷ 3,4 après une modification, avec moins de CPU partout.** Les deux points faibles : `check` à froid et un gros espace de travail avec LTO. burst 9 a été la première version installée chez l'utilisateur ; burst 10 est la version publiée.
 
 ## En bref
-- `patches/uni.patch` est la source exacte de la version publiée, un seul correctif sur les sources officielles ; `patches/uni7.patch`, celle de la suivante, en cours. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
-- **Version installable : burst 9.1**, la chaîne `uni-v9` (`351cb6de`), publiée sur GitHub. **burst 9 pouvait se bloquer pour toujours** en `--release` avec LTO (6 builds sur 85 d'un petit projet d'essai) : une aide de la collecte lançait des requêtes en tenant un verrou. 9.1 est le même compilateur ; son relais impose un seul fil du frontal aux crates compilées avec `-Zdefer-codegen` (138 builds, 0 blocage). La vraie correction (`2960d0c4`) est pour burst 10. `uni-v8` ne doit pas être installée : ses défauts d'affichage sont décrits plus bas.
+- `patches/uni.patch` est la source exacte de la version publiée (burst 10), un seul correctif sur les sources officielles ; `patches/uni8.patch`, celle de la suivante, en cours. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
+- **Version installable : burst 10**, la chaîne `uni-v10b` (`0ecb578c`), `install.sh` ou la release GitHub. Ne pas installer les précédentes : burst 9 pouvait se bloquer pour toujours en `--release` avec LTO (un verrou tenu pendant une requête), rendre un programme fait d'anciennes données dans un worktree neuf (semis), et perdre une comparaison après l'appel d'une fonction `#[cold]` en développement. 9.1, 9.2 et 9.3 ont coupé chaque cas par leurs relais ; burst 10 corrige le premier (`2960d0c4`) et le troisième (`0ecb578c`), et garde le semis coupé (`CARGO_SEMIS=0` dans son relais).
 - Ne pas installer non plus celles d'avant `uni-v6`, `uni-v3` comprise : elles peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
 - `outils/burst/` : la commande `burst`, l’archive de chaque version et son essai (voir « Installer et mettre à jour »). `outils/bascule.sh` fait la même chose pour une chaîne de travail, sans archive.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
+
+## burst 10 (`uni-v10b`, 1er janvier 2027)
+Ce qui change : files d'attente de Cargo (`5c2925d8`, `380bce0d`), unités de 150 000 au plus et leur rangement (`3dd91a5a`, `2c8dfdd6`), `mold` sans pages de 2 Mo (`a2eb794b`), nombre de fils exact (`0aeefd9f`), colonnes entières dans les positions (`7c39319a`), et les deux corrections ci-dessus.
+
+**Vérifié sur la version exacte**, contre le rustc officiel : suites de la même source identiques à la version d'avant (`tests/ui` 22 109 passés et 22 connus, `incremental` 178 et 2, `mir-opt` 401 et 10, `run-make` 400 et 3) ; `faux` 160, `raccord` 95, `relier` 171, `coupure` 134, `corpus.py` en cinq modes, la suite de Cargo compilée et jouée par burst 10 (4 092 passés, 9 échecs qui viennent de l'essai ou sont connus), 240 programmes au hasard faits pour
+piéger le générateur (`blocs.py`), 935 builds avec LTO sans un blocage. Essais réussis des bibliothèques publiques :
+
+| | À froid | Après une modification | Officiel |
+|---|---|---|---|
+| 96 crates en développement | 13 377 | 13 378 | 13 377 |
+| 96 crates en `--release`, sans LTO | 13 368 | 13 369 | 13 368 |
+| 96 crates en `--release`, LTO thin | 13 319 | 13 319 | 13 108 (il plante sur `wide`) |
+| 5 crates avec leurs options, développement et `--release` | 15 500 | 15 500 | 15 500 |
+| `natif` | 186 | | 186 |
+
+Taille de `natif` contre l'officiel : −0,7 % brut, +0,9 % sans symboles, +2,9 % compressé.
+
+**Contre burst 9**, l'un après l'autre sur la même machine, chaude : grosse crate `test --no-run` 54,4 → 34,0 s à froid et 4,17 → 3,74 s après une modification ; `natif` 52,3 → 43,8 s et 22,0 → 15,6 s (271 → 208 G) ; `build` et `check` : pareil, à 3 % près en instructions.
+
+**Défauts connus** : semis coupé ; un petit fichier de `target` perdu (disque plein, coupure de courant) puis une dépendance changée peuvent laisser l'ancien code dans un programme, remède `cargo clean` ; au-delà d'une centaine de types ou de fonctions `async` emboîtés, l'erreur de limite de récursion peut manquer ; pas de variables dans un
+débogueur en développement. Les trois premiers ont leur correction écrite, pour la version suivante.
 
 ## Ce que `uni-v9` corrige (1er janvier 2027)
 `tests/ui` ne lance pas rustc comme Cargo. `essais/corpus/corpus.py` le fait : ses 20 366 fichiers compilés avec les options de Cargo, par notre chaîne et par l'officielle, messages et codes comparés, en `check`, `check` incrémental, `build`, `--release` et `test`. Défauts trouvés là et par la relecture, tous dans l'affichage des erreurs, aucun programme faux :
@@ -44,6 +65,8 @@ Contre le rustc de l'utilisateur, sur `ows`, 20 fils (`ensemble.py`). G : millia
 - **Défauts connus, sans correctif dans burst 9** : du code décalé d'un multiple de 256 colonnes garde son ancienne position (l'officiel aussi) ; une erreur manque sur un tuple de vecteurs redimensionnables (instable, aarch64) ; un fichier remis avec une vieille date n'est pas recompilé (l'officiel aussi).
 
 ## Installer et mettre à jour
+`install.sh`, à la racine, installe et met à jour pour qui n'a pas Software : il contrôle le système et l'archive (`.sha256` publié à côté), compile un petit programme, puis active burst. Avec `rustup`, burst devient la chaîne `burst`, par défaut ; sinon ce sont des liens dans `~/.local/bin`. `burst update` et `burst uninstall` font le reste.
+Essayé dans des systèmes neufs (`essais/installe/`) : Ubuntu 24.04, Debian 13, Fedora, Arch, avec et sans `rustup` ; Debian 12 et Alpine refusés sans rien laisser.
 Une version est une release GitHub, faite par `outils/burst/paquet.sh`. `burst on` active la chaîne par des liens dans `~/.local/bin`, `burst off` rend celle du système. Les liens passent par la version active : une mise à jour ou un retour en arrière est suivi sans rien refaire.
 `outils/burst/essai.sh <ancienne> <nouvelle>` joue installation, mise à jour, retour, coupure et suppression dans un dossier personnel jetable, `sccache` allumé. L'essai avec le vrai installeur a montré que les liens ne suivaient pas la version quand le dossier de l'archive portait un numéro : il n'en porte plus.
 
@@ -52,7 +75,7 @@ Branche `v8` (`aaecf180`), PGO avec un profil pris le même jour sur `b33a6991`,
 - **`--release` sans LTO** : cache des unités ([unites.md](unites.md)) et unités coupées en morceaux après ThinLTO ([morceaux.md](morceaux.md)) ; le cache sert aussi aux profils optimisés avec `incremental = true`.
 - **`--release` avec LTO** (`57d53e49`, `f62f0d19`, `36be77a6`, `aaecf180`) : le programme compile aussi les fonctions que les statiques de ses dépendances appellent ; une crate y est découpée par module, comme quand elle est compilée seule ; noms courts pour ce que plusieurs modules partagent.
   Ce qui manque à une `.rlib` est noté dedans, avec une somme de contrôle : si cette liste manque ou est abîmée, la compilation s'arrête avec une erreur, même là où l'officiel réussirait.
-- **État du frontal gardé sur le disque** : complet, mais éteint (`RUSTC_IMAGE=1` pour l'essayer).
+- **État du frontal gardé sur le disque** : éteint, et à ne pas allumer ([image.md](image.md)).
 - `cargo check` : stabilité, niveaux de lints et éléments atteignables ne sont plus refaits pour rien.
 - Corrigés : places du jobserver perdues, `cargo build --timings` avec le magasin.
 
@@ -87,8 +110,7 @@ Contre le rustc de l'utilisateur, sur `ows`, 20 fils, machine réservée, sans l
 ## Prochaine version, en cours (branche `uni7`)
 **Après `uni-v7`, la branche continue (`25a7e22f`, chaîne `c24`)** avec deux chantiers de plus, réunis et vérifiés le 1er janvier à 2 h :
 - **`--release` sans LTO** ([unites.md](unites.md)) : 740 → 387 s d'attente sur 38 vrais commits. Une unité que notre lecteur de DWARF ne comprend pas repasse seule dans LLVM, sans message (`essais/release/pannes.py`, 102 cas, 0 écart avec l'officiel). La perte de vitesse de `ripgrep` est réglée (`491ef82f`) : une petite fonction partagée par deux modules réunis est recopiée pour chaque appelant avant l'optimisation ; `rg --json` −8 % d'instructions contre l'officiel, 23 crates à −0,8 % en moyenne, pire cas +1,9 %.
-- **État du frontal gardé sur le disque** (`RUSTC_IMAGE=1`, éteint par défaut) : accepte maintenant les fonctions, constantes, `use` et essais ajoutés, et les signatures changées. Grosse crate, rustc seul, fonction ajoutée : `check` 2,13 → 1,08 s, `build` 3,43 → 2,46 s, essais 4,51 → 3,43 s.
-  20 Go au plus pour toutes les images, 10 Go toujours libres, effacées après 14 jours sans servir (`rustc_driver_impl/src/room.rs`). La relecture avait trouvé deux façons de garder l'ancien sens d'un nom caché par un nouveau ; corrigé, et `ir/noms.py` vise ce cas (379 builds par l'image, 0 écart).
+- **État du frontal gardé sur le disque** (`RUSTC_IMAGE=1`) : arrêté, reste éteint ([image.md](image.md)).
 - **Le rustc construit par notre propre rustc** passe `tests/ui` à l'identique. Les constructions de travail s'en servent (`moins/conf.toml`) : après une fonction changée dans `rustc_middle`, 100 → 16 à 40 s ; `rustc_codegen_ssa`, 92 → 39 s. `final.sh` garde l'officiel.
 - **Places du jobserver perdues, corrigé (`84f42de1`), présent dans `uni-v6` et `uni-v7`** : Cargo arrête parfois un rustc qui vient de démarrer. Celui-ci n'avait rien à rendre, puis prenait des places pendant ses cent dernières millisecondes et sortait avec : 3 `cargo check` en échec sur 100, sur une machine
   surchargée. Sans effet sur le programme ; visible seulement sous un `make`. Trois corrections à côté avant de tracer (`jetons_trace.py`, avec `strace`) : **quand un raté est rare, tracer d'abord**. 386 builds interrompus, 0 raté.
@@ -109,7 +131,7 @@ chaînes construites pareil, sans profil.
 | **Quatre PR récentes de rustc** ([regard.md](regard.md)) | réuni | RAM moyenne par rustc −4 à −5 % à froid ; grosse crate après une modification −5 % d'instructions |
 | **Emprunts et types** : preuves évidentes répondues sans contexte complet (`traits/{shortcuts,listed_impls}.rs`, `type_op/direct.rs`) | réuni | à froid, `check` −6,5 % d'instructions et `build` −4,3 % ; presque rien après une modification |
 | **Métadonnées et graphe repris d'un build à l'autre** (branche `meta-inc`, `rmeta/encoder/parts.rs`) | réuni | grosse crate, une ligne de plus : 4,76 → 3,45 s, 42,8 → 28,2 G ; `check` 4,07 → 2,65 s. Rien de moins bon à froid ; 35 à 52 Mo de plus pour un `check` où seules des lignes vides ont changé |
-| **État du frontal gardé sur le disque** (branche `image`, `RUSTC_IMAGE=1`) | écrit et vérifié par son auteur, en relecture | grosse crate par cargo, un corps modifié : 2,79 → 1,65 s ; `check`, une ligne de plus : 2,20 → 1,08 s. Changement de structure : 3,64 → 3,87 s. Fichier de 610 Mo, 1,5 à 11 Go écrits en plus par journée de 200 builds |
+| **État du frontal gardé sur le disque** ([image.md](image.md), branche `image-corps`) | arrêté, éteint | juste d'après nos essais, mais environ 21 Go écrits en plus pour 200 builds (19 sans image), pour 8 à 47 s gagnées, et +29 % de RAM au pic dans le `build` qui la prend |
 
 ### Vérifications de la réunion (`c20`, 31 décembre, 23 h)
 | Suite | Résultat |

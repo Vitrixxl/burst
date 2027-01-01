@@ -2,7 +2,8 @@
 """corpus.py <chaîne> [-j N] [--mode check|check-inc|build|build-inc|test|release|release-graphe] [--fils n] [--part i/n] [filtre] : chaque fichier de tests/ui compilé comme Cargo le ferait
 (JSON, notifications, métadonnées), par la chaîne et par l'officiel : mêmes messages, dans le même ordre, et même code. tests/ui ne passe pas par ces chemins-là.
 release-graphe : --release deux fois de suite à travers le cache des unités et le graphe ; la référence est l'officiel à froid, sans incrémental.
-Trois fichiers, `ident-from-macro-expansion.rs` dans associated-types/, methods/ et structs/ : en incrémental, l'officiel perd une note dans une macro. Chez nous elle reste partout, comme à froid. Dans check-inc et build-inc, ce n'est pas un écart à corriger."""
+Trois fichiers, `ident-from-macro-expansion.rs` dans associated-types/, methods/ et structs/ : en incrémental, l'officiel perd une note dans une macro. Chez nous elle reste partout, comme à froid. Dans check-inc et build-inc, ce n'est pas un écart à corriger.
+Et `derives/default/multiple-defaults.rs`, en incrémental et dans release-graphe : deux erreurs du même enum dans l'autre ordre, parce que les `derive` attendent les attributs comme `#[default]`. Laissé : sinon tous les `derive` seraient refaits dès qu'une ligne bouge."""
 import argparse, collections, difflib, concurrent.futures as cf, json, os, re, shutil, subprocess, sys
 R = os.path.expanduser("~/.cache/rustc-rapide"); a = argparse.ArgumentParser(); a.add_argument("tc"); a.add_argument("filtre", nargs="?", default=""); a.add_argument("-j", type=int, default=6)
 a.add_argument("--mode", default="check"); a.add_argument("--part", default="0/1"); a.add_argument("--ref", default="1.100.1"); a.add_argument("-v", action="store_true"); a.add_argument("--fils", help="nombre de fils du frontal de la chaîne : sans lui, un seul hors incrémental"); a.add_argument("--source", default=f"{R}/src/moins-src/tests/ui"); o = a.parse_args()

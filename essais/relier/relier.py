@@ -202,7 +202,7 @@ def cas(nom):
         r = s.cargo("inc")
         if r["code"] != 0: pb.append("défaite : ne se compile plus\n" + r["err"][-1500:])
         elif nom not in ("déplacé", "copié") and s.octets(r["prog"]) != depart: pb.append(f"défaite : programmes différents de ceux du début : {[n for n, h in s.octets(r['prog']).items() if h != depart.get(n)]}")
-        elif s.lance(r["prog"]) != sorties: pb.append("défaite : les programmes ne disent plus la même chose")
+        elif (fin := s.lance(r["prog"])) != sorties: pb.append("défaite : les programmes ne disent plus la même chose\n" + "\n".join(f"  {p}\n  {q}  <- au début" for p, q in zip(fin.splitlines(), sorties.splitlines()) if p != q)[:900])
         if not o.release and inc["relies"] < AU_MOINS.get(nom, 0): pb.append(f"{inc['relies']} programmes reliés sans être recompilés, au lieu de {AU_MOINS[nom]} au moins")
         return nom, inc, r, change + (" ; écart à froid connu" if s.connu else ""), pb
     except Exception as e:

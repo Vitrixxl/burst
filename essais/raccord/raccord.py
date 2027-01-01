@@ -109,7 +109,7 @@ class Projet:
             c = ["gdb", "-nx", "-batch", "-iex", "set debuginfod enabled off"]
             for q in ("calcule", "deroule", "natif::double", "casse"): c += ["-ex", f"break {q if ':' in q else 'outil::' + q}"]
             x = subprocess.run([*c, "-ex", "run", *(["-ex", "bt", "-ex", "info symbol $pc", "-ex", "finish", "-ex", "continue"] * 5), "-ex", "info line outil::compte", p], capture_output=True, text=True, env={"HOME": s.d})
-            r["gdb"] = "\n".join(l for l in s.net(x.stdout).splitlines() if not re.search("New Thread|exited|libthread|Switching", l))
+            r["gdb"] = "\n".join(re.sub(r" in section (\S+) of .*", r" in section \1", l) for l in s.net(x.stdout).splitlines() if not re.search("New Thread|exited|libthread|Switching", l))
         return r
     def compare(s):
         shutil.rmtree(s.d + "/froid", ignore_errors=True); fait = s.fait; r = s.cargo(cible="froid", CARGO_RACCORD="0"); s.fait = fait

@@ -10,4 +10,6 @@ install -m755 "$ici/burst" "$d/bin/burst"; install -m755 "$ici/relay-rustc" "$d/
 for f in LICENSE-APACHE LICENSE-MIT COPYRIGHT; do [ -f "${LICENCES:?dossier des sources, pour les licences}/$f" ] && cp "$LICENCES/$f" "$d/"; done
 # Aucun nom privé dans ce qui devient public. INTERDIT : local.interdit sans les motifs d'adresses et de clés, que Cargo et la documentation de Rust contiennent d'origine
 if [ -n "${INTERDIT:-}" ]; then grep -rlaiE -f "$INTERDIT" "$d" && { echo "REFUSÉ : noms privés"; exit 1; }; fi
-tar -C "$t" --sort=name --owner=0 --group=0 --numeric-owner -cf - burst | zstd -T"${J:-4}" -"${Z:-19}" -q -f -o "$out/$nom.tar.zst"; ls -l "$out/$nom.tar.zst" | awk '{print $5/1048576 " Mo", $9}'
+tar -C "$t" --sort=name --owner=0 --group=0 --numeric-owner -cf - burst | zstd -T"${J:-4}" -"${Z:-19}" -q -f -o "$out/$nom.tar.zst"
+# L'installateur (install.sh) compare ce qu'il a reçu à ce fichier, publié à côté de l'archive
+(cd "$out" && sha256sum "$nom.tar.zst" > "$nom.tar.zst.sha256"); ls -l "$out/$nom.tar.zst" | awk '{print $5/1048576 " Mo", $9}'

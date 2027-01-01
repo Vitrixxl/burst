@@ -49,6 +49,8 @@ instruction de plus. C'est ce qui donnait autant d'instructions que l'officiel e
   registre précis), et le registre est réservé jusque-là (`blocks`).
 - **Copies** (`copied`) : un registre dont le contenu est aussi dans une case connue. Tout ce qui écrit un registre (`alloc`, `alloc_for`, `claim`, `define`) ou la mémoire
   (`memory_changes`) l'oublie ; un appel oublie tout (`forget_registers`).
+- **Une valeur non écrite** (`leave`) : dans les drapeaux, en mémoire, ou comme morceau d'une adresse, elle n'existe que pour l'instruction suivante. Jamais si un autre bloc la lit
+  (`is_global`). Le nombre d'usages restants ne le dit pas : un bloc froid est émis **après** ceux qui relisent ses valeurs, et leurs usages sont déjà décomptés. rustc s'arrête plutôt que de se tromper.
 - **Drapeaux** (`flags`) : entre une comparaison et ce qui la lit, il n'y a que des `mov` et des `lea`. Charger zéro est un `mov`, jamais un `xor`.
 - **Fonctions fondues** (`inline.rs`) : jamais celles du projet (on doit pouvoir s'y arrêter), rien qui appelle ou panique (il manquerait à une trace).
 - **Champ d'une variable en registre** (`part_of_field`) : l'un des deux nombres, d'après sa place, jamais d'après son numéro. Tout désaccord de taille arrête rustc.
@@ -57,8 +59,12 @@ instruction de plus. C'est ce qui donnait autant d'instructions que l'officiel e
 - `motifs.py` : fonctions au hasard, une opération à la fois, toutes largeurs, bornes, constantes des deux côtés ; 40 % visent les valeurs partagées (division, décalage par `cl`, multiplication
   longue, appel, panique vue par un `Drop`, opération atomique, écriture à cheval, tous les registres pris). `enveloppes.py` : types d'un ou deux nombres emboîtés au hasard. Les deux
   comparent LLVM, notre générateur et Cranelift seul, vérifient le moteur, et comptent ce qui échappe : 0.
-- **`fautes.py` met 25 fautes dans le code, une par une, et ces deux essais les voient toutes.** Il en manquait trois au premier passage (registre partagé pas réservé, échange de deux
-  variables d'une boucle, couple relu avec d'autres tailles) : trois motifs ajoutés. Une fonction qui changeait de générateur sans raison (`iconcat`, `bitcast`) cachait deux vrais oublis.
+- **`fautes.py` met 30 fautes dans le code, une par une, et les essais les voient toutes.** Il peut aussi **torturer** le générateur sans rien y mettre de faux : blocs rendus froids et mélangés au hasard,
+  registres au hasard ou un seul, et tout ce qu'il croit mort écrasé entre deux instructions. Un programme juste doit le rester.
+- **Ce que la relecture a trouvé (1er janvier)** : une comparaison perdue après un appel à une fonction `#[cold]`, un programme faux présent depuis le premier générateur et livré dans burst 9. Mes essais
+  restaient muets, et ma propre relecture, faite exprès pour chercher cette famille, était passée à côté. Il manquait deux choses : une condition nommée, testée puis relue plus loin, et des blocs
+  froids. `blocs.py`, du relecteur, et les quatre autres essais les font maintenant.
+- **Un essai qui écrit des programmes invalides ne prouve rien** : `valide.py` les fait accepter par l'officiel, et `fautes.sh` refuse de compter un refus comme une faute vue. C'est arrivé deux fois.
 - Sur la chaîne définitive, 0 écart partout : 32 000 fonctions de `motifs.py`, 15 600 d'`enveloppes.py`, `calculs` (150 en direct, 60 avec traces), `abi` 4 800, `melange` 9 600, `simd` 863, `faux` 160 sur 160,
   `juste`. `coretests` 3 447 et `alloctests` 2 400, générateur forcé et vérifié : 0 échec. Corpus `build` et `test` : rien de nouveau. `tests/ui` 22 109 passés et 22 connus ;
   sans optimisation 22 107 et 24 connus, les mêmes un par un.

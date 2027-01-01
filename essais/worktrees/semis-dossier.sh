@@ -1,0 +1,12 @@
+#!/bin/bash
+# semis-dossier.sh <cargo> : dates ordinaires. Une macro et un script listent un dossier ; le voisin y ajoute ou en efface un fichier sans reconstruire, commite, et un worktree neuf est construit.
+cd ~/.cache/rustc-rapide; R=$PWD; C=$(realpath $1); W=$(mktemp -d $R/target/dossier-XXXX); trap 'rm -rf $W' EXIT; export CARGO_HOME=$W/ch CARGO_NET_OFFLINE=true RUSTC=$R/tc/uni-v9/bin/rustc CARGO_BUILD_RUSTC_WRAPPER=$W/direct CARGO_MAGASIN=0 CARGO_TERM_COLOR=never GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x
+mkdir -p $W/ch; printf '#!/bin/sh\nexec "$@"\n' > $W/direct; chmod +x $W/direct
+for quoi in macro script; do for geste in ajoute efface; do P=$W/$quoi-$geste; mkdir -p $P/src $P/m/src $P/mig; cd $P; echo un > mig/1.sql; echo deux > mig/2.sql; [ $geste = ajoute ] && rm mig/2.sql
+printf '[package]\nname = "m"\nversion = "0.1.0"\nedition = "2021"\n[lib]\nproc-macro = true\n' > m/Cargo.toml
+echo 'use proc_macro::TokenStream; #[proc_macro] pub fn liste(_: TokenStream) -> TokenStream { let d = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("mig"); let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap().trim().to_string()).collect(); v.sort(); format!("{:?}", v.join(",")).parse().unwrap() }' > m/src/lib.rs
+printf '[package]\nname = "essai"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nm = { path = "m" }\n[workspace]\nmembers = ["m"]\n' > Cargo.toml; echo target > .gitignore
+if [ $quoi = macro ]; then echo 'fn main() { println!("{}", m::liste!()) }' > src/main.rs; else echo 'fn main() { println!("{}", env!("L")) }' > src/main.rs
+echo 'fn main() { println!("cargo:rerun-if-changed=mig"); let mut v: Vec<String> = std::fs::read_dir("mig").unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap().trim().to_string()).collect(); v.sort(); println!("cargo:rustc-env=L={}", v.join(",")); }' > build.rs; fi
+$C generate-lockfile; git init -q .; git add -A; git commit -qm x; $C build -q || exit 1; a=$(target/debug/essai); sleep 0.05
+[ $geste = ajoute ] && echo deux > mig/2.sql || rm mig/2.sql; git add -A; git commit -qm y; git worktree add -q --detach $P-b; cd $P-b; $C build -q; x=$(target/debug/essai); j=$(cat mig/* | sort | paste -sd,); [ "$x" = "$j" ] && v=juste || v="FAUX"; echo "$quoi, fichier $geste : voisin $a ; worktree neuf : juste=$j obtenu=$x  $v"; done; done

@@ -1,0 +1,272 @@
+diff --git a/compiler/rustc_data_structures/src/jobserver.rs b/compiler/rustc_data_structures/src/jobserver.rs
+index 41e01cd1..7d7d3159 100644
+--- a/compiler/rustc_data_structures/src/jobserver.rs
++++ b/compiler/rustc_data_structures/src/jobserver.rs
+@@ -220,6 +220,7 @@ impl Proxy {
+     /// Acquires a token, possibly using some buffered tokens as an optimization.
+     /// May block and wait until the token is available.
+     pub fn acquire_thread(&self) {
++        crate::sync::held::check("jeton", String::new);
+         let mut data = self.lock();
+ 
+         while data.is_exiting {
+diff --git a/compiler/rustc_data_structures/src/sync.rs b/compiler/rustc_data_structures/src/sync.rs
+index 4147801c..b5b7e120 100644
+--- a/compiler/rustc_data_structures/src/sync.rs
++++ b/compiler/rustc_data_structures/src/sync.rs
+@@ -49,6 +49,7 @@ pub use self::worker_local::{Registry, WorkerLocal};
+ pub use crate::marker::*;
+ 
+ mod freeze;
++pub mod held;
+ mod index_set;
+ mod lock;
+ mod parallel;
+diff --git a/compiler/rustc_data_structures/src/sync/freeze.rs b/compiler/rustc_data_structures/src/sync/freeze.rs
+index fb2dcb25..2d4ea63e 100644
+--- a/compiler/rustc_data_structures/src/sync/freeze.rs
++++ b/compiler/rustc_data_structures/src/sync/freeze.rs
+@@ -70,13 +70,14 @@ impl<T> FreezeLock<T> {
+     }
+ 
+     #[inline]
++    #[track_caller]
+     pub fn read(&self) -> FreezeReadGuard<'_, T> {
++        let _lock_guard =
++            if self.frozen.load(Ordering::Acquire) { None } else { Some(self.lock.read()) };
++        let held = if _lock_guard.is_some() { Some(super::held::Held::new()) } else { None };
+         FreezeReadGuard {
+-            _lock_guard: if self.frozen.load(Ordering::Acquire) {
+-                None
+-            } else {
+-                Some(self.lock.read())
+-            },
++            _lock_guard,
++            held,
+             data: unsafe { NonNull::new_unchecked(self.data.get()) },
+         }
+     }
+@@ -93,6 +94,7 @@ impl<T> FreezeLock<T> {
+     }
+ 
+     #[inline]
++    #[track_caller]
+     pub fn try_write(&self) -> Option<FreezeWriteGuard<'_, T>> {
+         let _lock_guard = self.lock.write();
+         // Use relaxed ordering since we're in the write lock.
+@@ -101,6 +103,7 @@ impl<T> FreezeLock<T> {
+         } else {
+             Some(FreezeWriteGuard {
+                 _lock_guard,
++                held: super::held::Held::new(),
+                 data: unsafe { NonNull::new_unchecked(self.data.get()) },
+                 frozen: &self.frozen,
+                 marker: PhantomData,
+@@ -125,6 +128,7 @@ impl<T> FreezeLock<T> {
+ #[must_use = "if unused the FreezeLock may immediately unlock"]
+ pub struct FreezeReadGuard<'a, T: ?Sized> {
+     _lock_guard: Option<ReadGuard<'a, ()>>,
++    held: Option<super::held::Held>,
+     data: NonNull<T>,
+ }
+ 
+@@ -142,7 +146,7 @@ impl<'a, T: ?Sized + 'a> Deref for FreezeReadGuard<'a, T> {
+ impl<'a, T: ?Sized> FreezeReadGuard<'a, T> {
+     #[inline]
+     pub fn map<U: ?Sized>(this: Self, f: impl FnOnce(&T) -> &U) -> FreezeReadGuard<'a, U> {
+-        FreezeReadGuard { data: NonNull::from(f(&*this)), _lock_guard: this._lock_guard }
++        FreezeReadGuard { data: NonNull::from(f(&*this)), _lock_guard: this._lock_guard, held: this.held }
+     }
+ }
+ 
+@@ -150,6 +154,7 @@ impl<'a, T: ?Sized> FreezeReadGuard<'a, T> {
+ #[must_use = "if unused the FreezeLock may immediately unlock"]
+ pub struct FreezeWriteGuard<'a, T: ?Sized> {
+     _lock_guard: WriteGuard<'a, ()>,
++    held: super::held::Held,
+     frozen: &'a AtomicBool,
+     data: NonNull<T>,
+     marker: PhantomData<&'a mut T>,
+@@ -173,6 +178,7 @@ impl<'a, T: ?Sized> FreezeWriteGuard<'a, T> {
+         FreezeWriteGuard {
+             data: NonNull::from(f(&mut *this)),
+             _lock_guard: this._lock_guard,
++            held: this.held,
+             frozen: this.frozen,
+             marker: PhantomData,
+         }
+diff --git a/compiler/rustc_data_structures/src/sync/held.rs b/compiler/rustc_data_structures/src/sync/held.rs
+new file mode 100644
+index 00000000..746d99ac
+--- /dev/null
++++ b/compiler/rustc_data_structures/src/sync/held.rs
+@@ -0,0 +1,80 @@
++//! Which locks this thread holds, to find out when it runs a query or waits for something in the meantime.
++
++use std::cell::RefCell;
++use std::panic::Location;
++use std::sync::Mutex;
++
++thread_local! {
++    static HELD: RefCell<Vec<&'static Location<'static>>> = const { RefCell::new(Vec::new()) };
++}
++
++static SEEN: Mutex<Vec<(&'static str, String)>> = Mutex::new(Vec::new());
++
++#[track_caller]
++#[inline]
++pub fn enter() -> &'static Location<'static> {
++    let location = Location::caller();
++    let _ = HELD.try_with(|held| held.borrow_mut().push(location));
++    location
++}
++
++#[inline]
++pub fn leave(location: &'static Location<'static>) {
++    let _ = HELD.try_with(|held| {
++        let mut held = held.borrow_mut();
++        if let Some(i) = held.iter().rposition(|l| std::ptr::eq(*l, location) || *l == location) {
++            held.remove(i);
++        }
++    });
++}
++
++/// For the locks that are not a `Lock`.
++pub struct Held(&'static Location<'static>);
++
++impl Held {
++    #[track_caller]
++    pub fn new() -> Held {
++        Held(enter())
++    }
++}
++
++impl Drop for Held {
++    fn drop(&mut self) {
++        leave(self.0)
++    }
++}
++
++/// Notes that this thread is about to do `what` if it holds something.
++#[inline]
++pub fn check(what: &'static str, name: impl FnOnce() -> String) {
++    let held = HELD.try_with(|held| held.borrow().clone()).unwrap_or_default();
++    if !held.is_empty() {
++        report(what, held, name())
++    }
++}
++
++#[cold]
++#[inline(never)]
++fn report(what: &'static str, held: Vec<&'static Location<'static>>, name: String) {
++    let Some(path) = std::env::var_os("RUSTC_HELD_LOG") else { return };
++    let locks: Vec<_> = held.iter().map(|l| format!("{}:{}", l.file(), l.line())).collect();
++    let line = format!("{what}\t{name}\t{}", locks.join(" + "));
++    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++    if seen.iter().any(|(w, l)| *w == what && *l == line) {
++        return;
++    }
++    let trace = std::backtrace::Backtrace::force_capture().to_string();
++    let frames: Vec<_> = trace
++        .lines()
++        .filter(|l| !l.trim_start().starts_with("at "))
++        .map(|l| l.trim().split_once(": ").map_or("", |x| x.1).to_string())
++        .filter(|l| !l.contains("held::") && !l.contains("backtrace"))
++        .take(14)
++        .collect();
++    let text = format!("{line}\t{}\n", frames.join(" < "));
++    seen.push((what, line));
++    use std::io::Write;
++    if let Ok(mut file) = std::fs::File::options().append(true).create(true).open(path) {
++        let _ = file.write_all(text.as_bytes());
++    }
++}
+diff --git a/compiler/rustc_data_structures/src/sync/lock.rs b/compiler/rustc_data_structures/src/sync/lock.rs
+index f183af0c..ea31f839 100644
+--- a/compiler/rustc_data_structures/src/sync/lock.rs
++++ b/compiler/rustc_data_structures/src/sync/lock.rs
+@@ -28,6 +28,7 @@ pub struct LockGuard<'a, T> {
+     /// The synchronization mode of the lock. This is explicitly passed to let LLVM relate it
+     /// to the original lock operation.
+     mode: Mode,
++    location: &'static std::panic::Location<'static>,
+ }
+ 
+ impl<'a, T: 'a> Deref for LockGuard<'a, T> {
+@@ -51,6 +52,7 @@ impl<'a, T: 'a> DerefMut for LockGuard<'a, T> {
+ impl<'a, T: 'a> Drop for LockGuard<'a, T> {
+     #[inline]
+     fn drop(&mut self) {
++        super::held::leave(self.location);
+         // SAFETY (union access): We get `self.mode` from the lock operation so it is consistent
+         // with the `lock.mode` state. This means we access the right union fields.
+         match self.mode {
+@@ -113,6 +115,7 @@ impl<T> Lock<T> {
+     }
+ 
+     #[inline(always)]
++    #[track_caller]
+     pub fn try_lock(&self) -> Option<LockGuard<'_, T>> {
+         let mode = self.mode;
+         // SAFETY: This is safe since the union fields are used in accordance with `self.mode`.
+@@ -127,7 +130,8 @@ impl<T> Lock<T> {
+             }
+             Mode::Sync => unsafe { self.mode_union.sync.try_lock() },
+         }
+-        .then(|| LockGuard { lock: self, marker: PhantomData, mode })
++        .then_some(())?;
++        Some(LockGuard { lock: self, marker: PhantomData, mode, location: super::held::enter() })
+     }
+ 
+     /// This acquires the lock assuming synchronization is in a specific mode.
+@@ -158,7 +162,7 @@ impl<T> Lock<T> {
+                 Mode::Sync => self.mode_union.sync.lock(),
+             }
+         }
+-        LockGuard { lock: self, marker: PhantomData, mode }
++        LockGuard { lock: self, marker: PhantomData, mode, location: super::held::enter() }
+     }
+ 
+     #[inline(always)]
+diff --git a/compiler/rustc_middle/src/query/calls.rs b/compiler/rustc_middle/src/query/calls.rs
+index 2348ed64..81bc4971 100644
+--- a/compiler/rustc_middle/src/query/calls.rs
++++ b/compiler/rustc_middle/src/query/calls.rs
+@@ -227,7 +227,7 @@ pub(crate) fn query_feed<'tcx, C>(
+ {
+     let format_value = query.format_value;
+ 
+-    let _guard = rustc_data_structures::sync::is_dyn_thread_safe().then(|| FEEDING.lock());
++    let _guard = rustc_data_structures::sync::is_dyn_thread_safe().then(|| (FEEDING.lock(), rustc_data_structures::sync::held::Held::new()));
+ 
+     // Check whether the in-memory cache already has a value for this key.
+     match try_get_cached(tcx, &query.cache, key) {
+diff --git a/compiler/rustc_query_impl/src/execution.rs b/compiler/rustc_query_impl/src/execution.rs
+index b0ef68b1..48705aaa 100644
+--- a/compiler/rustc_query_impl/src/execution.rs
++++ b/compiler/rustc_query_impl/src/execution.rs
+@@ -352,6 +352,7 @@ fn try_execute_query<'tcx, C: QueryCache, const INCR: bool>(
+ 
+             // Drop the lock before we start executing the query.
+             drop(state_lock);
++            rustc_data_structures::sync::held::check("requete", || query.name.to_string());
+ 
+             // Set up a guard object that will automatically poison the query if a
+             // panic occurs while executing the query (or any intermediate plumbing).
+@@ -366,7 +367,7 @@ fn try_execute_query<'tcx, C: QueryCache, const INCR: bool>(
+                     return false;
+                 }
+                 // Until the value is in the cache.
+-                feeding = Some(FEEDING.lock());
++                feeding = Some((FEEDING.lock(), rustc_data_structures::sync::held::Held::new()));
+                 query.cache.lookup(&key).is_some()
+             };
+             let result = if INCR {
+@@ -412,6 +413,7 @@ fn try_execute_query<'tcx, C: QueryCache, const INCR: bool>(
+                         // Get the latch out
+                         let latch = job.latch.get_or_insert_with(QueryLatch::new).clone();
+                         drop(state_lock);
++                        rustc_data_structures::sync::held::check("attente", || query.name.to_string());
+ 
+                         // Only call `wait_for_query` if we're using a Rayon thread pool
+                         // as it will attempt to mark the worker thread as blocked.

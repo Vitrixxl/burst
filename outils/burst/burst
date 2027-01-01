@@ -1,36 +1,53 @@
 #!/bin/sh
-# burst: use this rustc and cargo instead of the system's, without touching it.
+# burst: use this rustc and cargo instead of yours, without touching them.
 #   burst            what is used now
-#   burst on         cargo, rustc, rustdoc, clippy and rustfmt become burst's, by links in ~/.local/bin
-#   burst off        back to the system's
+#   burst on         cargo, rustc, rustdoc, clippy and rustfmt become burst's
+#   burst off        back to those you had
 #   burst check      compile and run a small program with burst, without switching to it
-# An update or a rollback of burst is followed by itself: the links go through the active version.
+#   burst update     get the latest version
+#   burst uninstall  turn it off and remove it
+# With rustup, burst is a toolchain named `burst` that becomes the default one: `cargo +stable` and rust-toolchain.toml work as before.
+# Without rustup, it is links in ~/.local/bin. Both go through the active version: an update or a rollback needs nothing more.
 set -eu
 self=$(readlink -f "$0"); root=$(dirname "$(dirname "$self")")
-# Installed by `pkg`, it is in apps/burst/<version>/, and apps/burst/current is the active version: the links go through it
-up=$root; rest=
+# It is installed in <somewhere>/<version>/, and <somewhere>/current is the active version: the links go through it
+up=$root; rest=; home=
 while [ "$up" != / ]; do
     parent=$(dirname "$up")
-    if [ -L "$parent/current" ] && [ "$(readlink -f "$parent/current")" = "$up" ]; then root=$parent/current$rest; break; fi
+    if [ -L "$parent/current" ] && [ "$(readlink -f "$parent/current")" = "$up" ]; then home=$parent; root=$parent/current$rest; break; fi
     rest=/$(basename "$up")$rest; up=$parent
 done
-bin=${BURST_BIN:-$HOME/.local/bin}
+bin=${BURST_BIN:-${HOME:?}/.local/bin}
+was=${XDG_STATE_HOME:-${HOME:?}/.local/state}/burst/rustup-default
 tools="cargo rustdoc clippy-driver cargo-clippy cargo-fmt rustfmt"
 
+has() { command -v "$1" > /dev/null 2>&1; }
 target() { if [ "$1" = rustc ]; then echo "$root/relay/rustc"; else echo "$root/toolchain/bin/$1"; fi; }
 ours() { [ -L "$bin/$1" ] && case "$(readlink "$bin/$1")" in */relay/rustc|*/toolchain/bin/"$1") true;; *) false;; esac; }
+default() { (cd / && env -u RUSTUP_TOOLCHAIN rustup default 2> /dev/null) | awk '{print $1; exit}'; }
+linked() { has rustup && [ -L "${RUSTUP_HOME:-$HOME/.rustup}/toolchains/burst" ]; }
+
+path() { # how to put $bin first in PATH, with the shell of the user
+    case "${SHELL:-}" in
+    */fish) echo "Type this once, then open a new terminal:  fish_add_path --move $bin";;
+    */zsh) echo "Type this once, then open a new terminal:  echo 'export PATH=\"$bin:\$PATH\"' >> ~/.zshrc";;
+    *) echo "Type this once, then open a new terminal:  echo 'export PATH=\"$bin:\$PATH\"' >> ~/.bashrc";;
+    esac
+}
 
 status() {
-    if ours cargo && ours rustc; then
+    if linked && [ "$(default)" = burst ]; then
+        echo "burst is on: $(cat "$root/VERSION"), as the default toolchain of rustup"
+    elif ours cargo && ours rustc; then
         echo "burst is on: $("$bin/rustc" -V)"
-        [ "$(command -v cargo)" = "$bin/cargo" ] || echo "but \`cargo\` is $(command -v cargo) here: put $bin first in PATH"
+        [ "$(command -v cargo)" = "$bin/cargo" ] || { echo "but \`cargo\` is $(command -v cargo || echo missing) in this terminal: $bin must come first in PATH."; path; }
     else
         echo "burst is off: \`cargo\` is $(command -v cargo || echo missing). Turn it on with: burst on"
     fi
 }
 
 check() {
-    t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; mkdir "$t/src"
+    t=$(mktemp -d); trap 'rm -rf "${t:?}"' EXIT; mkdir "$t/src"
     printf '[package]\nname = "essai"\nversion = "0.1.0"\nedition = "2024"\n[workspace]\n' > "$t/Cargo.toml"
     echo 'fn main() { println!("{}", (1..=9u128).product::<u128>()) }' > "$t/src/main.rs"
     for profile in "" --release; do
@@ -40,18 +57,57 @@ check() {
     done
 }
 
-case "${1:-status}" in
-on)
+links_on() {
     for x in rustc $tools; do
-        [ -x "$(target $x)" ] || { echo "$(target $x) is missing: nothing was changed" >&2; exit 1; }
         if [ -e "$bin/$x" ] || [ -L "$bin/$x" ]; then ours $x || { echo "$bin/$x already exists and is not burst's: nothing was changed" >&2; exit 1; }; fi
     done
-    case ":$PATH:" in *":$bin:"*) ;; *) echo "$bin is not in PATH: nothing was changed" >&2; exit 1;; esac
     check; mkdir -p "$bin"
     for x in rustc $tools; do ln -sfn "$(target $x)" "$bin/.$x.burst" && mv -fT "$bin/.$x.burst" "$bin/$x"; done
+}
+
+links_off() { for x in rustc $tools; do if ours "$x"; then rm "${bin:?}/${x:?}"; fi; done; }
+
+rustup_on() {
+    old=${RUSTUP_HOME:-$HOME/.rustup}/toolchains/burst
+    if [ -e "$old" ] && [ ! -L "$old" ]; then echo "rustup already has a toolchain named burst, which is not this one: nothing was changed" >&2; exit 1; fi
+    check; before=$(default)
+    rustup -q toolchain link burst "$root/toolchain"
+    if [ -n "$before" ] && [ "$before" != burst ]; then mkdir -p "$(dirname "$was")"; echo "$before" > "$was"; fi
+    rustup -q default burst 2> /dev/null; links_off
+}
+
+rustup_off() {
+    if [ "$(default)" = burst ]; then
+        before=$(cat "$was" 2> /dev/null) || before=
+        rustup -q default "${before:-none}" 2> /dev/null || rustup -q default none 2> /dev/null
+    fi
+    rustup -q toolchain uninstall burst 2> /dev/null; rm -f "${was:?}"
+}
+
+# Installed by Software, it is Software that updates and removes it
+by_software() { [ -n "$home" ] && [ -e "$home/app.json" ]; }
+
+case "${1:-status}" in
+on)
+    for x in rustc $tools; do [ -x "$(target $x)" ] || { echo "$(target $x) is missing: nothing was changed" >&2; exit 1; }; done
+    if has rustup; then rustup_on; else links_on; fi
     status;;
-off) for x in rustc $tools; do if ours $x; then rm "$bin/$x"; fi; done; status;;
+off) links_off; if linked; then rustup_off; fi; status;;
 check) check; echo "burst works: $("$(target rustc)" -V)";;
+update)
+    if by_software; then exec pkg update --yes --refresh burst; fi
+    script=https://raw.githubusercontent.com/Vitrixxl/burst/main/install.sh
+    text=$(if has curl; then curl -fsSL "$script"; else wget -qO- "$script"; fi) || { echo "$script could not be downloaded" >&2; exit 1; }
+    BURST_HOME=$home BURST_BIN=$bin exec sh -c "$text";;
+uninstall)
+    if by_software; then echo "burst was installed by Software. Remove it with: burst off, then pkg remove burst" >&2; exit 1; fi
+    # Only what the installer made: <home>/current and the versions next to it
+    [ -n "$home" ] || { echo "burst was not installed by its installer: delete $root yourself" >&2; exit 1; }
+    links_off; if linked; then rustup_off; fi
+    if [ -L "$bin/burst" ] && [ "$(readlink -f "$bin/burst")" = "$self" ]; then rm "${bin:?}/burst"; fi
+    for x in "$home"/[0-9]*; do if [ -x "$x/burst/bin/burst" ]; then rm -rf "${home:?}/${x##*/}"; fi; done
+    rm "${home:?}/current"; rmdir "$home" 2> /dev/null || echo "$home is not empty: what is left there is not burst's"
+    echo "burst is removed. Crates it had compiled for all your projects are still in ~/.cargo/magasin: delete that folder to get the space back.";;
 status) status;;
-*) sed -n '2,7s/^# \{0,1\}//p' "$self"; [ "$1" = --help ] || [ "$1" = -h ];;
+*) sed -n '2,10s/^# \{0,1\}//p' "$self"; [ "$1" = --help ] || [ "$1" = -h ];;
 esac

@@ -59,6 +59,9 @@ class G:
     def bloc(s, d):
         r = s.r; garde = dict(s.v); L = []
         for _ in range(r.randint(2, 6)):
+            if r.random() < .15: L.append("gele();")
+            if r.random() < .15:  # une condition nommée, testée tout de suite et relue plus loin, souvent à travers un appel froid
+                s.n += 1; n = s.n; L.append(f"let mut v{n}: bool = {s.e('bool', 1)};"); s.v[f"v{n}"] = "bool"; L.append(f"if v{n} {{ {r.choice(['gele();', ''])} {s.sous(d) if d < 2 else ''} }}")
             k = r.random(); t = r.choice(ENT + ENT + FL + ["bool", "char"]); s.n += 1; n = s.n
             if o.direct and r.random() < .25: L.append(s.serre(n)); continue
             if k < .4: L.append(f"let mut v{n}: {t} = {s.e(t)};"); s.v[f"v{n}"] = t
@@ -96,6 +99,7 @@ def programme(g):
 use std::hint::black_box as bb;
 struct D(&'static str, u64); impl Drop for D {{ fn drop(&mut self) {{ println!("fin {{}} {{}} {{}}", self.0, self.1, std::thread::panicking()); }} }}
 fn n(x: f64) -> f64 {{ if x.is_nan() {{ f64::NAN.abs() }} else {{ x }} }} fn n32(x: f32) -> f32 {{ if x.is_nan() {{ f32::NAN.abs() }} else {{ x }} }}
+#[cold] #[inline(never)] fn gele() {{ bb([1u64; 20]); }}
 #[derive(Debug, Clone, Copy)] struct P(u8, f64); #[derive(Debug, Clone, Copy)] struct T3(u64, i16, u32, f32);
 enum E {{ A(u8, u64), B(Box<{'i64' if o.direct else 'i128'}>), C {{ x: f32, d: D }} }} impl E {{ #[inline(never)] fn montre(&self) {{ match self {{ E::A(a, b) if *a > 9 => println!("A+ {{a}} {{b}}"), E::A(a, b) => println!("A {{a}} {{b}}"), E::B(x) => println!("B {{x}}"), E::C {{ x, d }} => println!("C {{x:?}} {{}}", d.0) }} }} }}
 trait Boum {{ fn boum(self, o: Self) -> Self; }} {' '.join(f'impl Boum for {t} {{ #[inline(never)] fn boum(self, o: {t}) -> {t} {{ if o as u8 % 9 == 3 {{ None::<{t}>.expect("boum") }} else {{ self }} }} }}' for t in ENT)}

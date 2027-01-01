@@ -115,7 +115,7 @@ def chaine_modifiee(m):
     """Un autre moteur de code ou une autre std au même endroit : rien de l'ancienne chaîne ne sert."""
     c = os.path.dirname(os.path.dirname(O.rustc)); t = m.t + "/chaine"; subprocess.run(["cp", "-a", "--reflink=auto", c, t], check=True); m.env |= dict(RUSTC=t + "/bin/rustc"); m.env.pop("RUSTDOC", None)
     D = {"feuille": []}; C = 'println!("{}", feuille::valeur());'; m.cargo(m.projet("a", D, C)); egal(m.cargo(m.projet("b", D, C)).rustc, ["b"])
-    h = glob.glob(t + "/lib/rustlib/x86_64*")[0]; os.makedirs(h + "/codegen-backends", exist_ok=True); open(h + "/codegen-backends/x.so", "w").write("1"); egal(m.cargo(m.projet("c", D, C)).rustc, ["c", "feuille"])
+    h = glob.glob(t + "/lib/rustlib/x86_64*gnu")[0]; os.makedirs(h + "/codegen-backends", exist_ok=True); open(h + "/codegen-backends/x.so", "w").write("1"); egal(m.cargo(m.projet("c", D, C)).rustc, ["c", "feuille"])
     f = glob.glob(h + "/lib/libcore-*.rlib")[0]; os.utime(f, (1e9, 1e9)); egal(m.cargo(m.projet("d", D, C)).rustc, ["d", "feuille"])
 def tres_bavard(m):
     """-vv montre les avertissements des dépendances, même si elles sont déjà au magasin, mais ne refait rien dans un projet déjà construit."""
@@ -280,7 +280,7 @@ def bibliotheque_disparue(m):
     """Une macro et un script liés à une bibliothèque du système, mise à jour ou disparue depuis."""
     D = {"zscript": []}; C = 'if std::env::args().nth(1).is_some() { panic!() } println!("{} {}", zscript::V, zscript::M);'; a, b, c = (m.projet(x, D, C) for x in "abc"); m.verifie(a); egal(m.verifie(b).rustc, ["b"])
     es = [f for f in m.places() if "libz.so" in open(f).read()]; egal(len(es), 2, "la macro et le script disent de quoi ils ont besoin")
-    for f in es: s = open(f).read(); s2 = re.sub(r'(libz\.so[^"]*",\[)(\d+)', lambda x: x[1] + str(int(x[2]) - 5), s); assert s != s2; open(f, "w").write(s2)
+    for f in es: s = open(f).read(); s2 = re.sub(r'(libz\.so[^"]*",\[\[?)(\d+)', lambda x: x[1] + str(int(x[2]) - 5), s); assert s != s2; open(f, "w").write(s2)
     r = m.verifie(c); assert {"zmacro", "build_script_build", "zscript"} <= set(r.rustc), r.rustc
 def script_qui_ne_part_plus(m):
     """Le script compilé du magasin ne se lance plus : il est refait dans le projet, au lieu d'échouer à chaque fois."""
