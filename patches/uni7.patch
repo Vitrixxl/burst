@@ -24536,7 +24536,7 @@ index 853a5c9b..bf71a809 100644
      }
  }
 diff --git a/compiler/rustc_incremental/src/persist/fs.rs b/compiler/rustc_incremental/src/persist/fs.rs
-index 3f896584..698a3b23 100644
+index 3f896584..98b0a701 100644
 --- a/compiler/rustc_incremental/src/persist/fs.rs
 +++ b/compiler/rustc_incremental/src/persist/fs.rs
 @@ -95,6 +95,7 @@
@@ -24547,6 +24547,15 @@ index 3f896584..698a3b23 100644
  use std::fs as std_fs;
  use std::io::{self, ErrorKind};
  use std::path::{Path, PathBuf};
+@@ -108,7 +109,7 @@ use rustc_data_structures::unord::{UnordMap, UnordSet};
+ use rustc_data_structures::{base_n, flock};
+ use rustc_fs_util::try_canonicalize;
+ use rustc_middle::dep_graph::WorkProduct;
+-use rustc_session::config::OutputType;
++use rustc_session::config::{OutputType, incremental_directory_name};
+ use rustc_session::{IncrCompSession, Session, StableCrateId};
+ use rustc_span::{Symbol, bug};
+ use tracing::debug;
 @@ -120,9 +121,12 @@ mod tests;
  
  const LOCK_FILE_EXT: &str = ".lock";
@@ -24715,6 +24724,17 @@ index 3f896584..698a3b23 100644
  fn find_source_directory_in_iter<I>(iter: I) -> Option<PathBuf>
  where
      I: Iterator<Item = PathBuf>,
+@@ -542,9 +664,7 @@ fn string_to_timestamp(s: &str) -> Result<SystemTime, &'static str> {
+ fn crate_path(sess: &Session, crate_name: Symbol, stable_crate_id: StableCrateId) -> PathBuf {
+     let incr_dir = sess.opts.incremental.as_ref().unwrap().clone();
+ 
+-    let crate_name =
+-        format!("{crate_name}-{}", stable_crate_id.as_u64().to_base_fixed_len(CASE_INSENSITIVE));
+-    incr_dir.join(crate_name)
++    incr_dir.join(incremental_directory_name(crate_name.as_str(), stable_crate_id))
+ }
+ 
+ fn is_old_enough_to_be_collected(timestamp: SystemTime) -> bool {
 diff --git a/compiler/rustc_incremental/src/persist/load.rs b/compiler/rustc_incremental/src/persist/load.rs
 index 76e0bf92..0b1e6265 100644
 --- a/compiler/rustc_incremental/src/persist/load.rs
@@ -50854,10 +50874,10 @@ index 4a644d3b..6caf6726 100644
                      f(buf);
                  }
 diff --git a/compiler/rustc_session/src/config.rs b/compiler/rustc_session/src/config.rs
-index 753a4ed0..be310101 100644
+index 753a4ed0..d0b5a0f3 100644
 --- a/compiler/rustc_session/src/config.rs
 +++ b/compiler/rustc_session/src/config.rs
-@@ -10,7 +10,9 @@ use std::hash::Hash;
+@@ -10,10 +10,13 @@ use std::hash::Hash;
  use std::num::NonZero;
  use std::path::{Path, PathBuf};
  use std::str::{self, FromStr};
@@ -50868,8 +50888,15 @@ index 753a4ed0..be310101 100644
  use std::{cmp, fs, iter, thread};
  
  use externs::{ExternOpt, split_extern_opt};
-@@ -23,9 +25,7 @@ use rustc_hashes::Hash64;
++use rustc_data_structures::base_n::{CASE_INSENSITIVE, ToBaseN};
+ use rustc_data_structures::fx::FxHashSet;
+ use rustc_data_structures::stable_hash::{StableHasher, StableOrd};
+ use rustc_errors::emitter::HumanReadableErrorType;
+@@ -21,11 +24,10 @@ use rustc_errors::{ColorConfig, DiagCtxtFlags};
+ use rustc_feature::UnstableFeatures;
+ use rustc_hashes::Hash64;
  use rustc_macros::{BlobDecodable, Decodable, Encodable, StableHash};
++use rustc_span::def_id::StableCrateId;
  use rustc_span::edition::{DEFAULT_EDITION, EDITION_NAME_LIST, Edition, LATEST_STABLE_EDITION};
  use rustc_span::source_map::FilePathMapping;
 -use rustc_span::{
@@ -50879,7 +50906,7 @@ index 753a4ed0..be310101 100644
  use rustc_structures::CrateType;
  use rustc_target::spec::{
      FramePointer, LinkSelfContainedComponents, LinkerFeatures, PanicStrategy, SplitDebuginfo,
-@@ -96,7 +96,7 @@ pub enum CFProtection {
+@@ -96,7 +98,7 @@ pub enum CFProtection {
      Full,
  }
  
@@ -50888,7 +50915,7 @@ index 753a4ed0..be310101 100644
  pub enum OptLevel {
      /// `-Copt-level=0`
      No,
-@@ -1239,6 +1239,11 @@ fn maybe_strip_file_name(mut path: PathBuf) -> PathBuf {
+@@ -1239,6 +1241,11 @@ fn maybe_strip_file_name(mut path: PathBuf) -> PathBuf {
      path
  }
  impl OutputFilenames {
@@ -50900,7 +50927,7 @@ index 753a4ed0..be310101 100644
      pub fn new(
          out_directory: PathBuf,
          out_crate_name: String,
-@@ -1439,11 +1444,22 @@ pub fn host_tuple() -> &'static str {
+@@ -1439,11 +1446,22 @@ pub fn host_tuple() -> &'static str {
      (option_env!("CFG_COMPILER_HOST_TRIPLE")).expect("CFG_COMPILER_HOST_TRIPLE")
  }
  
@@ -50923,7 +50950,7 @@ index 753a4ed0..be310101 100644
      // Apply `-Zremap-cwd-prefix` here rather than in `parse_remap_path_prefix`, so the
      // absolute cwd is never stored in the tracked `remap_path_prefix` option (#132132).
      let cwd_remap = if let Some(to) = remap_cwd_prefix
-@@ -1468,8 +1484,8 @@ impl Default for Options {
+@@ -1468,8 +1486,8 @@ impl Default for Options {
          let working_dir = {
              let working_dir = std::env::current_dir().unwrap();
              let file_mapping =
@@ -50934,7 +50961,7 @@ index 753a4ed0..be310101 100644
          };
  
          Options {
-@@ -1511,11 +1527,18 @@ impl Default for Options {
+@@ -1511,11 +1529,18 @@ impl Default for Options {
              json_future_incompat: false,
              pretty: None,
              working_dir,
@@ -50954,7 +50981,7 @@ index 753a4ed0..be310101 100644
          }
      }
  }
-@@ -1533,6 +1556,7 @@ impl Options {
+@@ -1533,6 +1558,7 @@ impl Options {
              self.remap_path_prefix.clone(),
              self.unstable_opts.remap_cwd_prefix.as_deref(),
              self.remap_path_scope,
@@ -50962,7 +50989,7 @@ index 753a4ed0..be310101 100644
          )
      }
  
-@@ -1710,6 +1734,9 @@ impl LinkerJobs {
+@@ -1710,6 +1736,9 @@ impl LinkerJobs {
  #[derive(Clone, Copy)]
  pub struct Jobs {
      pub frontend: Option<NonZero<usize>>,
@@ -50972,7 +50999,7 @@ index 753a4ed0..be310101 100644
      pub backend: Option<NonZero<usize>>,
      pub linker: LinkerJobs,
  }
-@@ -1720,6 +1747,8 @@ fn parse_jobs_all(
+@@ -1720,6 +1749,8 @@ fn parse_jobs_all(
      zthreads: Option<&str>,
      zno_parallel_backend: bool,
      unstable: bool,
@@ -50981,7 +51008,7 @@ index 753a4ed0..be310101 100644
  ) -> Jobs {
      if zno_parallel_backend {
          early_dcx.early_fatal("`-Zno-parallel-backend` is removed, use `--jobs-backend=1` instead");
-@@ -1735,6 +1764,7 @@ fn parse_jobs_all(
+@@ -1735,6 +1766,7 @@ fn parse_jobs_all(
              early_dcx.early_fatal(format!("`{opt_name}` cannot be larger than `--jobs`"));
          }
      };
@@ -50989,7 +51016,7 @@ index 753a4ed0..be310101 100644
      let frontend = match matches.opt_str("jobs-frontend") {
          Some(jobs_frontend) => {
              let opt_name = "--jobs-frontend";
-@@ -1754,7 +1784,12 @@ fn parse_jobs_all(
+@@ -1754,7 +1786,12 @@ fn parse_jobs_all(
                  check_upper_limit(frontend, opt_name);
                  frontend
              }
@@ -51003,7 +51030,7 @@ index 753a4ed0..be310101 100644
          },
      };
      let backend = match matches.opt_str("jobs-backend") {
-@@ -1785,7 +1820,101 @@ fn parse_jobs_all(
+@@ -1785,7 +1822,123 @@ fn parse_jobs_all(
          },
      };
  
@@ -51054,8 +51081,8 @@ index 753a4ed0..be310101 100644
 +    if !opts.jobs.speculative {
 +        return opts.jobs.frontend;
 +    }
-+    let incremental = opts.incremental.as_deref().and_then(Path::to_str);
-+    let previous_build = previous_build(incremental, opts.crate_name.as_deref(), false);
++    let previous_build =
++        previous_build(opts.crate_name.as_deref(), &opts.crate_types, opts.test, &opts.cg, false);
 +    default_frontend_jobs(previous_build, opts.output_types.should_codegen())
 +}
 +
@@ -51069,23 +51096,46 @@ index 753a4ed0..be310101 100644
 +    GraphSize(u64),
 +}
 +
++/// The name of the directory of a crate in the incremental directory.
++pub fn incremental_directory_name(crate_name: &str, stable_crate_id: StableCrateId) -> String {
++    format!("{crate_name}-{}", stable_crate_id.as_u64().to_base_fixed_len(CASE_INSENSITIVE))
++}
++
 +/// Looks for the largest dependency graph of the crate in the incremental directory, and in those that `rustc_incremental` can
 +/// take a first session from, which belong to other worktrees.
++///
++/// The name of the crate is not enough: a library, its tests and a program can have the same one, and so does what is only
++/// checked. Cargo compiles several of them at the same time.
 +fn previous_build(
-+    incremental: Option<&str>,
 +    crate_name: Option<&str>,
++    crate_types: &[CrateType],
++    test: bool,
++    cg: &CodegenOptions,
 +    relocatable: bool,
 +) -> PreviousBuild {
-+    let (Some(incremental), Some(crate_name)) = (incremental, crate_name) else {
++    let (Some(incremental), Some(crate_name)) = (&cg.incremental, crate_name) else {
 +        return PreviousBuild::NotIncremental;
 +    };
-+    // See `rustc_incremental::persist::fs`.
-+    let is_of_crate = |name: &std::ffi::OsStr| {
-+        name.to_str().is_some_and(|name| {
-+            name.strip_prefix(crate_name).is_some_and(|rest| rest.starts_with('-'))
-+        })
++    // See `rustc_interface::passes::create_and_enter_global_ctxt`.
++    let is_exe: &[bool] = if test || crate_types.contains(&CrateType::Executable) {
++        &[true]
++    } else if crate_types.is_empty() {
++        // The attributes of the crate may say that it is a library, and nobody has read them yet.
++        &[true, false]
++    } else {
++        &[false]
 +    };
-+    let entries = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
++    let name = |&is_exe| {
++        let version = option_env!("CFG_VERSION").unwrap_or("unknown");
++        let id = StableCrateId::with_name(crate_name, is_exe, cg.metadata.clone(), version);
++        incremental_directory_name(crate_name, id)
++    };
++    let names: Vec<_> = is_exe.iter().map(name).collect();
++
++    // What an interrupted build has left is of no use to this one: see `rustc_incremental::persist::fs`.
++    let is_finished = |name: &OsStr| {
++        name.to_str().is_some_and(|name| name.starts_with("s-") && !name.ends_with("-working"))
++    };
 +    let size_of_session = |session: &Path| {
 +        let size = |name| std::fs::metadata(session.join(name)).map_or(0, |file| file.len());
 +        size("dep-graph.bin") + size("dep-graph-base.bin")
@@ -51095,18 +51145,17 @@ index 753a4ed0..be310101 100644
 +    let seeds = seeds.iter().flat_map(|seeds| std::env::split_paths(seeds));
 +    std::iter::once(PathBuf::from(incremental))
 +        .chain(seeds)
-+        .flat_map(|dir| entries(&dir))
-+        .filter(|entry| is_of_crate(&entry.file_name()))
-+        .map(|of_crate| {
-+            let sessions = entries(&of_crate.path());
-+            sessions.map(|session| size_of_session(&session.path())).max().unwrap_or(0)
-+        })
++        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
++        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
++        .filter(|session| is_finished(&session.file_name()))
++        .map(|session| size_of_session(&session.path()))
++        .filter(|&size| size > 0)
 +        .max()
 +        .map_or(PreviousBuild::None, PreviousBuild::GraphSize)
  }
  
  // Parse a string passed to one of the `--jobs` options or `-Zthreads`.
-@@ -2708,6 +2837,13 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -2708,6 +2861,13 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
      let mut collected_options = Default::default();
  
      let mut unstable_opts = UnstableOptions::build(early_dcx, matches, &mut collected_options);
@@ -51120,7 +51169,7 @@ index 753a4ed0..be310101 100644
  
      // `-Zassumptions-on-binders` requires the next trait solver globally. Normalize after
      // parsing so the effective config is independent of flag order and so consumers that
-@@ -3005,6 +3141,31 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3005,6 +3165,31 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
              .collect()
      };
  
@@ -51152,7 +51201,7 @@ index 753a4ed0..be310101 100644
      // Ideally we would use `SourceMap::working_dir` instead, but we don't have access to it
      // so we manually create the potentially-remapped working directory
      let working_dir = {
-@@ -3016,8 +3177,9 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3016,8 +3201,9 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
              remap_path_prefix.clone(),
              unstable_opts.remap_cwd_prefix.as_deref(),
              remap_path_scope,
@@ -51163,16 +51212,16 @@ index 753a4ed0..be310101 100644
      };
  
      let verbose = matches.opt_present("verbose") || unstable_opts.verbose_internals;
-@@ -3028,6 +3190,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3028,6 +3214,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
          unstable_opts.threads.as_deref(),
          unstable_opts.no_parallel_backend,
          unstable_opts.unstable_options,
-+        previous_build(cg.incremental.as_deref(), crate_name.as_deref(), relocatable),
++        previous_build(crate_name.as_deref(), &crate_types, test, &cg, relocatable),
 +        output_types.should_codegen(),
      );
  
      Options {
-@@ -3069,6 +3233,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
+@@ -3069,6 +3257,8 @@ pub fn build_session_options(early_dcx: &mut EarlyDiagCtxt, matches: &getopts::M
          json_future_incompat,
          pretty,
          working_dir,
@@ -51532,6 +51581,37 @@ index 3a3f238a..da2eca75 100644
          ))
      }
  
+diff --git a/compiler/rustc_span/src/def_id.rs b/compiler/rustc_span/src/def_id.rs
+index b2b5d2aa..024a9fcb 100644
+--- a/compiler/rustc_span/src/def_id.rs
++++ b/compiler/rustc_span/src/def_id.rs
+@@ -152,13 +152,23 @@ impl StableCrateId {
+     pub fn new(
+         crate_name: Symbol,
+         is_exe: bool,
+-        mut metadata: Vec<String>,
++        metadata: Vec<String>,
+         cfg_version: &'static str,
+     ) -> StableCrateId {
+-        let mut hasher = StableHasher::new();
+         // We must hash the string text of the crate name, not the id, as the id is not stable
+         // across builds.
+-        crate_name.as_str().hash(&mut hasher);
++        Self::with_name(crate_name.as_str(), is_exe, metadata, cfg_version)
++    }
++
++    /// Same as [`Self::new`], before there are any [`Symbol`]s.
++    pub fn with_name(
++        crate_name: &str,
++        is_exe: bool,
++        mut metadata: Vec<String>,
++        cfg_version: &'static str,
++    ) -> StableCrateId {
++        let mut hasher = StableHasher::new();
++        crate_name.hash(&mut hasher);
+ 
+         // We don't want the stable crate ID to depend on the order of
+         // -C metadata arguments, so sort them:
 diff --git a/compiler/rustc_span/src/hygiene.rs b/compiler/rustc_span/src/hygiene.rs
 index a081bd1b..2a90845e 100644
 --- a/compiler/rustc_span/src/hygiene.rs

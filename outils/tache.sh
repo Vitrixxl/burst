@@ -7,6 +7,7 @@
 #   tache.sh arrete <nom>                      l'arrête, avec tout ce qu'elle a lancé et rien d'autre
 # Machine réservée pour des mesures : fichier ~/.cache/rustc-rapide/RESERVEE (qui, jusqu'à quand), valable une heure ; RESERVE=1 pour y lancer les siennes.
 # VITE=1 tache.sh lance … : passe devant les autres sans attendre son tour ; réservé au chantier principal, pour la version à installer.
+# Sur ows, la tâche se fige toute seule pendant que l'utilisateur joue, et repart après une minute de calme.
 # Sur une machine pleine (charge au-dessus de 1,25 fois ses fils), la tâche attend son tour. Les noms sont uniques. Priorité la plus basse partout. Ailleurs que sur ows, le script part de ~/.cache/rustc-rapide.
 M="ows workstation workstation2 archlinux"; I=$HOME/.cache/rustc-rapide/taches; mkdir -p $I
 sur() { local m=$1; shift; if [ $m = ows ]; then bash -s "$@"; else ssh -o ConnectTimeout=6 $m bash -s "$@"; fi; }
@@ -24,7 +25,7 @@ lance) m=$2 n=$3; [[ $n =~ ^[a-zA-Z0-9._-]+$ ]] || { echo "nom : lettres, chiffr
 r=~/.cache/rustc-rapide/RESERVEE; [ -n "$(find $r -mmin -60 2>/dev/null)" ] && [ -z "$RESERVE" ] && { echo "RESERVEE $(head -1 $r)"; exit; }
 d=~/.cache/rustc-rapide/taches/$n; [ -f $d/sid ] && [ ! -f $d/code ] && kill -0 $(cat $d/sid) 2>/dev/null && { echo "DEJA"; exit; }
 rm -rf $d; mkdir -p $d; mv /tmp/tache-$n.sh $d/script; cd ~/.cache/rustc-rapide; p=19; [ "$(nice)" -lt 0 ] && p=39; [ -n "$VITE" ] && p=$((p-8))
-setsid nohup bash -c 'echo $$ > $0/sid; n=$(nproc); i=0; [ $1 = 11 ] || [ $1 = 31 ] && i=240; while [ $(cut -d. -f1 /proc/loadavg) -ge $((n*5/4)) ] && [ $i -lt 240 ]; do echo "en attente : machine pleine" > $0/sortie; sleep $((5+RANDOM%6)); i=$((i+1)); done; nice -n $1 ionice -c3 bash $0/script > $0/sortie 2>&1; echo $? > $0/code.neuf; mv $0/code.neuf $0/code' $d $p > /dev/null 2>&1 < /dev/null &
+setsid nohup bash -c 'echo $$ > $0/sid; n=$(nproc); i=0; [ $1 = 11 ] || [ $1 = 31 ] && i=240; while [ $(cut -d. -f1 /proc/loadavg) -ge $((n*5/4)) ] && [ $i -lt 240 ]; do echo "en attente : machine pleine" > $0/sortie; sleep $((5+RANDOM%6)); i=$((i+1)); done; g=; [ $(uname -n) = ows ] && g="$HOME/.cache/rustc-rapide/jeu.sh fige"; nice -n $1 ionice -c3 $g bash $0/script > $0/sortie 2>&1; echo $? > $0/code.neuf; mv $0/code.neuf $0/code' $d $p > /dev/null 2>&1 < /dev/null &
 E
   } | sur $m > /tmp/tache-reponse-$n; r=$(cat /tmp/tache-reponse-$n); rm -f /tmp/tache-reponse-$n; case "$r" in DEJA*) echo "$n tourne déjà sur $m"; exit 1;; RESERVEE*) echo "$m est réservée : ${r#RESERVEE }"; exit 1;; esac; echo $m > $I/$n.machine; echo "$n lancée sur $m ; suite : tache.sh attend $n, en arrière-plan";;
 attend) m=$(ou $2) || exit 1; for essai in 1 2 3 4 5; do sur $m $2 ${3:-25} <<'E'

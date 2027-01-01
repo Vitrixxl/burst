@@ -34,7 +34,7 @@ Contre le rustc de l'utilisateur, sur `ows`, 20 fils (`ensemble.py`). G : millia
 | `build --release`, sans LTO | 129,9 → 78,5 s | 4 237 → 3 300 | 89,8 → 20,6 s | 2 489 → 367 |
 | `hub`, `build` | 25,3 → 9,0 s (`uni-v8` : 8,9) | 1 130 → 478 | 1,40 → 0,36 s | 23,6 → 2,33 |
 | `check` | 14,3 → 6,2 s | 576 → 357 | 0,60 → 0,25 s | 5,1 → 1,44 |
-| `test --no-run` | 30,4 → 17,0 s (disque lent, à refaire) | 1 685 → 651 | 10,95 → 0,99 s (à refaire) | 117 → 5,9 |
+| `test --no-run` | 30,9 → 13,2 s (au calme, deux passages : 14,2 et 12,2) | 1 685 → 639 | 4,59 → 0,46 s | 117 → 5,9 |
 | `build --release`, sans LTO | 45,2 → 31,4 s | 3 495 → 2 488 | 12,04 → 2,36 s | 565 → 43,8 |
 | `natif`, son programme principal, LTO thin | 184,7 → 47,4 s (médiane de 3, alternée avec `uni-v8` : 43,7) | 5 492 → 2 309 | 145,6 → 20,3 s (`uni-v8` : 22,0) | 2 033 → 271 |
 | `natif`, tout l'espace de travail, LTO thin | 209,1 → 147,6 s | 8 491 → 5 802 | 160,3 → 104,9 s | 3 922 → 2 670 |
