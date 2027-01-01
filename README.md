@@ -1,7 +1,8 @@
 # burst
 
 Patches that make `rustc` and `cargo` **1.100.1** compile faster while asking for less CPU and memory, without changing what the language
-accepts or what programs do. The goal is 4 times less waiting on real projects: reached for `--release` after a change, not everywhere yet.
+accepts or what programs do. The goal is 4 times less waiting on real projects: reached for `--release` after a change and for a
+first development build of a large crate, not everywhere yet.
 
 ## Install
 
@@ -27,28 +28,33 @@ turns burst on. To do it by hand, unpack the archive of the [latest release](htt
 
 **Good to know**
 - In development builds, a debugger shows functions and lines but not variables. `RUSTC_DEV_BACKEND=llvm cargo build` gives them back, more slowly.
-- If your crate includes files from assembly (`.incbin`, `.include`) and builds in `--release`, set `CARGO_MODULE_CACHE=0`: burst 10 can keep the old content
-  of such a file. This is fixed in the next version.
 - It compiles for x86-64 (glibc and musl) and i686. For WebAssembly, ARM or another target, use your usual Rust: `cargo +stable build --target …`, or `burst off`.
 - Dependencies compiled once are kept for all your projects in `~/.cargo/magasin`, 20 GB at most.
+- `touch` alone does not compile a crate again, since its content is the same. To force it: `cargo clean -p <crate>`.
 
 ## What it gives
 
-burst 10 against the unmodified rustc 1.100.1 of a Linux distribution, same machine, 20 threads, no shared cache. Instructions are for all processes together.
-`test --no-run` from scratch and the native program were measured with burst 10; the other rows with burst 9, which burst 10 matches within 3 %.
+burst 11 against the unmodified rustc 1.100.1 of a Linux distribution: same machine, 20 threads, one after the other on a quiet machine, no shared cache.
+Instructions are for all processes together.
 
 | | From scratch | Instructions | After a change | Instructions |
 |---|---|---|---|---|
-| Crate of 106,000 lines, `build` | 64.9 → 18.1 s | ÷ 2.1 | 7.24 → 2.24 s | ÷ 2.5 |
-| `check` | 36.1 → 14.5 s | ÷ 1.6 | 4.71 → 1.70 s | ÷ 1.9 |
-| `test --no-run` | 76.2 → 34.0 s | ÷ 2.2 | 8.95 → 2.90 s | ÷ 2.7 |
-| `build --release` | 129.9 → 78.5 s | ÷ 1.3 | 89.8 → 20.6 s | ÷ 6.8 |
-| Project of 300 crates, `build` | 25.3 → 9.0 s | ÷ 2.4 | 1.40 → 0.36 s | ÷ 10 |
-| `check` | 14.3 → 6.2 s | ÷ 1.6 | 0.60 → 0.25 s | ÷ 3.5 |
-| `build --release` | 45.2 → 31.4 s | ÷ 1.4 | 12.0 → 2.36 s | ÷ 13 |
-| A native program, `--release` with thin LTO | 185 → 44 s | ÷ 2.4 | 146 → 15.6 s | ÷ 9.8 |
+| Crate of 106,000 lines, `build` | 71.6 → 17.7 s | ÷ 2.1 | 7.55 → 2.40 s | ÷ 2.5 |
+| `check` | 39.0 → 12.5 s | ÷ 1.6 | 5.02 → 1.82 s | ÷ 1.9 |
+| `test --no-run` | 89.1 → 22.7 s | ÷ 2.2 | 9.24 → 3.02 s | ÷ 2.7 |
+| `build --release` | 136.2 → 81.5 s | ÷ 1.3 | 98.1 → 12.1 s | ÷ 14 |
+| Project of 300 crates, `build` | 27.2 → 8.8 s | ÷ 2.4 | 1.39 → 0.39 s | ÷ 10 |
+| `check` | 15.3 → 6.3 s | ÷ 1.6 | 0.64 → 0.25 s | ÷ 3.5 |
+| `test --no-run` | 31.7 → 12.9 s | ÷ 2.7 | 3.74 → 0.58 s | ÷ 20 |
+| `build --release` | 47.1 → 34.0 s | ÷ 1.4 | 13.0 → 1.82 s | ÷ 21 |
+| A native program, `--release` with thin LTO | 197 → 42 s | ÷ 2.4 | 151 → 17.2 s | ÷ 8.5 |
 
-Memory at its peak goes down in every case measured (by 5 % to 84 %), except for `check` of the large crate from scratch (+2 %).
+| First build in a new git worktree | | Instructions |
+|---|---|---|
+| Crate of 106,000 lines, `build` | 72.9 → 4.6 s | ÷ 35 |
+| Project of 300 crates, `build` | 27.5 → 0.2 s | ÷ 1,460 |
+
+Memory at its peak goes down in every case measured, by 2 to 82 %.
 
 See [docs/ETAT.md](docs/ETAT.md) (in French) for what is measured, what is not, and what comes next.
 
@@ -60,11 +66,14 @@ See [docs/ETAT.md](docs/ETAT.md) (in French) for what is measured, what is not, 
   Cranelift does the others, and a crate that needs something neither has goes to LLVM inside the same process. `--release` always uses LLVM.
 - **Speculative front end**: helper threads run ahead of the main one, which still does everything in the order of a single thread. The output is the
   same, byte for byte, whatever the number of threads.
+- **A dependency graph in `--release`**: after a change, rustc only checks and generates what the change can reach, and the program is the same, byte for byte,
+  as the one of a clean build.
 - **Incremental**: caches and dependency graph are extended instead of written again, and positions are relative, so that adding a line does not
   invalidate what comes after it.
 - **Cutoff**: when the interface of a crate has not changed, the crates that depend on it are not compiled again; executables are only linked again.
 - **Shared store and worktree seeding** in Cargo: dependencies compiled once for all projects, and the first build of a new worktree starts from what
-  its neighbour has compiled (the second is off for now).
+  its neighbour has compiled.
+- **Content, not dates**: Cargo compares what the files contain. Going back and forth between branches, or copying a project, compiles nothing again.
 - The compiler itself can be built with PGO, ThinLTO and BOLT.
 
 ## Try it

@@ -1,0 +1,7 @@
+# Une fonction #[inline(always)] d'une dépendance change : la crate qui l'a fondue doit être refaite, avec l'incrémental de Cargo. Deux chaînes.
+cd ~/.cache/rustc-rapide/relecture-code; rm -rf w-inc; mkdir -p w-inc/a/src w-inc/d/src; cd w-inc
+printf '[package]\nname="a"\nversion="0.1.0"\nedition="2024"\n[dependencies]\nd={path="../d"}\n[workspace]\n' > a/Cargo.toml; printf '[package]\nname="d"\nversion="0.1.0"\nedition="2024"\n' > d/Cargo.toml
+echo 'mod m; fn main() { println!("{} {} {}", d::f(3), m::g(4), d::h(5)); }' > a/src/main.rs; echo 'pub fn g(x: u32) -> u32 { d::f(x) + d::k(x) }' > a/src/m.rs
+ecrit() { printf '#[inline(always)] pub fn f(x: u32) -> u32 { p(x) %s }\n#[inline(always)] fn p(x: u32) -> u32 { x.rotate_left(%s) }\npub fn h(x: u32) -> u32 { x + C }\nconst C: u32 = %s;\n#[inline(always)] pub fn k(x: u32) -> u32 { let (a, _) = x.overflowing_add(C); a }\n' "$1" $2 $3 > d/src/lib.rs; }
+for t in lot3 1.100.1; do export RUSTC=$PWD/../../tc/$t/bin/rustc RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_DIR=$PWD/t-$t RUSTFLAGS=-Clinker-features=-lld; c=$PWD/../../tc/$t/bin/cargo; r=
+for v in '^ 1|1|10' '^ 2|1|10' '^ 2|5|10' '^ 2|5|11' '| 8|5|11' '^ 1|1|10'; do IFS='|' read -r x y z <<< "${v/| 8/\& 8}"; ecrit "$x" $y $z; $c build --offline -q --manifest-path a/Cargo.toml -j 4 2>&1 | head -20; r="$r$(t-$t/debug/a) / "; done; echo "$t : $r"; done; cd ..; rm -rf w-inc

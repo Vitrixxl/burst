@@ -15,7 +15,7 @@ ecrit("p/Cargo.toml", '[package]\nname = "p"\nversion = "0.1.0"\nedition = "2024
 F = "\n".join(f"pub fn f{i}(x: &[u32]) -> Vec<String> {{ x.iter().filter(|v| **v > {i}).map(|v| format!(\"{{v}}-{i}\")).collect() }}" for i in range(400))
 T = "\n#[cfg(test)] mod essais { #[test] fn un() { assert_eq!(super::f1(&[5]).len(), 1) } }\n"
 ecrit("p/src/lib.rs", F + T); ecrit("p/src/main.rs", F + "\nfn main() { println!(\"{}\", p::f1(&[5]).len() + f2(&[5]).len()) }" + T)
-demi = len(os.sched_getaffinity(0)) // 2; FROID, CHECK = min(6, demi), min(4, demi)
+demi = len(os.sched_getaffinity(0)) // 2; FROID, CHECK = min(6, demi), min(12, demi)  # cette crate a beaucoup de fonctions : jusqu'à douze fils pour un check (burst 11), quatre avant
 def fils(n): return 1 if n < 4 else (n - 3) // 4 + 1 + ((n - 3) % 4 > 1)  # la réserve en compte 1 + 4 (n - 1), plus les deux premiers
 def cargo(*a, ou="p", cible="t", **e):
     shutil.rmtree(d + "/note", True); os.makedirs(d + "/note")

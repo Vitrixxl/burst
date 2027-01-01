@@ -7,6 +7,7 @@ P = json.load(open(R + "/projets.json"))[o.projet]; S = f"{R}/bench/{P['dir']}";
 m = re.search(r"\n(?:pub(?:\([a-z]+\))? )?(?:async )?fn [^\n;]*\{\n", base); e0 = {k: v for k, v in os.environ.items() if not k.startswith(("CARGO", "RUST"))}; n = 100
 def go(t, T):
     e = {**e0, "RUSTC": f"{R}/tc/{t}/bin/rustc", "RUSTC_WRAPPER": "", "CARGO_BUILD_RUSTC_WRAPPER": "", "CARGO_MAGASIN": "0", "CARGO_SEMIS": "0", "CARGO_NET_OFFLINE": "true", "CARGO_TARGET_DIR": T}
+    os.sync()  # les écritures de la mesure d'avant ne comptent pas dans celle-ci
     q = subprocess.run(["nice", "-n", "39", R + "/compte", f"{R}/tc/{t}/bin/cargo", *o.q.split(), "--offline", "-j", str(o.j), *P.get("args", [])], cwd=S, env=e, capture_output=True, text=True, errors="replace"); assert q.returncode == 0, q.stderr[-1500:]
     return list(map(float, re.findall(r"[\d.]+", next(l for l in (q.stdout + q.stderr).splitlines() if "COMPTE" in l))))[:3]
 F, M = {}, {}

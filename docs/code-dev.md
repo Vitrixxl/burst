@@ -65,11 +65,12 @@ instruction de plus. C'est ce qui donnait autant d'instructions que l'officiel e
   restaient muets, et ma propre relecture, faite exprès pour chercher cette famille, était passée à côté. Il manquait deux choses : une condition nommée, testée puis relue plus loin, et des blocs
   froids. `blocs.py`, du relecteur, et les quatre autres essais les font maintenant.
 - **Un essai qui écrit des programmes invalides ne prouve rien** : `valide.py` les fait accepter par l'officiel, et `fautes.sh` refuse de compter un refus comme une faute vue. C'est arrivé deux fois.
-- Sur la chaîne définitive, 0 écart partout : 32 000 fonctions de `motifs.py`, 15 600 d'`enveloppes.py`, `calculs` (150 en direct, 60 avec traces), `abi` 4 800, `melange` 9 600, `simd` 863, `faux` 160 sur 160,
-  `juste`. `coretests` 3 447 et `alloctests` 2 400, générateur forcé et vérifié : 0 échec. Corpus `build` et `test` : rien de nouveau. `tests/ui` 22 109 passés et 22 connus ;
-  sans optimisation 22 107 et 24 connus, les mêmes un par un.
+- **Version finale (647fb84f, posée sur `uni8`), 0 écart partout** : `blocs.py` 240 programmes, `motifs.py` 4 320 fonctions, `enveloppes.py` 1 200, `calculs` 140 programmes, `abi` et `melange` 4 800 chacun,
+  `simd` 863. Torture : 9 réglages, 63 séries. `tests/ui` sans optimisation 22 107 passés et 24 connus. Corpus `build` et `test` : un seul fichier en plus, `recursion_limit_deref.rs`, que
+  `uni-v9` et `uni-v10b` ont aussi dès que le frontal a 6 fils.
+- Sur la version d'avant la relecture, mêmes générateurs à deux commits près : `coretests` 3 447 et `alloctests` 2 400 (générateur forcé et vérifié), `tests/ui` avec optimisation 22 109 et 22 connus.
 - **Piège** : deux passes de `tests/ui` avec d'autres réglages dans le même dossier se reprennent leurs résultats (22 371 « ignorés » en 8 secondes). Il faut `--force-rerun`.
-- `incremental`, `codegen-units` et `mir-opt` 625 passés, `run-make` 400, la suite de Cargo 4 283 : dans chacune, les mêmes échecs que la référence, un par un (12, 3 et 9).
+- `incremental`, `codegen-units` et `mir-opt` 625 passés et 12 connus, `run-make` 400 et 3, les mêmes un par un. Suite de Cargo : 4 094 passés et les 9 échecs connus.
 - **Pas fait** : le débogueur à la main sur une fonction sans cadre de pile, au-delà d'un essai.
 
 ## Ce qui reste

@@ -1,14 +1,47 @@
-# Où en est le travail (1er janvier 2027, 20 h 30)
+# Où en est le travail (2 janvier 2027, 0 h 30)
 
-**÷ 4 est atteint et dépassé en `--release` après une modification (÷ 4,6 à ÷ 6,9) ; en développement, c'est ÷ 2,3 à ÷ 3,6 à froid et ÷ 2,5 à ÷ 3,4 après une modification, avec moins de CPU partout.** Les deux points faibles : `check` à froid et un gros espace de travail avec LTO. burst 9 a été la première version installée chez l'utilisateur ; burst 10 est la version publiée.
+**÷ 4 est atteint et dépassé en `--release` après une modification (÷ 7 à ÷ 9), dans un worktree neuf (÷ 16 à ÷ 150) et pour le premier build de développement d'une grosse crate ; ailleurs en développement, c'est ÷ 2,4 à ÷ 3,9 à froid et ÷ 2,6 à ÷ 6,4 après une modification, avec moins de CPU et de mémoire partout.** Le point faible : un premier build en `--release` sans LTO (÷ 1,4 à ÷ 1,7). burst 11 est la version publiée.
 
 ## En bref
-- `patches/uni.patch` est la source exacte de la version publiée (burst 10), un seul correctif sur les sources officielles ; `patches/uni8.patch`, celle de la suivante, en cours. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
-- **Version installable : burst 10**, la chaîne `uni-v10b` (`0ecb578c`), `install.sh` ou la release GitHub. Ne pas installer les précédentes : burst 9 pouvait se bloquer pour toujours en `--release` avec LTO (un verrou tenu pendant une requête), rendre un programme fait d'anciennes données dans un worktree neuf (semis), et perdre une comparaison après l'appel d'une fonction `#[cold]` en développement. 9.1, 9.2 et 9.3 ont coupé chaque cas par leurs relais ; burst 10 corrige le premier (`2960d0c4`) et le troisième (`0ecb578c`), et garde le semis coupé (`CARGO_SEMIS=0` dans son relais).
+- `patches/uni.patch` est la source exacte de la version publiée (burst 11), un seul correctif sur les sources officielles. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
+- **Version installable : burst 11**, la chaîne `uni-v11` (`9defe8a0`), `install.sh` ou la release GitHub. Ne pas installer les précédentes : chacune a au moins un cas connu où un programme peut garder de l'ancien code ou de l'ancien contenu (voir leurs notes).
 - Ne pas installer non plus celles d'avant `uni-v6`, `uni-v3` comprise : elles peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
 - `outils/burst/` : la commande `burst`, l’archive de chaque version et son essai (voir « Installer et mettre à jour »). `outils/bascule.sh` fait la même chose pour une chaîne de travail, sans archive.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
+
+## burst 11 (`uni-v11`, 2 janvier 2027)
+Profil refait, ThinLTO et BOLT. Par-dessus burst 10 :
+- **Graphe de dépendances en `--release`** ([graphe.md](graphe.md)) : allumé par défaut, `CARGO_RELEASE_GRAPH=0` l'éteint. Sans effet en LTO.
+- **Le contenu compte, pas la date ; semis allumé** ([fraicheur.md](fraicheur.md)).
+- **Générateur de développement** ([code-dev.md](code-dev.md)) : entiers de 128 bits, vecteurs, petites fonctions des dépendances fondues, une seule porte pour ce qui n'est pas écrit.
+- **`cargo test` sans rustdoc** quand la documentation n'a pas d'exemple, sauf avec `RUSTFLAGS`, `RUSTDOCFLAGS` ou sans `debug-assertions`.
+- **Premier `check` d'une grosse crate** : jusqu'à douze fils. Chaque fil écrit lui-même ses objets en développement.
+- **Corrigé** : `.incbin` et `.include` en `--release` (`bfd62d59`, `b4229cc8`) ; fichier d'une session perdu (`208cfc4b` : 656 pannes provoquées, 0 programme faux, 26 sur 588 avec burst 9) ; ce que les macros lisent sans le dire ; erreur de limite de récursion.
+- **Trouvé et corrigé avant de sortir** : `cargo check --release` échouait dès qu'un programme appelait sa bibliothèque (`e5d7653e`, essai `essais/corpus/verifie.sh`, que rien d'officiel ne couvre) ; `RUSTC_WRAPPER=` vide coupait la liaison seule (`268ce33c`) ; exemples de documentation perdus (`e449dcb3`).
+
+**Vérifié sur la version exacte** : suite de Cargo compilée et jouée par elle-même, 4 116 passés et 9 échecs connus ; `tests/ui` 22 109 et 22 connus, sans optimisation 22 107 et 24, `incremental` 178 et 2, `mir-opt` 401 et 10, `run-make` 400 et 3 (même source) ; `faux` 160, `coupure` 134, `relier` 171, `raccord` 95, `magasin` 49, `semis` 64, `voisins` 220 builds,
+`fraicheur` 128, `blocs.py` 240 programmes : 0 échec. Corpus de 20 366 fichiers en cinq modes : deux lignes brutes de LLVM en moins, et trois messages plus complets que l'officiel en incrémental. 96 crates, cinq passages chacune (à froid, deux modifications, retour, worktree neuf) : 13 376 essais en développement, 13 368 en `--release`,
+13 319 en LTO thin, comme l'officiel (qui plante sur `wide` en LTO) ; `crossbeam-channel` `select2` est instable des deux côtés (8 et 9 sur 60). `natif` : 186 essais.
+
+| Secondes, au calme, 20 fils | À froid | avec burst 10 | Après une modification | avec burst 10 |
+|---|---|---|---|---|
+| Grosse crate, `build` | 71,6 → 17,7 | 19,1 | 7,55 → 2,40 | 2,40 |
+| `check` | 39,0 → 12,5 | 14,9 | 5,02 → 1,82 | 1,77 |
+| `test --no-run` | 89,1 → 22,7 | 24,4 | 9,24 → 3,02 | 3,02 |
+| `build --release` | 136,2 → 81,5 | 76,2 | 98,1 → 12,1 | 21,0 |
+| `hub`, `build` | 27,2 → 8,8 | 8,8 | 1,39 → 0,39 | 0,46 |
+| `check` | 15,3 → 6,3 | 6,4 | 0,64 → 0,25 | 0,25 |
+| `test --no-run` | 31,7 → 12,9 | 12,1 | 3,74 → 0,58 | 0,58 |
+| `build --release` | 47,1 → 34,0 | 33,0 | 13,0 → 1,82 | 2,47 |
+| `natif`, LTO thin | 197,4 → 42,1 | 41,5 | 150,7 → 17,2 | 14,6 |
+
+Premier build d'un worktree neuf : `hub` 27,5 → 0,18 s, grosse crate 72,9 → 4,6 s. Mémoire au plus haut : −2 % (`check` à froid de la grosse crate) à −82 % (`hub` après une modification).
+
+**Ce que burst 11 perd** : un premier build en `--release`, 3 à 7 % (le graphe s'écrit) ; environ 3 % d'instructions après une modification en LTO, sans effet sur les secondes, dont l'essentiel vient d'une précaution sur les traits déjà allégée pour la suite (`e5593382`, `e64f109c`, `52b640d7`). `natif` perd 2,6 s de plus : le découpage en morceaux suit l'empreinte de la
+crate, qui change avec chaque rustc, et la fonction modifiée y tombe dans un plus gros morceau. Une seule modification, ou un seul découpage, ne prouve donc rien (`essais/suite/modifs.py --tirage`). À faire : un découpage qui ne dépend pas de l'empreinte.
+
+**Laissé de côté** : programmes d'une même commande compilés ensemble (repli silencieux sur `natif`), C des dépendances compilé à part (programmes faux trouvés en relecture), grappes de fonctions (−11 % d'instructions, aucune seconde).
 
 ## burst 10 (`uni-v10b`, 1er janvier 2027)
 Ce qui change : files d'attente de Cargo (`5c2925d8`, `380bce0d`), unités de 150 000 au plus et leur rangement (`3dd91a5a`, `2c8dfdd6`), `mold` sans pages de 2 Mo (`a2eb794b`), nombre de fils exact (`0aeefd9f`), colonnes entières dans les positions (`7c39319a`), et les deux corrections ci-dessus.
