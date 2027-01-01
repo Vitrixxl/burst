@@ -98,7 +98,9 @@ Contre le rustc de l'utilisateur, sur `ows`, 20 fils, machine calme, sans le mag
 | `build --release`, sans LTO | 45,1 → 31,9 s (÷ 1,4) | 773 → 562 s | 12,24 → 4,05 s (÷ 3,0) | 115 → 34 s |
 | `natif`, tout l'espace de travail, `build --release` avec LTO | 205,8 → 151,5 s (÷ 1,4) | 1 762 → 1 180 s | 156,3 → 103,1 s (÷ 1,5) | 691 → 498 s |
 
-- **Avec LTO, le gain dépend du nombre de programmes** : le code différé s'éteint au-delà de 3. `natif` en entier en a plus ; un seul de ses programmes passe de 295 à 131 s à froid et de 167 à 40 s après une modification (`archlinux`, 12 fils).
+- **Avec LTO, le gain dépend du nombre de programmes** : le code différé s'éteint au-delà de 3, et `natif` en entier en a plus. **Son programme principal seul : 202,9 → 45,9 s à froid (÷ 4,4), 167,5 → 23,3 s après une modification (÷ 7,2)**, CPU 1 176 → 567 s et 370 → 87 s.
+- **RAM de pointe de tout le build** (`pointe.py`) : grosse crate `build` à froid 3 478 → 2 759 Mo, après une modification 1 868 → 864 Mo, `check` après une modification 1 210 → 788 Mo ; `hub` `build` à froid 1 833 → 1 368 Mo, après une modification 891 → 143 Mo, `check` à froid 1 432 → 1 262 Mo.
+  Un seul cas ne baisse pas : `check` à froid de la grosse crate, 2 137 → 2 151 Mo.
 - **Point faible** : à froid, les petits programmes en LTO thin n'y gagnent rien (`tokei` 20,8 → 23,0 s contre `uni-v6`, et +5,5 % d'instructions à l'exécution). En cours.
 
 ## Mesures de `uni-v6`, contre le rustc de l'utilisateur
