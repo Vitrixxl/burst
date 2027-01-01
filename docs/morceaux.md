@@ -43,7 +43,31 @@ compilé et gardé dans le cache à part (`ModuleCutter`, dans `PassWrapper.cpp`
 rustc sait reprendre une unité après ThinLTO, mais la clé (`ThinLTOKeysMap`) contient l'empreinte de chaque module importé : une unité change, toutes celles qui importent d'elle sont refaites, soit les 16. Cargo ne demande plus
 l'incrémental quand le cache des unités peut servir et que le profil fixe `codegen-units`. `cargo check` le garde, et `CARGO_INCREMENTAL=1` le remet.
 
-@@MESURES@@
+## La vitesse des programmes
+23 travaux, un par crate connue (`outils/release/melange`), à 13 et 19 unités, en instructions exécutées. Référence : la même chaîne sans la coupe. 63 unités coupées en 534 morceaux.
+
+| Réglage | En moyenne | Pire travail |
+|---|---|---|
+| **Retenu : à partir de 16 000 instructions, morceaux de 4 000** | **−0,16 %** | +0,48 % |
+| Plus fin : à partir de 4 000 | −0,15 % | +0,69 % |
+
+Un seul travail, `courbes`, gagne 4,5 % et tire ces moyennes vers le bas : il doit ça au saut des fonctions importées, pas à la coupe. Sans lui, la moyenne est de +0,04 %.
+
+@@RG@@
+
+## Ce que `tests/ui` a trouvé
+Avec `-O`, 4 unités, le débogage et **chaque unité coupée au plus fin** (`RUSTC_SIZE_OF_PARTS=1`). Quatre défauts que ni mes essais ni le banc ne montraient, tous corrigés :
+
+| Défaut | Correction |
+|---|---|
+| **Programme faux** : deux noms de la même adresse (alias), séparés, étaient crus différents | une unité avec un alias n'est pas coupée |
+| Une fonction `linkonce` disparaissait du seul morceau qui la définit | elle y reste si un autre morceau s'en sert |
+| Un appel terminal obligatoire (`musttail`) séparé de sa cible : refusé sur PowerPC | les deux restent ensemble |
+| Du code mort, pas encore effacé, devenait visible des autres morceaux et restait en vie avec tout ce qu'il utilise | il est effacé avant la coupe |
+
+@@UI@@
+
+@@SECONDES@@
 
 ## Fichiers touchés
 `rustc_llvm` (`PassWrapper.cpp`) ; `rustc_codegen_llvm` (`back/lto.rs`, `back/write.rs`, `back/llvm_backend.rs`, `llvm/ffi.rs`) ; `rustc_codegen_ssa` (`back/write.rs`, `back/cache.rs`, `back/lto.rs`, `traits/write.rs`, `base.rs`) ;

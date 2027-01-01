@@ -1,8 +1,8 @@
 #!/bin/bash
-# arbre.sh <nom> [commit] : met src/tranches-src au commit reçu (recu-tranches), le construit avec notre propre rustc (c24) et fige la chaîne dans tranches/tc/<nom>
+# arbre.sh <nom> [commit] : met src/tranches-src au commit reçu (recu-tranches), le construit avec notre propre rustc (uni-v7) et fige la chaîne dans tranches/tc/<nom>
 R=$HOME/.cache/rustc-rapide; S=$R/src/tranches-src; W=$R/tranches; mkdir -p $W/tc; cd $R/src/rustc-1.100.1-src || exit 1; [ -d $S ] || git worktree add -q --detach $S recu-tranches
 [ -d $S/vendor ] || (git ls-files -o --exclude='/build/' --exclude='/build-*/' -z | tar --null -T - -cf - --exclude=__pycache__ 2>/dev/null) | tar -C $S -xf - 2>/dev/null
-Z=c24; [ -x $R/tc/c24/bin/cargo ] && $R/tc/c24/bin/rustc -V > /dev/null 2>&1 || Z=1.100.1; D=build-$Z  # notre propre rustc s'il est là, sinon l'officiel ; un dossier par départ
+Z=uni-v7; [ -x $R/tc/uni-v7/bin/cargo ] && $R/tc/uni-v7/bin/rustc -V > /dev/null 2>&1 || Z=1.100.1; D=build-$Z  # notre propre rustc s'il est là, sinon l'officiel ; un dossier par départ
 cd $S; git reset -q --hard ${2:-recu-tranches}; git log --oneline -1; grep -qx /$D/ $(git rev-parse --git-common-dir)/info/exclude || echo /$D/ >> $(git rev-parse --git-common-dir)/info/exclude
 cat > bootstrap.toml <<Y
 change-id = "ignore"

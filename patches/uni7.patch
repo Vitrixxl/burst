@@ -17313,11 +17313,12 @@ index 00000000..8076cb61
 +    }
 +}
 diff --git a/compiler/rustc_data_structures/src/jobserver.rs b/compiler/rustc_data_structures/src/jobserver.rs
-index 478fc063..f2758bd0 100644
+index 478fc063..41e01cd1 100644
 --- a/compiler/rustc_data_structures/src/jobserver.rs
 +++ b/compiler/rustc_data_structures/src/jobserver.rs
-@@ -1,8 +1,7 @@
+@@ -1,8 +1,8 @@
 -use std::sync::{Arc, OnceLock};
++use std::sync::atomic::{AtomicBool, Ordering};
 +use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
  
  pub use jobserver_crate::Acquired;
@@ -17326,7 +17327,7 @@ index 478fc063..f2758bd0 100644
  
  // We stick the jobserver client into a global and initialize it once, because there could be
  // multiple compiler instances in this process, and the jobserver is per-process.
-@@ -51,6 +50,20 @@ pub fn initialize(limit: usize, report: impl FnOnce(String)) {
+@@ -51,6 +51,20 @@ pub fn initialize(limit: usize, report: impl FnOnce(String)) {
      });
  }
  
@@ -17347,7 +17348,7 @@ index 478fc063..f2758bd0 100644
  /// Returns the jobserver client previously initialized by `initialize_checked`.
  ///
  /// # Assumptions about holding jobserver tokens
-@@ -82,6 +95,41 @@ struct ProxyData {
+@@ -82,6 +96,57 @@ struct ProxyData {
      /// If the proxy releases a token it can immediately give it to one of these threads
      /// without going through the real jobserver.
      pending: u16,
@@ -17369,6 +17370,17 @@ index 478fc063..f2758bd0 100644
 +/// The proxy of each compiler instance in this process.
 +static PROXIES: Mutex<Vec<Weak<Proxy>>> = Mutex::new(Vec::new());
 +
++/// Whether [`stop_taking_tokens`] has been called.
++static IS_STOPPED: AtomicBool = AtomicBool::new(false);
++
++/// The same as [`give_back_tokens`], for a process that has been told to stop: it can be so early that there is no proxy yet, and those
++/// that come later must not take anything either.
++pub fn stop_taking_tokens() {
++    // Before the lock of the proxies: a new one that is not there when they are looked at sees this.
++    IS_STOPPED.store(true, Ordering::SeqCst);
++    give_back_tokens();
++}
++
 +/// Releases all the tokens but the permanent one, for a process that is about to exit in the middle of its work: the jobserver
 +/// has no other way to know, and whoever shares it would go on with fewer threads.
 +///
@@ -17376,11 +17388,16 @@ index 478fc063..f2758bd0 100644
 +pub fn give_back_tokens() {
 +    for proxy in proxies().iter().filter_map(Weak::upgrade) {
 +        let mut data = proxy.lock();
-+        if !std::mem::replace(&mut data.is_exiting, true) {
-+            for _ in 1..data.used {
-+                proxy.client.release_raw().ok();
-+            }
++        if std::mem::replace(&mut data.is_exiting, true) {
++            continue;
 +        }
++        for _ in 1..data.used {
++            proxy.client.release_raw().ok();
++        }
++        drop(data);
++        // The helper thread may have just taken a token that nobody knows of yet. Once it has ended, it has put it back.
++        let helper = proxy.helper.lock().unwrap_or_else(PoisonError::into_inner).take();
++        drop(helper);
 +    }
 +}
 +
@@ -17389,7 +17406,7 @@ index 478fc063..f2758bd0 100644
  }
  
  /// A wrapper around jobserver client used for two purposes:
-@@ -89,6 +137,10 @@ struct ProxyData {
+@@ -89,11 +154,16 @@ struct ProxyData {
  ///   cannot be accidentally released.
  /// - "Token buffering", immediately acquiring freshly released tokens if necessary,
  ///   without going through the real jobserver.
@@ -17400,16 +17417,27 @@ index 478fc063..f2758bd0 100644
  pub struct Proxy {
      /// The wrapped jobserver client.
      client: Client,
-@@ -105,7 +157,7 @@ impl Proxy {
+-    /// Helper thread associated with the wrapped client.
+-    helper: OnceLock<HelperThread>,
++    /// Helper thread associated with the wrapped client. There is none anymore in a process that is about to exit, see
++    /// [`give_back_tokens`].
++    helper: Mutex<Option<HelperThread>>,
+     /// The proxy's own data.
+     data: Mutex<ProxyData>,
+     /// Threads which are currently waiting for a token will wait on this condvar.
+@@ -105,9 +175,9 @@ impl Proxy {
          let proxy = Arc::new(Proxy {
              client: client(),
              // Assume that the main thread is actively doing work when it creates the proxy.
 -            data: Mutex::new(ProxyData { used: 1, pending: 0 }),
 +            data: Mutex::new(ProxyData { used: 1, pending: 0, granted: 0, is_exiting: false }),
              wake_pending: Condvar::new(),
-             helper: OnceLock::new(),
+-            helper: OnceLock::new(),
++            helper: Mutex::new(None),
          });
-@@ -116,13 +168,13 @@ impl Proxy {
+         let proxy_ = Arc::clone(&proxy);
+         let helper = proxy
+@@ -116,13 +186,13 @@ impl Proxy {
              .into_helper_thread(move |token| {
                  // Reminder: this callback runs when the helper acquires a token.
                  if let Ok(token) = token {
@@ -17426,13 +17454,18 @@ index 478fc063..f2758bd0 100644
                          proxy_.wake_pending.notify_one();
                      } else {
                          // The token is no longer needed, release it by dropping.
-@@ -133,13 +185,25 @@ impl Proxy {
+@@ -132,14 +202,29 @@ impl Proxy {
+                 }
              })
              .expect("failed to spawn helper thread");
-         proxy.helper.set(helper).unwrap();
+-        proxy.helper.set(helper).unwrap();
++        *proxy.helper.lock().unwrap() = Some(helper);
 +        let mut proxies = proxies();
 +        proxies.retain(|proxy| proxy.strong_count() != 0);
 +        proxies.push(Arc::downgrade(&proxy));
++        if IS_STOPPED.load(Ordering::SeqCst) {
++            proxy.lock().is_exiting = true;
++        }
 +        drop(proxies);
          proxy
      }
@@ -17453,9 +17486,14 @@ index 478fc063..f2758bd0 100644
  
          if data.used == 0 {
              // No threads are doing any active work, but we are still holding the last token.
-@@ -151,18 +215,26 @@ impl Proxy {
+@@ -149,27 +234,37 @@ impl Proxy {
+         } else {
+             // Request a token from the helper thread, this is a non-blocking operation.
              // Then wait until this or some other request succeeds.
-             self.helper.get().unwrap().request_token();
+-            self.helper.get().unwrap().request_token();
++            let helper = self.helper.lock().unwrap_or_else(PoisonError::into_inner);
++            helper.as_ref().unwrap().request_token();
++            drop(helper);
              data.pending += 1;
 -            self.wake_pending.wait(&mut data);
 +            while data.granted == 0 {
@@ -17483,6 +17521,15 @@ index 478fc063..f2758bd0 100644
              self.wake_pending.notify_one();
          } else {
              data.used -= 1;
+ 
+-            // Release the token to the wrapped jobserver, unless it's the last one in the process.
++            // Release the token to the wrapped jobserver, unless it's the last one in the process. This is done before anyone can see that
++            // it isn't used anymore: if the process exited in between, the token would be lost.
+             if data.used > 0 {
+-                drop(data);
+                 self.client.release_raw().ok();
+             }
+         }
 diff --git a/compiler/rustc_data_structures/src/lib.rs b/compiler/rustc_data_structures/src/lib.rs
 index 041763f5..d905deb8 100644
 --- a/compiler/rustc_data_structures/src/lib.rs
@@ -20184,7 +20231,7 @@ index 00000000..6c11ae99
 +    }
 +}
 diff --git a/compiler/rustc_driver_impl/src/lib.rs b/compiler/rustc_driver_impl/src/lib.rs
-index 210f04a1..fbfa5b4a 100644
+index 210f04a1..f1ec35c1 100644
 --- a/compiler/rustc_driver_impl/src/lib.rs
 +++ b/compiler/rustc_driver_impl/src/lib.rs
 @@ -40,7 +40,9 @@ use rustc_feature::find_gated_cfg;
@@ -20367,7 +20414,23 @@ index 210f04a1..fbfa5b4a 100644
  fn dump_feature_usage_metrics(tcx: TyCtxt<'_>, metrics_dir: &Path) {
      let hash = tcx.crate_hash(LOCAL_CRATE);
      let crate_name = tcx.crate_name(LOCAL_CRATE);
-@@ -1464,6 +1518,14 @@ pub fn install_ice_hook(bug_report_url: &'static str, extra_info: fn(DiagCtxtHan
+@@ -1377,10 +1431,13 @@ fn parse_crate_attrs<'a>(sess: &'a Session) -> PResult<'a, ast::AttrVec> {
+ /// Variant of `catch_fatal_errors` for the `interface::Result` return type
+ /// that also computes the exit code.
+ pub fn catch_with_exit_code<T: Termination>(f: impl FnOnce() -> T) -> ExitCode {
+-    match catch_fatal_errors(f) {
++    let code = match catch_fatal_errors(f) {
+         Ok(status) => status.report(),
+         _ => ExitCode::FAILURE,
+-    }
++    };
++    // The process is about to exit. After an error, some threads can still be working ahead, each with a token.
++    rustc_data_structures::jobserver::give_back_tokens();
++    code
+ }
+ 
+ static ICE_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+@@ -1464,6 +1521,14 @@ pub fn install_ice_hook(bug_report_url: &'static str, extra_info: fn(DiagCtxtHan
      panic::update_hook(Box::new(
          move |default_hook: &(dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static),
                info: &PanicHookInfo<'_>| {
@@ -20382,7 +20445,7 @@ index 210f04a1..fbfa5b4a 100644
              // Lock stderr to prevent interleaving of concurrent panics.
              let _guard = io::stderr().lock();
              // If the error was caused by a broken pipe then this is not a bug.
-@@ -1651,18 +1713,29 @@ pub fn init_logger_with_additional_layer<F, T>(
+@@ -1651,18 +1716,30 @@ pub fn init_logger_with_additional_layer<F, T>(
  pub fn install_ctrlc_handler() {
      #[cfg(all(not(miri), not(target_family = "wasm")))]
      ctrlc::set_handler(move || {
@@ -20401,13 +20464,14 @@ index 210f04a1..fbfa5b4a 100644
 +/// What to do between a Ctrl-C and the end of the process.
 +#[cfg(all(not(miri), not(target_family = "wasm")))]
 +fn stop_everything() {
++    // Cargo also does this to a crate that it has started for nothing, and then goes on with others. This comes first: whoever checks
++    // CTRL_C_RECEIVED can make the process exit at once, while other threads have tokens.
++    rustc_data_structures::jobserver::stop_taking_tokens();
 +    // Indicate that we have been signaled to stop, then give the rest of the compiler a bit of
 +    // time to check CTRL_C_RECEIVED and run its own shutdown logic, but after a short amount
 +    // of time exit the process. This sleep+exit ensures that even if nobody is checking
 +    // CTRL_C_RECEIVED, the compiler exits reasonably promptly.
 +    rustc_const_eval::CTRL_C_RECEIVED.store(true, Ordering::Relaxed);
-+    // Cargo also does this to a crate that it has started for nothing, and then goes on with others.
-+    rustc_data_structures::jobserver::give_back_tokens();
 +    std::thread::sleep(std::time::Duration::from_millis(100));
 +}
 +
@@ -20418,7 +20482,7 @@ index 210f04a1..fbfa5b4a 100644
      let start_time = Instant::now();
      let start_rss = get_resident_set_size();
  
-@@ -1673,6 +1746,7 @@ pub fn main() -> ExitCode {
+@@ -1673,6 +1750,7 @@ pub fn main() -> ExitCode {
      let mut callbacks = TimePassesCallbacks::default();
      install_ice_hook(DEFAULT_BUG_REPORT_URL, |_| ());
      install_ctrlc_handler();
