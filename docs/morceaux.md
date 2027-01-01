@@ -102,7 +102,8 @@ différente. Un ou deux arguments sont « optimized out » dans la version coup�
 destructeur, des vtables et des paniques qui traversent les modules. Avec `coupe.rs`, 11 jeux d'options et 3 tailles de morceaux : 66 comparaisons, 0 différence, et deux constructions toujours identiques.
 
 ## Ce qui n'est pas fait
-- Parfois, presque tous les morceaux d'une crate changent après l'import alors que peu d'unités ont changé. Cause cherchée.
+- Parfois, presque tous les morceaux d'une crate changent après l'import alors que peu d'unités ont changé (217 sur 224 pour 11 unités sur 94). **Cause** (`contenu.py`) : LLVM importe dans l'ordre des noms des unités. Une coupe bouge, 3 unités sur 62 changent de nom, et
+  l'ordre change dans presque toutes les autres. Corrigé en rangeant ce qui est importé par nom de fonction ; en cours de vérification.
 - Une autre machine que x86-64, LTO (rien n'y change).
 
 ## Les secondes
