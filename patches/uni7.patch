@@ -44286,7 +44286,7 @@ index b11c5c8d..ae25ad88 100644
                          // Pointers being unsize coerced should at least implement
                          // `CoerceUnsized`.
 diff --git a/compiler/rustc_monomorphize/src/collector.rs b/compiler/rustc_monomorphize/src/collector.rs
-index bfe3ba91..0a695860 100644
+index bfe3ba91..4e1d60b4 100644
 --- a/compiler/rustc_monomorphize/src/collector.rs
 +++ b/compiler/rustc_monomorphize/src/collector.rs
 @@ -206,21 +206,30 @@
@@ -44869,7 +44869,7 @@ index bfe3ba91..0a695860 100644
  
      if tcx
          .sess
-@@ -1955,10 +2177,181 @@ pub(crate) fn collect_crate_mono_items<'tcx>(
+@@ -1955,10 +2177,183 @@ pub(crate) fn collect_crate_mono_items<'tcx>(
          crate::offload::check_offload_kernels_instantiated(tcx, &mono_items);
      }
  
@@ -45027,7 +45027,9 @@ index bfe3ba91..0a695860 100644
 +            && !used.is_empty()
 +        {
 +            let defers = tcx.defers_codegen(LOCAL_CRATE).is_some();
-+            let used = used.iter().filter_map(|used| {
++            // There are queries in there: they must be over before `found` is locked. A query may wait for another thread, that
++            // waits for a jobserver token, that a third one has while it waits for the lock.
++            let used: Vec<_> = used.iter().filter_map(|used| {
 +                if defers && is_left_by_upstream(tcx, used.item) {
 +                    return None;
 +                }
@@ -45038,7 +45040,7 @@ index bfe3ba91..0a695860 100644
 +                    recursion,
 +                    depth: depth + 1,
 +                })
-+            });
++            }).collect();
 +            self.found.lock().extend(used);
 +            helpers.call();
 +        }

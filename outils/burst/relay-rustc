@@ -1,4 +1,8 @@
 #!/bin/sh
 # A program rather than a link: `sccache` looks for the libraries of rustc next to the path it is given. It comes with each version,
 # so that its date changes with it: this is how `sccache` and Cargo know that the compiler is not the same.
+#
+# burst 9 could wait forever in the `--release` builds with LTO, where a crate leaves its functions to the program: two threads of
+# the front end waited for each other. These get a single one.
+case " $* " in *defer-codegen*) export RUSTC_JOBS_FRONTEND=1;; esac
 exec "$(dirname "$(readlink -f "$0")")/../toolchain/bin/rustc" "$@"

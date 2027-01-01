@@ -4,7 +4,7 @@
 
 ## En bref
 - `patches/uni.patch` est la source exacte de la version publiée, un seul correctif sur les sources officielles ; `patches/uni7.patch`, celle de la suivante, en cours. Les autres séries de `patches/` sont des étapes, gardées pour comprendre.
-- **Version installable : burst 9**, la chaîne `uni-v9` (`351cb6de`), publiée sur GitHub. `uni-v8` ne doit pas être installée : ses défauts d'affichage sont décrits plus bas.
+- **Version installable : burst 9.1**, la chaîne `uni-v9` (`351cb6de`), publiée sur GitHub. **burst 9 pouvait se bloquer pour toujours** en `--release` avec LTO (6 builds sur 85 d'un petit projet d'essai) : une aide de la collecte lançait des requêtes en tenant un verrou. 9.1 est le même compilateur ; son relais impose un seul fil du frontal aux crates compilées avec `-Zdefer-codegen` (138 builds, 0 blocage). La vraie correction (`2960d0c4`) est pour burst 10. `uni-v8` ne doit pas être installée : ses défauts d'affichage sont décrits plus bas.
 - Ne pas installer non plus celles d'avant `uni-v6`, `uni-v3` comprise : elles peuvent produire des programmes faux (voir « Cranelift comparé à LLVM »).
 - `outils/burst/` : la commande `burst`, l’archive de chaque version et son essai (voir « Installer et mettre à jour »). `outils/bascule.sh` fait la même chose pour une chaîne de travail, sans archive.
 - `outils/reconstruit.sh <nom>` construit l'état courant, `outils/suites.sh <nom> <ui|inc|cargo|unit>` passe une suite officielle.
