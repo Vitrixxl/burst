@@ -9214,6 +9214,47 @@ index 655a79e3..80e4e356 100644
      ) -> Option<&'static mut ThinLTOData>;
      pub(crate) fn LLVMRustPrepareThinLTORename(
          Data: &ThinLTOData,
+diff --git a/compiler/rustc_codegen_llvm/src/mono_item.rs b/compiler/rustc_codegen_llvm/src/mono_item.rs
+index a2562455..fc0c70c7 100644
+--- a/compiler/rustc_codegen_llvm/src/mono_item.rs
++++ b/compiler/rustc_codegen_llvm/src/mono_item.rs
+@@ -7,7 +7,7 @@ use rustc_hir::attrs::Linkage;
+ use rustc_hir::def::DefKind;
+ use rustc_hir::def_id::{DefId, LOCAL_CRATE};
+ use rustc_middle::middle::codegen_fn_attrs::CodegenFnAttrs;
+-use rustc_middle::mono::Visibility;
++use rustc_middle::mono::{MonoItem, Visibility};
+ use rustc_middle::ty::layout::{FnAbiOf, HasTypingEnv, LayoutOf};
+ use rustc_middle::ty::{self, Instance, Ty, TypeVisitableExt};
+ use rustc_span::bug;
+@@ -21,7 +21,10 @@ use crate::builder::Builder;
+ use crate::context::CodegenCx;
+ use crate::diagnostics::SymbolAlreadyDefined;
+ use crate::type_of::LayoutLlvmExt;
+-use crate::{base, llvm};
++use crate::{attributes, base, llvm};
++
++/// For more users, a copy for each of them is more code than what it's worth.
++const MAX_SINGLE_USERS: u32 = 4;
+ 
+ impl<'tcx> PreDefineCodegenMethods<'tcx> for CodegenCx<'_, 'tcx> {
+     fn predefine_static(
+@@ -71,6 +74,15 @@ impl<'tcx> PreDefineCodegenMethods<'tcx> for CodegenCx<'_, 'tcx> {
+             self.predefine_without_aliases(instance, &attrs, linkage, visibility, symbol_name);
+         self.add_function_aliases(instance, lldecl, &attrs, &attrs.foreign_item_symbol_aliases);
+ 
++        // See `copyFunctionsWithFewCallers`.
++        if let Some(data) = self.codegen_unit.items().get(&MonoItem::Fn(instance))
++            && (2..=MAX_SINGLE_USERS).contains(&data.single_users)
++        {
++            let users = data.single_users.to_string();
++            let attr = llvm::CreateAttrStringValue(self.llcx, "rustc-single-users", &users);
++            attributes::apply_to_llfn(lldecl, llvm::AttributePlace::Function, &[attr]);
++        }
++
+         self.instances.borrow_mut().insert(instance, lldecl);
+     }
+ }
 diff --git a/compiler/rustc_codegen_ssa/src/back/cache.rs b/compiler/rustc_codegen_ssa/src/back/cache.rs
 new file mode 100644
 index 00000000..5bb917b8
@@ -18652,10 +18693,10 @@ index 767f714a..b5dc8313 100644
  }
 diff --git a/compiler/rustc_driver_impl/src/image.rs b/compiler/rustc_driver_impl/src/image.rs
 new file mode 100644
-index 00000000..2fd31b26
+index 00000000..6c11ae99
 --- /dev/null
 +++ b/compiler/rustc_driver_impl/src/image.rs
-@@ -0,0 +1,1482 @@
+@@ -0,0 +1,1486 @@
 +//! Writes this process to a file, and has another process become what it was.
 +//!
 +//! [`freeze`] is like `fork`: it returns once in the process that calls it, and once more in each process that calls [`thaw`] on the
@@ -18918,7 +18959,10 @@ index 00000000..2fd31b26
 +    inode: u64,
 +    size: u64,
 +    modified: [i64; 2],
++    /// Even if someone puts the previous date back, this one tells it. But it is also that of the last link to the file, and there is a
++    /// new one each time that a program is linked with it for the first time, see `raccord` in `rustc_codegen_ssa`.
 +    changed: [i64; 2],
++    links: u64,
 +    path_len: usize,
 +}
 +
@@ -19703,6 +19747,7 @@ index 00000000..2fd31b26
 +        size: status.st_size as u64,
 +        modified: [status.st_mtime, status.st_mtime_nsec],
 +        changed: [status.st_ctime, status.st_ctime_nsec],
++        links: status.st_nlink as u64,
 +        path_len: path.len(),
 +    })
 +}
@@ -19904,7 +19949,7 @@ index 00000000..2fd31b26
 +            let now = file.metadata()?;
 +            if (now.dev(), now.ino(), now.size()) != (expected.device, expected.inode, expected.size)
 +                || [now.mtime(), now.mtime_nsec()] != expected.modified
-+                || [now.ctime(), now.ctime_nsec()] != expected.changed
++                || [now.ctime(), now.ctime_nsec()] != expected.changed && now.nlink() == expected.links
 +            {
 +                return Err(Refusal("a mapped file is not the same anymore"));
 +            }
@@ -25291,10 +25336,10 @@ index 759297bc..faf566e3 100644
              compiled_modules,
 diff --git a/compiler/rustc_interface/src/resident.rs b/compiler/rustc_interface/src/resident.rs
 new file mode 100644
-index 00000000..c7f865e3
+index 00000000..425712ce
 --- /dev/null
 +++ b/compiler/rustc_interface/src/resident.rs
-@@ -0,0 +1,1964 @@
+@@ -0,0 +1,1987 @@
 +//! A compiler that stays there once it knows a crate, and that only looks at what has changed the next time.
 +//!
 +//! When a crate is compiled again after a change, most of what `rustc` does before it gets to the queries is the same thing
@@ -25554,20 +25599,37 @@ index 00000000..c7f865e3
 +    }
 +}
 +
-+/// The date and the size of a file, then what changes even if someone puts the same date again: its number and the date of its last
-+/// change of any kind.
-+type Stamp = (SystemTime, u64, [i64; 3]);
++/// What tells whether a file is the same as before.
++#[derive(Clone, Copy)]
++struct Stamp {
++    modified: SystemTime,
++    size: u64,
++    inode: u64,
++    /// The date of its last change of any kind, that tells it even if someone puts the previous date back.
++    changed: [i64; 2],
++    /// How many links there are to it. A new link changes the other date, and nothing else: there is one each time that a program is
++    /// linked with a library for the first time, see `raccord` in `rustc_codegen_ssa`.
++    links: u64,
++}
 +
-+fn stamp(path: &PathBuf) -> Option<Stamp> {
-+    let metadata = std::fs::metadata(path).ok()?;
-+    #[cfg(unix)]
-+    let identity = {
-+        use std::os::unix::fs::MetadataExt;
-+        [metadata.ino() as i64, metadata.ctime(), metadata.ctime_nsec()]
-+    };
-+    #[cfg(not(unix))]
-+    let identity = [0; 3];
-+    Some((metadata.modified().ok()?, metadata.len(), identity))
++impl Stamp {
++    fn new(path: &Path) -> Option<Stamp> {
++        let metadata = std::fs::metadata(path).ok()?;
++        let (modified, size) = (metadata.modified().ok()?, metadata.len());
++        #[cfg(unix)]
++        let (inode, changed, links) = {
++            use std::os::unix::fs::MetadataExt;
++            (metadata.ino(), [metadata.ctime(), metadata.ctime_nsec()], metadata.nlink())
++        };
++        #[cfg(not(unix))]
++        let (inode, changed, links) = (0, [0; 2], 0);
++        Some(Stamp { modified, size, inode, changed, links })
++    }
++
++    fn is_same(&self, now: &Stamp) -> bool {
++        (self.modified, self.size, self.inode) == (now.modified, now.size, now.inode)
++            && (self.changed == now.changed || self.links != now.links)
++    }
 +}
 +
 +/// The index of the last body that starts at `pos` or before, if `pos` is in it.
@@ -26109,10 +26171,10 @@ index 00000000..c7f865e3
 +        say("something has been said that cannot be repeated");
 +        return Possible::NotNow;
 +    };
-+    let files: Vec<_> = files.into_iter().map(|path| (stamp(&path), path)).collect();
++    let files: Vec<_> = files.into_iter().map(|path| (Stamp::new(&path), path)).collect();
 +    // Something may have been written since it has been read.
 +    let started = *STARTED.get().unwrap();
-+    if !files.iter().all(|(stamp, _)| stamp.is_some_and(|(date, ..)| date < started)) {
++    if !files.iter().all(|(stamp, _)| stamp.is_some_and(|stamp| stamp.modified < started)) {
 +        say("a dependency has just been written");
 +        return Possible::NotNow;
 +    }
@@ -26219,7 +26281,13 @@ index 00000000..c7f865e3
 +    let sess = tcx.sess;
 +    let messages = MESSAGES.load(Ordering::Relaxed);
 +    for (path, date) in &state.files {
-+        if stamp(path) != *date {
++        let is_same = match (date, Stamp::new(path)) {
++            (Some(date), Some(now)) => date.is_same(&now),
++            (None, None) => true,
++            _ => false,
++        };
++        if !is_same {
++            say(&format!("about {}", path.display()));
 +            give_up("a file that is not a source has changed");
 +        }
 +    }
@@ -27613,7 +27681,7 @@ index d55ea555..08b556e3 100644
                  sess.dcx().has_errors().is_some(),
                  "failed to process buffered lint here (dummy = {})",
 diff --git a/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp b/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
-index beb63ad6..a731c150 100644
+index beb63ad6..daa6aed6 100644
 --- a/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
 +++ b/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
 @@ -9,6 +9,7 @@
@@ -27632,7 +27700,15 @@ index beb63ad6..a731c150 100644
  #include "llvm/Support/TimeProfiler.h"
  #include "llvm/Support/VirtualFileSystem.h"
  #include "llvm/Target/TargetMachine.h"
-@@ -629,9 +631,45 @@ void LLVMSelfProfileInitializeCallbacks(
+@@ -53,6 +55,7 @@
+ #include "llvm/Transforms/Utils/AssignGUID.h"
+ #endif
+ #include "llvm/Transforms/Utils/CanonicalizeAliases.h"
++#include "llvm/Transforms/Utils/Cloning.h"
+ #include "llvm/Transforms/Utils/FunctionImportUtils.h"
+ #include "llvm/Transforms/Utils/NameAnonGlobals.h"
+ #include <set>
+@@ -629,9 +632,45 @@ void LLVMSelfProfileInitializeCallbacks(
    });
  }
  
@@ -27678,7 +27754,68 @@ index beb63ad6..a731c150 100644
    PreLinkFatLTO,
    ThinLTO,
    FatLTO,
-@@ -980,10 +1018,26 @@ extern "C" LLVMRustResult LLVMRustOptimize(
+@@ -682,6 +721,52 @@ static void forceFullLTOSummary(Module *M) {
+   M->addModuleFlag(Module::Error, "ThinLTO", Zero);
+ }
+ 
++// Gives a copy of some functions to each of their callers.
++//
++// A function that has a single caller, and that is not visible from outside of
++// the module, is always inlined. When rustc puts several of its modules in the
++// same unit, functions that they use lose this, because there is only one copy
++// of them in a unit. `rustc-single-users` is the number of these modules, if
++// the function had a single user in each of them.
++static void copyFunctionsWithFewCallers(Module &M) {
++  constexpr StringRef Name = "rustc-single-users";
++
++  // A function comes after its callers, because it can have one more each time
++  // that one of them is copied.
++  SmallVector<Function *> Order;
++  DenseSet<Function *> Seen;
++  auto Visit = [&](auto &&Visit, Function *F) -> void {
++    if (!F->hasFnAttribute(Name) || !Seen.insert(F).second)
++      return;
++    for (User *U : F->users())
++      if (auto *Call = dyn_cast<CallBase>(U))
++        Visit(Visit, Call->getFunction());
++    Order.push_back(F);
++  };
++  for (Function &F : M)
++    if (!F.isDeclaration() && F.hasLocalLinkage())
++      Visit(Visit, &F);
++
++  for (Function *F : Order) {
++    unsigned Users = 0;
++    F->getFnAttribute(Name).getValueAsString().getAsInteger(10, Users);
++    F->removeFnAttr(Name);
++    SmallVector<CallBase *> Calls;
++    bool OnlyCalls = true;
++    for (Use &U : F->uses()) {
++      auto *Call = dyn_cast<CallBase>(U.getUser());
++      OnlyCalls &= Call && Call->isCallee(&U) && Call->getFunction() != F;
++      Calls.push_back(Call);
++    }
++    if (!OnlyCalls || Calls.size() != Users)
++      continue;
++    for (CallBase *Call : drop_begin(Calls)) {
++      ValueToValueMapTy Values;
++      Call->setCalledFunction(CloneFunction(F, Values));
++    }
++  }
++}
++
+ extern "C" LLVMRustResult LLVMRustOptimize(
+     LLVMModuleRef ModuleRef, LLVMTargetMachineRef TMRef,
+     LLVMRustPassBuilderOptLevel OptLevelRust, LLVMRustOptStage OptStage,
+@@ -702,6 +787,7 @@ extern "C" LLVMRustResult LLVMRustOptimize(
+     const char *ExtraPasses, size_t ExtraPassesLen, const char *LLVMPlugins,
+     size_t LLVMPluginsLen) {
+   Module *TheModule = unwrap(ModuleRef);
++  copyFunctionsWithFewCallers(*TheModule);
+   TargetMachine *TM = unwrap(TMRef);
+   OptimizationLevel OptLevel = fromRust(OptLevelRust);
+ 
+@@ -980,10 +1066,26 @@ extern "C" LLVMRustResult LLVMRustOptimize(
            }
            break;
          case LLVMRustOptStage::PreLinkThinLTO:
@@ -27706,7 +27843,7 @@ index beb63ad6..a731c150 100644
          case LLVMRustOptStage::ThinLTO:
            // FIXME: Does it make sense to pass the ModuleSummaryIndex?
            // It only seems to be needed for C++ specific optimizations.
-@@ -1330,12 +1384,36 @@ static const GlobalValueSummary *getFirstDefinitionForLinker(
+@@ -1330,12 +1432,36 @@ static const GlobalValueSummary *getFirstDefinitionForLinker(
    return FirstDefForLinker->get();
  }
  
@@ -27744,7 +27881,7 @@ index beb63ad6..a731c150 100644
    auto Ret = std::make_unique<LLVMRustThinLTOData>();
  
    // Load each module's summary and merge it into one combined index
-@@ -1587,6 +1665,42 @@ extern "C" LLVMRustBuffer *LLVMRustModuleSerialize(LLVMModuleRef M,
+@@ -1587,6 +1713,42 @@ extern "C" LLVMRustBuffer *LLVMRustModuleSerialize(LLVMModuleRef M,
    return Ret.release();
  }
  
@@ -38346,7 +38483,7 @@ index 10aa9532..ca019d67 100644
      /// called on the same static before.
      pub fn reserve_and_set_static_alloc(self, static_id: DefId) -> AllocId {
 diff --git a/compiler/rustc_middle/src/mono.rs b/compiler/rustc_middle/src/mono.rs
-index a54ca4fa..c72542d9 100644
+index a54ca4fa..adc4f564 100644
 --- a/compiler/rustc_middle/src/mono.rs
 +++ b/compiler/rustc_middle/src/mono.rs
 @@ -14,6 +14,7 @@ use rustc_hashes::Hash128;
@@ -38391,9 +38528,8 @@ index a54ca4fa..c72542d9 100644
 +    /// When there is a second unit, the first one has to go through the assembler too. If that has something to say, the
 +    /// second one is what should be compiled instead, to know what this crate would have had to say.
 +    pub units_to_check: &'tcx [CodegenUnit<'tcx>],
- }
- 
--#[derive(Debug, StableHash)]
++}
++
 +impl<'tcx, D: TyDecoder<'tcx>> Decodable<D> for MonoItemPartitions<'tcx> {
 +    fn decode(decoder: &mut D) -> Self {
 +        let codegen_units: Vec<CodegenUnit<'tcx>> = Decodable::decode(decoder);
@@ -38406,8 +38542,9 @@ index a54ca4fa..c72542d9 100644
 +            units_to_check: arena.alloc_from_iter(units_to_check),
 +        }
 +    }
-+}
-+
+ }
+ 
+-#[derive(Debug, StableHash)]
 +#[derive(Debug, StableHash, TyEncodable, TyDecodable)]
  pub struct CodegenUnit<'tcx> {
      /// A name for this CGU. Incremental compilation requires that
@@ -38429,7 +38566,19 @@ index a54ca4fa..c72542d9 100644
  pub struct MonoItemData {
      /// A cached copy of the result of `MonoItem::instantiation_mode`, where
      /// `GloballyShared` maps to `false` and `LocalCopy` maps to `true`.
-@@ -414,6 +449,7 @@ impl<'tcx> CodegenUnit<'tcx> {
+@@ -374,6 +409,11 @@ pub struct MonoItemData {
+ 
+     /// A cached copy of the result of `MonoItem::size_estimate`.
+     pub size_estimate: usize,
++
++    /// For an inlined function, how many modules of this unit use it, if only one of the items that are not inlined does in each of
++    /// them. 0 otherwise. In a unit of its own, each of these modules would have its own copy, with a single caller, and LLVM always
++    /// inlines that.
++    pub single_users: u32,
+ }
+ 
+ /// Specifies the symbol visibility with regards to dynamic linking.
+@@ -414,6 +454,7 @@ impl<'tcx> CodegenUnit<'tcx> {
              items: Default::default(),
              size_estimate: 0,
              primary: false,
@@ -38437,7 +38586,7 @@ index a54ca4fa..c72542d9 100644
              is_code_coverage_dead_code_cgu: false,
          }
      }
-@@ -426,6 +462,14 @@ impl<'tcx> CodegenUnit<'tcx> {
+@@ -426,6 +467,14 @@ impl<'tcx> CodegenUnit<'tcx> {
          self.name = name;
      }
  
@@ -38452,7 +38601,7 @@ index a54ca4fa..c72542d9 100644
      pub fn is_primary(&self) -> bool {
          self.primary
      }
-@@ -708,7 +752,7 @@ impl<'tcx> CodegenUnitNameBuilder<'tcx> {
+@@ -708,7 +757,7 @@ impl<'tcx> CodegenUnitNameBuilder<'tcx> {
  }
  
  /// See module-level docs of `rustc_monomorphize::collector` on some context for "mentioned" items.
@@ -41645,10 +41794,10 @@ index bfe3ba91..d388fd76 100644
  }
 diff --git a/compiler/rustc_monomorphize/src/deferred.rs b/compiler/rustc_monomorphize/src/deferred.rs
 new file mode 100644
-index 00000000..363e9dec
+index 00000000..77defab5
 --- /dev/null
 +++ b/compiler/rustc_monomorphize/src/deferred.rs
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,350 @@
 +//! The errors of the functions that this crate leaves to those that use it (`-Zdefer-codegen`).
 +//!
 +//! Most of them are found by [`collect_deferred_items`]. A few only show up when the code is generated: a type that is too big,
@@ -41743,6 +41892,7 @@ index 00000000..363e9dec
 +            linkage: linkage(inlined),
 +            visibility: Visibility::Default,
 +            size_estimate: item.size_estimate(tcx),
++            single_users: 0,
 +        };
 +        unit.items_mut().insert(item, data);
 +    }
@@ -42034,7 +42184,7 @@ index 3d925baa..192c70f0 100644
      for (bb, data) in traversal::mono_reachable(body, tcx, instance) {
          visitor.visit_basic_block_data(bb, data)
 diff --git a/compiler/rustc_monomorphize/src/partitioning.rs b/compiler/rustc_monomorphize/src/partitioning.rs
-index 43ce9634..39d27cba 100644
+index 43ce9634..2e11685e 100644
 --- a/compiler/rustc_monomorphize/src/partitioning.rs
 +++ b/compiler/rustc_monomorphize/src/partitioning.rs
 @@ -92,21 +92,25 @@
@@ -42393,7 +42543,7 @@ index 43ce9634..39d27cba 100644
  where
      I: Iterator<Item = MonoItem<'tcx>>,
  {
-@@ -216,31 +497,59 @@ where
+@@ -216,31 +497,60 @@ where
      let cgu_name_builder = &mut CodegenUnitNameBuilder::new(cx.tcx);
      let cgu_name_cache = &mut UnordMap::default();
  
@@ -42425,6 +42575,7 @@ index 43ce9634..39d27cba 100644
          }
 +    }
 +    let mut reachable_inlined_items = FxIndexSet::default();
++    let counts_users = !by_crate && is_divided_by_name(cx.tcx);
  
 -        let characteristic_def_id = characteristic_def_id_of_mono_item(cx.tcx, mono_item);
 -        let is_volatile = is_incremental_build && mono_item.is_generic_fn();
@@ -42470,7 +42621,18 @@ index 43ce9634..39d27cba 100644
  
          let mut can_be_internalized = true;
          let (linkage, visibility) = mono_item_linkage_and_visibility(
-@@ -263,13 +572,12 @@ where
+@@ -256,27 +566,32 @@ where
+         }
+         let size_estimate = mono_item.size_estimate(cx.tcx);
+ 
+-        cgu.items_mut()
+-            .insert(mono_item, MonoItemData { inlined: false, linkage, visibility, size_estimate });
++        cgu.items_mut().insert(
++            mono_item,
++            MonoItemData { inlined: false, linkage, visibility, size_estimate, single_users: 0 },
++        );
+ 
+         // Get all inlined items that are reachable from `mono_item` without
          // going via another root item. This includes drop-glue, functions from
          // external crates, and local functions the definition of which is
          // marked with `#[inline]`.
@@ -42484,9 +42646,26 @@ index 43ce9634..39d27cba 100644
 -        for inlined_item in reachable_inlined_items {
 +        for inlined_item in reachable_inlined_items.drain(..) {
              // This is a CGU-private copy.
-             cgu.items_mut().entry(inlined_item).or_insert_with(|| MonoItemData {
-                 inlined: true,
-@@ -295,21 +603,199 @@ where
+-            cgu.items_mut().entry(inlined_item).or_insert_with(|| MonoItemData {
+-                inlined: true,
+-                linkage: Linkage::Internal,
+-                visibility: Visibility::Default,
+-                size_estimate: inlined_item.size_estimate(cx.tcx),
+-            });
++            cgu.items_mut()
++                .entry(inlined_item)
++                .and_modify(|data| data.single_users = 0)
++                .or_insert_with(|| MonoItemData {
++                    inlined: true,
++                    linkage: Linkage::Internal,
++                    visibility: Visibility::Default,
++                    size_estimate: inlined_item.size_estimate(cx.tcx),
++                    single_users: u32::from(counts_users),
++                });
+         }
+     }
+ 
+@@ -295,21 +610,205 @@ where
          cgu.compute_size_estimate();
      }
  
@@ -42506,15 +42685,15 @@ index 43ce9634..39d27cba 100644
 +    } else {
 +        UnordMap::default()
 +    };
++
++    PlacedMonoItems { paths, codegen_units, internalization_candidates }
++}
  
 -    fn get_reachable_inlined_items<'tcx>(
 -        tcx: TyCtxt<'tcx>,
 -        item: MonoItem<'tcx>,
 -        usage_map: &UsageMap<'tcx>,
 -        visited: &mut FxIndexSet<MonoItem<'tcx>>,
-+    PlacedMonoItems { paths, codegen_units, internalization_candidates }
-+}
-+
 +/// Whether the modules of the crate are put together by [`divide_by_name`].
 +fn is_divided_by_name(tcx: TyCtxt<'_>) -> bool {
 +    tcx.sess.module_cache_dir().is_some()
@@ -42557,8 +42736,6 @@ index 43ce9634..39d27cba 100644
 -            let is_new = visited.insert(inlined_item);
 -            if is_new {
 -                get_reachable_inlined_items(tcx, inlined_item, usage_map, visited);
--            }
--        });
 +        if modules.is_empty() {
 +            return;
 +        }
@@ -42630,13 +42807,20 @@ index 43ce9634..39d27cba 100644
 +    while result.len() > max {
 +        let last = result.pop().unwrap();
 +        result.last_mut().unwrap().extend(last);
-     }
++    }
 +
 +    codegen_units.extend(result.into_iter().filter_map(|part| {
 +        let mut modules = part.into_iter();
 +        let mut unit = modules.next()?.unit;
 +        for mut module in modules {
-+            unit.items_mut().append(module.unit.items_mut());
++            for (item, mut data) in module.unit.items_mut().drain(..) {
++                if let Some(other) = unit.items().get(&item) {
++                    let both = [other.single_users, data.single_users];
++                    data.single_users = if both.contains(&0) { 0 } else { both.iter().sum() };
++                }
++                unit.items_mut().insert(item, data);
+             }
+-        });
 +        }
 +        unit.compute_size_estimate();
 +        Some(unit)
@@ -42680,7 +42864,7 @@ index 43ce9634..39d27cba 100644
 +            LOCAL_CRATE,
 +            Either::Right(name.as_str()),
 +        )));
-+    }
+     }
 +    codegen_units.sort_by(|a, b| a.name().as_str().cmp(b.name().as_str()));
 +}
 +
@@ -42698,7 +42882,7 @@ index 43ce9634..39d27cba 100644
  }
  
  // This function requires the CGUs to be sorted by name on input, and ensures
-@@ -327,6 +813,12 @@ fn merge_codegen_units<'tcx>(
+@@ -327,6 +826,12 @@ fn merge_codegen_units<'tcx>(
      let mut cgu_contents: UnordMap<Symbol, Vec<Symbol>> =
          codegen_units.iter().map(|cgu| (cgu.name(), vec![cgu.name()])).collect();
  
@@ -42711,7 +42895,7 @@ index 43ce9634..39d27cba 100644
      // If N is the maximum number of CGUs, and the CGUs are sorted from largest
      // to smallest, we repeatedly find which CGU in codegen_units[N..] has the
      // greatest overlap of inlined items with codegen_units[N-1], merge that
-@@ -417,8 +909,6 @@ fn merge_codegen_units<'tcx>(
+@@ -417,8 +922,6 @@ fn merge_codegen_units<'tcx>(
          // Don't update `cgu_contents`, that's only for incremental builds.
      }
  
@@ -42720,7 +42904,7 @@ index 43ce9634..39d27cba 100644
      // Rename the newly merged CGUs.
      if cx.tcx.sess.opts.incremental.is_some() {
          // If we are doing incremental compilation, we want CGU names to
-@@ -469,47 +959,135 @@ fn merge_codegen_units<'tcx>(
+@@ -469,47 +972,135 @@ fn merge_codegen_units<'tcx>(
          // A sorted order here ensures what follows can be deterministic.
          codegen_units.sort_by(|a, b| a.name().as_str().cmp(b.name().as_str()));
      } else {
@@ -42889,7 +43073,7 @@ index 43ce9634..39d27cba 100644
  fn compute_inlined_overlap<'tcx>(cgu1: &CodegenUnit<'tcx>, cgu2: &CodegenUnit<'tcx>) -> usize {
      // Either order works. We pick the one that involves iterating over fewer
      // items.
-@@ -771,7 +1349,29 @@ fn mono_item_linkage_and_visibility<'tcx>(
+@@ -771,7 +1362,29 @@ fn mono_item_linkage_and_visibility<'tcx>(
          can_export_generics,
          always_export_generics,
      );
@@ -42920,7 +43104,7 @@ index 43ce9634..39d27cba 100644
  }
  
  type CguNameCache = UnordMap<(DefId, bool), Symbol>;
-@@ -1167,12 +1767,29 @@ where
+@@ -1167,12 +1780,29 @@ where
  }
  
  fn collect_and_partition_mono_items(tcx: TyCtxt<'_>, (): ()) -> MonoItemPartitions<'_> {
@@ -42950,7 +43134,7 @@ index 43ce9634..39d27cba 100644
      let (items, usage_map) = collector::collect_crate_mono_items(tcx, collection_strategy);
      // Perform checks that need to operate on the entire mono item graph
      target_specific_checks(tcx, &items, &usage_map);
-@@ -1270,7 +1887,14 @@ fn collect_and_partition_mono_items(tcx: TyCtxt<'_>, (): ()) -> MonoItemPartitio
+@@ -1270,7 +1900,14 @@ fn collect_and_partition_mono_items(tcx: TyCtxt<'_>, (): ()) -> MonoItemPartitio
          }
      }
  
@@ -42966,7 +43150,7 @@ index 43ce9634..39d27cba 100644
  }
  
  /// Outputs stats about instantiation counts and estimated size, per `MonoItem`'s
-@@ -1357,15 +1981,17 @@ pub(crate) fn provide(providers: &mut Providers) {
+@@ -1357,15 +1994,17 @@ pub(crate) fn provide(providers: &mut Providers) {
          |tcx, def_id| tcx.collect_and_partition_mono_items(()).all_mono_items.contains(&def_id);
  
      providers.queries.codegen_unit = |tcx, name| {
@@ -42986,7 +43170,7 @@ index 43ce9634..39d27cba 100644
              // "Normal" functions size estimate: the number of
              // statements, plus one for the terminator.
              InstanceKind::Item(..)
-@@ -1390,7 +2016,10 @@ pub(crate) fn provide(providers: &mut Providers) {
+@@ -1390,7 +2029,10 @@ pub(crate) fn provide(providers: &mut Providers) {
              }
              // Other compiler-generated shims size estimate: 1
              _ => 1,
@@ -43408,16 +43592,16 @@ index d59ef93e..9ac757ec 100644
      pub fn parse_block_tail(
 diff --git a/compiler/rustc_parse/src/pieces.rs b/compiler/rustc_parse/src/pieces.rs
 new file mode 100644
-index 00000000..15698f82
+index 00000000..f7bd740b
 --- /dev/null
 +++ b/compiler/rustc_parse/src/pieces.rs
-@@ -0,0 +1,528 @@
+@@ -0,0 +1,543 @@
 +//! Cuts a file into the items that it is made of, without parsing it, and finds out what has happened to them between two versions,
 +//! for [`rustc_span::padding`].
 +//!
 +//! What this says about a text is only about its tokens. Whoever uses it has to check that there are items where it says so.
 +
-+use rustc_data_structures::fx::FxHashMap;
++use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 +use rustc_lexer::{DocStyle, FrontmatterAllowed, TokenKind, tokenize};
 +use rustc_span::padding::{BodyRange, Pad, Padding, Room, can_start_with_room};
 +
@@ -43761,6 +43945,9 @@ index 00000000..15698f82
 +    }
 +    let bodies = crate::bodies::find_bodies(text);
 +    let pieces = cut(text, &bodies)?;
++    if has_item_before_inner(&pieces) {
++        return None;
++    }
 +    let mut known = FxHashMap::default();
 +    let old_keys = keys(&mut known, &old.text, old_pieces, &old.bodies);
 +    let kept = align(&old_keys, &keys(&mut known, text, &pieces, &bodies))?;
@@ -43804,6 +43991,18 @@ index 00000000..15698f82
 +    let replaced = find_replaced(&old.text, old_pieces, text, &pieces, &kept);
 +    let padding = Padding { text: text.to_owned(), bodies, pads, has_pieces: true };
 +    Some(Changes { padding, pieces, kept, replaced })
++}
++
++/// Whether an attribute of what some items are in comes after one of them, which is an error.
++fn has_item_before_inner(pieces: &[Piece]) -> bool {
++    let mut with_items = FxHashSet::default();
++    pieces.iter().any(|piece| {
++        if piece.kind == PieceKind::Inner {
++            return with_items.contains(&piece.parent);
++        }
++        with_items.insert(piece.parent);
++        false
++    })
 +}
 +
 +fn find_replaced(
