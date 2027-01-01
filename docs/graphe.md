@@ -61,6 +61,24 @@ le même dossier, par exemple deux Cargo qui partagent un `target` sans verrou c
 - **Disque**, cache compressé seul → avec le graphe : `just` 11 → 67 Mo, `hub` 156 → 451, grosse crate 99 → 590. Avant la compression, le cache seul prenait 24, 417 et 192 Mo.
 
 ## Vérifié
+### La version réunie avec burst 11 (`g31`, branche `release-graphe-11`, 1er janvier 2027 au soir)
+| Essai | Résultat |
+|---|---|
+| `tests/ui` avec `-O` à travers le graphe, deux passages ; au second, chaque résultat repris est recalculé et comparé | 21 996 passés, 135 échecs, tous connus ; 13 708 unités reprises |
+| `corpus.py --mode release-graphe` : chaque fichier comme Cargo le compile, deux fois | 20 366 fichiers, 4 différences de plus que `c42`, aucune due à un défaut du graphe : un cycle et un ordre connus, deux lignes brutes de LLVM qui disparaissent avec ou sans graphe |
+| `historique.py`, grosse crate, modifications au hasard | 5 étapes, 413 unités reprises, 0 écart |
+| `g-perdus.py` : chaque fichier d'une session effacé, coupé ou abîmé, puis une dépendance qui change | moitié des cas : 328 en debug et 430 en `--release`, 0 programme faux, 0 échec |
+| `g-reglages.py`, `g-modules.py` : nombre d'unités changé, dossier du graphe impossible à faire, une crate qui passe d'une unité à plusieurs | 0 écart |
+| Relecture neuve : gestes au hasard, et ses essais visés des cinq défauts | 0 écart, sauf un essai qui coupait le fichier livré par son lien dur |
+
+Sur la version juste avant la réunion (`g29`) : 967 compilations par `g-blocage.py` sans un blocage, 60 bits changés, 12 tours de conflits, 216 colonnes, 80 fichiers perdus avec avertissement : 0 écart.
+
+**Ce que la relecture a trouvé, corrigé** : un programme périmé sans message quand `interface-uses` manquait (en debug aussi, dans burst 9 et 10) ; une session ne sert maintenant que si tous ses fichiers sont là. Le nombre d'unités demandé
+n'était pas suivi. Un build échouait si le dossier du graphe ne pouvait pas être fait. Les lignes du `main` de `cargo test`, et deux éléments au même endroit du source.
+
+**Limites** : un bit changé dans `metadata.rmeta` n'est pas vu, seule sa taille est vérifiée. Une macro d'assembleur qui fabrique le nom `.incbin` en deux morceaux rend l'ancien contenu : c'est le cache des unités, pas le graphe.
+
+### Avant la réunion
 Versions : `g18`, puis `g19` qui n'y ajoute que le graphe jamais sans ses résultats, puis `g20`, réunie avec `uni7` 2e975384. Toute la série est repassée sur `g20`, en plus court, sans écart, sauf les fichiers abîmés (`g19`).
 
 | Essai (`outils/release`, `essais/release`) | Résultat |
