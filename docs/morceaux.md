@@ -78,9 +78,23 @@ constantes égales et dit lui-même que ce n'est pas garanti. 11 264 unités cou
 Autres contrôles : `essais/morceaux/coupe.sh` (8 sur 8 : même sortie, mêmes paniques, même programme d'une construction à l'autre) ; `positions.py` coupé au plus fin : messages, piles d'appels et octets identiques avec ou sans cache.
 La liste des lignes de débogage a parfois quelques entrées de plus ou de moins qu'avec les vraies lignes (4 sur 12 174), mais **aucune ligne n'est d'un seul côté** (`ecart.sh`) : la coupe recopie une fonction une fois de plus ou de moins.
 
+## Même programme qu'à froid, un vrai débogueur, des sections à soi
+**À l'octet près, sur de vrais commits** (`outils/secondes/octets.py`) : après chaque commit, le build avec le cache rempli par les commits d'avant, puis toutes les crates du projet recompilées au même endroit, cache vide. Programmes et
+`.rlib` comparés. L'essai échoue si rien n'est repris.
+
+| | Commits | Fichiers différents | Unités et morceaux repris |
+|---|---|---|---|
+| `just` | 10 | **0** | 1 376 |
+
+**`gdb`** (`essais/morceaux/gdb/compare.py`) : le même programme, sans coupe puis coupé au plus fin, 5 jeux d'options (`-O`, 4 et 16 unités, `opt-level` 1 et `s`, pointeurs de pile gardés). Mêmes points d'arrêt, mêmes piles, 466 valeurs comparées, aucune
+différente. Un ou deux arguments sont « optimized out » dans la version coupée et pas dans l'autre. Un défaut d'affichage trouvé, puis corrigé : une statique entièrement calculée à la compilation donnait « No symbol » au lieu de « optimized out ».
+
+**Ce que des morceaux se partagent** (`partage.rs`, lancé par `programmes.sh`) : 12 modules avec `#[link_section]`, `#[used]`, des constructeurs dans `.init_array`, des statiques qui se citent en rond, des adresses comparées, des `thread_local!` avec
+destructeur, des vtables et des paniques qui traversent les modules. Avec `coupe.rs`, 11 jeux d'options et 3 tailles de morceaux : 66 comparaisons, 0 différence, et deux constructions toujours identiques.
+
 ## Ce qui n'est pas fait
 - La grosse crate à froid : trouver le nombre d'unités qui coûte moins sans perdre le gain.
-- Un vrai débogueur, une autre machine que x86-64, LTO (rien n'y change).
+- Une autre machine que x86-64, LTO (rien n'y change).
 
 ## Les secondes
 `archlinux` seule, 6 fils, vrais commits, 1er janvier de 3 h 36 à 4 h 10. La référence est la même chaîne avec `RUSTC_SIZE_OF_PARTS=0`, qui se comporte comme `uni7`, mesurée juste avant. Un passage de chaque.
