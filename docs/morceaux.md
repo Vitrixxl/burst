@@ -79,6 +79,9 @@ constantes égales et dit lui-même que ce n'est pas garanti. 11 264 unités cou
 Autres contrôles : `essais/morceaux/coupe.sh` (8 sur 8 : même sortie, mêmes paniques, même programme d'une construction à l'autre) ; `positions.py` coupé au plus fin : messages, piles d'appels et octets identiques avec ou sans cache.
 La liste des lignes de débogage a parfois quelques entrées de plus ou de moins qu'avec les vraies lignes (4 sur 12 174), mais **aucune ligne n'est d'un seul côté** (`ecart.sh`) : la coupe recopie une fonction une fois de plus ou de moins.
 
+**Une pile différente, sans défaut** (graine 58) : LLVM réunit les fonctions au code identique, et la pile nomme alors l'une pour l'autre. rustc officiel le fait aussi. Sur les 90 appels de cette crate, il en nomme mal 3 (6 avec une seule unité), notre
+chaîne 3 avec ou sans la coupe normale, et 0 coupée au plus fin, parce que les deux fonctions sont dans des morceaux différents.
+
 ## Même programme qu'à froid, un vrai débogueur, des sections à soi
 **À l'octet près, sur de vrais commits** (`outils/secondes/octets.py`) : après chaque commit, le build avec le cache rempli par les commits d'avant, puis toutes les crates du projet recompilées au même endroit, cache vide. Programmes et
 `.rlib` comparés. L'essai échoue si rien n'est repris.
