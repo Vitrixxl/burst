@@ -10,6 +10,12 @@
 - `tc/base` est le rustc de l'utilisateur, celui de sa distribution, sans optimisation par profil. Sur `archlinux`, c'est le rustc officiel, optimisé.
 
 ## Prochaine version, en cours (branche `uni7`)
+**Après `uni-v7`, la branche continue (`25a7e22f`, chaîne `c24`)** avec deux chantiers de plus, réunis et vérifiés le 1er janvier à 2 h :
+- **`--release` sans LTO** ([unites.md](unites.md)) : 740 → 387 s d'attente sur 38 vrais commits. Une unité que notre lecteur de DWARF ne comprend pas repasse seule dans LLVM, sans message (`essais/release/pannes.py`, 102 cas, 0 écart avec l'officiel). **Reste à régler : `ripgrep` compilé ainsi est 2 % plus lent en moyenne, 9 % au pire.**
+- **État du frontal gardé sur le disque** (`RUSTC_IMAGE=1`, éteint par défaut) : accepte maintenant les fonctions, constantes, `use` et essais ajoutés, et les signatures changées. Grosse crate, rustc seul, fonction ajoutée : `check` 2,13 → 1,08 s, `build` 3,43 → 2,46 s, essais 4,51 → 3,43 s.
+  20 Go au plus pour toutes les images, 10 Go toujours libres, effacées après 14 jours sans servir (`rustc_driver_impl/src/room.rs`). La relecture avait trouvé deux façons de garder l'ancien sens d'un nom caché par un nouveau ; corrigé, et `ir/noms.py` vise ce cas (379 builds par l'image, 0 écart).
+- Suites de `c24` : les mêmes résultats que le tableau ci-dessous, et `coupure`, `semis`, `relier`, `raccord`, `rejeu` à 0 échec. Suite de Cargo : 4 283 passés, 9 échecs, dont 3 nouveaux sans conséquence (`binary_with_release`, trois fois : ils listent le dossier de construction, où il y a maintenant le cache des unités).
+
 `uni-v6` plus ce qui suit, réuni au fur et à mesure et relu à chaque fois. **La réunion `83d35f83` (chaîne `c20`, branche `v7`) passe toutes les suites** (voir « Vérifications de la réunion ») ; `final.sh` en fait `uni-v7`, optimisée par profil. Les chiffres ci-dessous comparent deux
 chaînes construites pareil, sans profil.
 
