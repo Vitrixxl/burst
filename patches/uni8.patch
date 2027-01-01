@@ -8722,7 +8722,7 @@ index 4073d521..68a908f8 100644
          OptimizeAttr::DoNotOptimize => {
              to_add.push(llvm::AttributeKind::OptimizeNone.create_attr(cx.llcx));
 diff --git a/compiler/rustc_codegen_llvm/src/back/llvm_backend.rs b/compiler/rustc_codegen_llvm/src/back/llvm_backend.rs
-index 3f89777b..315160ff 100644
+index 3f89777b..39164c14 100644
 --- a/compiler/rustc_codegen_llvm/src/back/llvm_backend.rs
 +++ b/compiler/rustc_codegen_llvm/src/back/llvm_backend.rs
 @@ -2,12 +2,12 @@
@@ -8769,7 +8769,7 @@ index 3f89777b..315160ff 100644
      fn codegen(
          cgcx: &CodegenContext,
          prof: &SelfProfilerRef,
-@@ -164,6 +173,31 @@ impl WriteBackendMethods for LlvmCodegenBackend {
+@@ -164,6 +173,35 @@ impl WriteBackendMethods for LlvmCodegenBackend {
      fn serialize_module(module: Self::Module, is_thin: bool) -> Self::ModuleBuffer {
          back::lto::ModuleBuffer::new(module.llmod(), is_thin)
      }
@@ -8780,6 +8780,10 @@ index 3f89777b..315160ff 100644
 +    }
 +    fn module_content(module: &Self::Module, with_use_lists: bool) -> Option<Self::ModuleBuffer> {
 +        Some(back::lto::ModuleBuffer::content(module.llmod(), with_use_lists))
++    }
++    fn reads_files(module: &Self::Module) -> bool {
++        // SAFETY: the module is only read.
++        unsafe { llvm::LLVMRustReadsFiles(module.llmod()) }
 +    }
 +    fn edit_module(
 +        module: &Self::Module,
@@ -8802,7 +8806,7 @@ index 3f89777b..315160ff 100644
  
  impl LlvmCodegenBackend {
 diff --git a/compiler/rustc_codegen_llvm/src/back/lto.rs b/compiler/rustc_codegen_llvm/src/back/lto.rs
-index d52e34d3..5a86b205 100644
+index d52e34d3..1db4a153 100644
 --- a/compiler/rustc_codegen_llvm/src/back/lto.rs
 +++ b/compiler/rustc_codegen_llvm/src/back/lto.rs
 @@ -7,11 +7,14 @@ use std::{io, iter, slice};
@@ -8998,7 +9002,7 @@ index d52e34d3..5a86b205 100644
      let mut module = ModuleCodegen::new_regular(thin_module.name(), module_llvm);
      // Given that the newly created module lacks a thinlto buffer for embedding, we need to re-add it here.
      if cgcx.module_config.embed_bitcode() {
-@@ -776,6 +889,63 @@ pub(crate) fn optimize_and_codegen_thin_module(
+@@ -776,6 +889,68 @@ pub(crate) fn optimize_and_codegen_thin_module(
              save_temp_bitcode(cgcx, &module, "thin-lto-after-import");
          }
  
@@ -9014,15 +9018,20 @@ index d52e34d3..5a86b205 100644
 +                let content = ModuleBuffer::content(llmod, false);
 +                (cache.key("after import", content.data()), content)
 +            };
-+            if let Some(paths) = cache.get(key).map(|path| vec![path])
-+                && let Some(result) = copy_objects(paths)
-+            {
-+                cache::log("after import", thin_module.name(), "found");
-+                cache.insert_alias(key_before, &[key]);
-+                return result;
++            // They can be in a function that comes from another module. Without an alias for `key_before`, it's the same next time.
++            if unsafe { llvm::LLVMRustReadsFiles(llmod) } {
++                cache::log("after import", thin_module.name(), "reads files");
++            } else {
++                if let Some(paths) = cache.get(key).map(|path| vec![path])
++                    && let Some(result) = copy_objects(paths)
++                {
++                    cache::log("after import", thin_module.name(), "found");
++                    cache.insert_alias(key_before, &[key]);
++                    return result;
++                }
++                cache::log("after import", thin_module.name(), "made");
++                cached_import = Some((cache, key_before, key));
 +            }
-+            cache::log("after import", thin_module.name(), "made");
-+            cached_import = Some((cache, key_before, key));
 +            content_after_import = Some(content);
 +        }
 +
@@ -9062,7 +9071,7 @@ index d52e34d3..5a86b205 100644
          // Alright now that we've done everything related to the ThinLTO
          // analysis it's time to run some optimizations! Here we use the same
          // `run_pass_manager` as the "fat" LTO above except that we tell it to
-@@ -787,7 +957,77 @@ pub(crate) fn optimize_and_codegen_thin_module(
+@@ -787,7 +962,77 @@ pub(crate) fn optimize_and_codegen_thin_module(
              save_temp_bitcode(cgcx, &module, "thin-lto-after-pm");
          }
      }
@@ -9412,7 +9421,7 @@ index 29448f14..a57d3a9a 100644
  
                  (file, line, col)
 diff --git a/compiler/rustc_codegen_llvm/src/llvm/ffi.rs b/compiler/rustc_codegen_llvm/src/llvm/ffi.rs
-index 655a79e3..a3849d35 100644
+index 655a79e3..0e79f310 100644
 --- a/compiler/rustc_codegen_llvm/src/llvm/ffi.rs
 +++ b/compiler/rustc_codegen_llvm/src/llvm/ffi.rs
 @@ -467,6 +467,8 @@ pub(crate) enum PassBuilderOptLevel {
@@ -9432,7 +9441,7 @@ index 655a79e3..a3849d35 100644
          RunEnzyme: *const c_void,
          PrintBeforeEnzyme: bool,
          PrintAfterEnzyme: bool,
-@@ -2546,11 +2549,27 @@ unsafe extern "C" {
+@@ -2546,11 +2549,28 @@ unsafe extern "C" {
      pub(crate) fn LLVMRustModuleInstructionStats(M: &Module) -> u64;
  
      pub(crate) fn LLVMRustModuleSerialize(M: &Module, is_thin: bool) -> &'static mut Buffer;
@@ -9443,6 +9452,7 @@ index 655a79e3..a3849d35 100644
 +        MaxParts: size_t,
 +        Parts: *mut Option<&'static mut Buffer>,
 +    ) -> size_t;
++    pub(crate) fn LLVMRustReadsFiles(M: &Module) -> bool;
 +    pub(crate) fn LLVMRustSortImported(M: &Module);
 +    pub(crate) fn LLVMRustModuleContent(M: &Module, WithUseLists: bool) -> &'static mut Buffer;
 +    pub(crate) fn LLVMRustModuleText(M: &Module, Text: &RustString);
@@ -9503,10 +9513,10 @@ index a2562455..fc0c70c7 100644
  }
 diff --git a/compiler/rustc_codegen_ssa/src/back/cache.rs b/compiler/rustc_codegen_ssa/src/back/cache.rs
 new file mode 100644
-index 00000000..5c69a8a8
+index 00000000..bce96f17
 --- /dev/null
 +++ b/compiler/rustc_codegen_ssa/src/back/cache.rs
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,157 @@
 +//! What the backend has made of each module, kept from one build of a crate to the next.
 +//!
 +//! This is for the crates that are optimized, and not compiled incrementally. The IR of all their modules is generated each time,
@@ -9521,6 +9531,10 @@ index 00000000..5c69a8a8
 +//!
 +//! The result is the same as without the cache, to the byte. For this to be of any use, the modules must not contain what changes
 +//! all the time without any consequence: see [`super::checksum`].
++//!
++//! A module whose assembly reads files is never kept: see [`WriteBackendMethods::reads_files`].
++//!
++//! [`WriteBackendMethods::reads_files`]: crate::traits::WriteBackendMethods::reads_files
 +//!
 +//! Each file is named after the hash of all this and of the options. The ones that a build has not used are deleted at the end
 +//! of it, so there is never more than one program there.
@@ -16020,7 +16034,7 @@ index 00000000..b1ae1677
 +    assert!(slot_content(Path::new(&"/x".repeat(WORKSPACE_ROOT_SLOT))).is_none());
 +}
 diff --git a/compiler/rustc_codegen_ssa/src/back/write.rs b/compiler/rustc_codegen_ssa/src/back/write.rs
-index 9f239bbb..11b0d138 100644
+index 9f239bbb..2a38b1c6 100644
 --- a/compiler/rustc_codegen_ssa/src/back/write.rs
 +++ b/compiler/rustc_codegen_ssa/src/back/write.rs
 @@ -3,6 +3,7 @@ use std::num::NonZero;
@@ -16268,7 +16282,7 @@ index 9f239bbb..11b0d138 100644
  pub(crate) fn compute_per_cgu_lto_type(
      sess_lto: &Lto,
      linker_does_lto: bool,
-@@ -816,7 +941,209 @@ pub(crate) fn compute_per_cgu_lto_type(
+@@ -816,7 +941,213 @@ pub(crate) fn compute_per_cgu_lto_type(
      }
  }
  
@@ -16430,6 +16444,10 @@ index 9f239bbb..11b0d138 100644
 +    };
 +    let cached = cgcx.cache.as_ref().and_then(|cache| {
 +        let _timer = prof.generic_activity_with_arg("module_cache_key", &*module.name);
++        if B::reads_files(&module.module_llvm) {
++            cache::log(stage, &module.name, "reads files");
++            return None;
++        }
 +        let content = B::module_content(&module.module_llvm, true)?;
 +        let options = format!("{stage} {:?} {}", module.opt_level, cgcx.compiles_dependencies);
 +        Some((cache, cache.key(&options, content.data())))
@@ -16478,7 +16496,7 @@ index 9f239bbb..11b0d138 100644
      cgcx: &CodegenContext,
      prof: &SelfProfilerRef,
      shared_emitter: SharedEmitter,
-@@ -855,7 +1182,7 @@ fn execute_optimize_work_item<B: WriteBackendMethods>(
+@@ -855,7 +1186,7 @@ fn execute_optimize_work_item<B: WriteBackendMethods>(
                      panic!("Error writing pre-lto-bitcode file `{}`: {}", path.display(), e);
                  });
              }
@@ -16487,7 +16505,7 @@ index 9f239bbb..11b0d138 100644
          }
          ComputedLtoType::Fat => match bitcode {
              Some(path) => {
-@@ -1015,7 +1342,7 @@ fn do_thin_lto<B: WriteBackendMethods>(
+@@ -1015,7 +1346,7 @@ fn do_thin_lto<B: WriteBackendMethods>(
          let coordinator_send2 = coordinator_send.clone();
          jobserver::client()
              .into_helper_thread(move |token| {
@@ -16496,7 +16514,7 @@ index 9f239bbb..11b0d138 100644
              })
              .expect("failed to spawn helper thread")
      });
-@@ -1121,7 +1448,18 @@ fn do_thin_lto<B: WriteBackendMethods>(
+@@ -1121,7 +1452,18 @@ fn do_thin_lto<B: WriteBackendMethods>(
                  used_token_count -= 1;
  
                  match result {
@@ -16516,7 +16534,7 @@ index 9f239bbb..11b0d138 100644
                      Err(Some(WorkerFatalError)) => {
                          // Like `CodegenAborted`, wait for remaining work to finish.
                          codegen_aborted = Some(FatalError);
-@@ -1158,6 +1496,9 @@ pub(crate) enum Message<B: WriteBackendMethods> {
+@@ -1158,6 +1500,9 @@ pub(crate) enum Message<B: WriteBackendMethods> {
      /// backend. Sent from the main thread.
      CodegenDone { llvm_work_item: WorkItem<B>, cost: u64 },
  
@@ -16526,7 +16544,7 @@ index 9f239bbb..11b0d138 100644
      /// Similar to `CodegenDone`, but for reusing a pre-LTO artifact
      /// Sent from the main thread.
      AddImportOnlyModule { bitcode_path: PathBuf, work_product: WorkProduct },
-@@ -1172,14 +1513,14 @@ pub(crate) enum Message<B: WriteBackendMethods> {
+@@ -1172,14 +1517,14 @@ pub(crate) enum Message<B: WriteBackendMethods> {
  }
  
  /// Messages sent to the coordinator.
@@ -16543,7 +16561,7 @@ index 9f239bbb..11b0d138 100644
  }
  
  /// A message sent from the coordinator thread to the main thread telling it to
-@@ -1233,13 +1574,18 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1233,13 +1578,18 @@ fn start_executing_work<B: WriteBackendMethods>(
      allocator_config: Arc<ModuleConfig>,
      mut allocator_module: Option<ModuleCodegen<B::Module>>,
      coordinator_send: Sender<Message<B>>,
@@ -16565,7 +16583,7 @@ index 9f239bbb..11b0d138 100644
  
      // First up, convert our jobserver into a helper thread so we can use normal
      // mpsc channels to manage our messages and such.
-@@ -1275,9 +1621,9 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1275,9 +1625,9 @@ fn start_executing_work<B: WriteBackendMethods>(
          None
      };
  
@@ -16577,7 +16595,7 @@ index 9f239bbb..11b0d138 100644
          use_linker_plugin_lto: sess.opts.cg.linker_plugin_lto.enabled(),
          dylib_lto: sess.opts.unstable_opts.dylib_lto,
          prefer_dynamic: sess.opts.cg.prefer_dynamic,
-@@ -1307,9 +1653,40 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1307,9 +1657,40 @@ fn start_executing_work<B: WriteBackendMethods>(
          target_is_like_gpu: tcx.sess.target.is_like_gpu,
          split_debuginfo: tcx.sess.split_debuginfo(),
          split_dwarf_kind: tcx.sess.opts.unstable_opts.split_dwarf_kind,
@@ -16618,7 +16636,7 @@ index 9f239bbb..11b0d138 100644
  
      // This is the "main loop" of parallel work happening for parallel codegen.
      // It's here that we manage parallelism, schedule work, and work with
-@@ -1469,6 +1846,8 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1469,6 +1850,8 @@ fn start_executing_work<B: WriteBackendMethods>(
          use CodegenState::*;
          let mut codegen_state = Ongoing;
  
@@ -16627,7 +16645,7 @@ index 9f239bbb..11b0d138 100644
          // This is the queue of LLVM work items that still need processing.
          let mut work_items = Vec::<(WorkItem<B>, u64)>::new();
  
-@@ -1517,7 +1896,9 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1517,7 +1900,9 @@ fn start_executing_work<B: WriteBackendMethods>(
                      let additional_running = std::cmp::min(extra_tokens, work_items.len());
                      let anticipated_running = running_with_own_token + additional_running + 1;
  
@@ -16638,7 +16656,7 @@ index 9f239bbb..11b0d138 100644
                          // The queue is not full enough, process more codegen units:
                          if codegen_worker_send.send(CguMessage).is_err() {
                              panic!("Could not send CguMessage to main thread")
-@@ -1534,6 +1915,7 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1534,6 +1919,7 @@ fn start_executing_work<B: WriteBackendMethods>(
                              &cgcx,
                              &prof,
                              shared_emitter.clone(),
@@ -16646,7 +16664,7 @@ index 9f239bbb..11b0d138 100644
                              coordinator_send.clone(),
                              &mut llvm_start_time,
                              item,
-@@ -1559,6 +1941,7 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1559,6 +1945,7 @@ fn start_executing_work<B: WriteBackendMethods>(
                                  &cgcx,
                                  &prof,
                                  shared_emitter.clone(),
@@ -16654,7 +16672,7 @@ index 9f239bbb..11b0d138 100644
                                  coordinator_send.clone(),
                                  &mut llvm_start_time,
                                  item,
-@@ -1594,7 +1977,7 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1594,7 +1981,7 @@ fn start_executing_work<B: WriteBackendMethods>(
  
              // Spin up what work we can, only doing this while we've got available
              // parallelism slots and work left to spawn.
@@ -16663,7 +16681,7 @@ index 9f239bbb..11b0d138 100644
                  while running_with_own_token < tokens.len()
                      && let Some((item, _)) = work_items.pop()
                  {
-@@ -1602,6 +1985,7 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1602,6 +1989,7 @@ fn start_executing_work<B: WriteBackendMethods>(
                          &cgcx,
                          &prof,
                          shared_emitter.clone(),
@@ -16671,7 +16689,7 @@ index 9f239bbb..11b0d138 100644
                          coordinator_send.clone(),
                          &mut llvm_start_time,
                          item,
-@@ -1612,6 +1996,10 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1612,6 +2000,10 @@ fn start_executing_work<B: WriteBackendMethods>(
  
              // Relinquish accidentally acquired extra tokens.
              tokens.truncate(running_with_own_token);
@@ -16682,7 +16700,7 @@ index 9f239bbb..11b0d138 100644
  
              match coordinator_receive.recv().unwrap() {
                  // Save the token locally and the next turn of the loop will use
-@@ -1655,6 +2043,7 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1655,6 +2047,7 @@ fn start_executing_work<B: WriteBackendMethods>(
                      work_items.insert(insertion_index, (llvm_work_item, cost));
  
                      if let Some(helper) = &jobserver_helper
@@ -16690,7 +16708,7 @@ index 9f239bbb..11b0d138 100644
                          && running_with_any_token(main_thread_state, running_with_own_token)
                              < cgcx.parallel.unwrap().get()
                      {
-@@ -1664,10 +2053,23 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1664,10 +2057,23 @@ fn start_executing_work<B: WriteBackendMethods>(
                      main_thread_state = MainThreadState::Idle;
                  }
  
@@ -16714,7 +16732,7 @@ index 9f239bbb..11b0d138 100644
                      assert_eq!(main_thread_state, MainThreadState::Codegenning);
                      main_thread_state = MainThreadState::Idle;
                  }
-@@ -1705,11 +2107,9 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1705,11 +2111,9 @@ fn start_executing_work<B: WriteBackendMethods>(
                          }
                          Ok(WorkItemResult::NeedsThinLto(name, thin_buffer)) => {
                              assert!(needs_fat_lto.is_empty());
@@ -16728,7 +16746,7 @@ index 9f239bbb..11b0d138 100644
                          Err(Some(WorkerFatalError)) => {
                              // Like `CodegenAborted`, wait for remaining work to finish.
                              codegen_state = Aborted;
-@@ -1794,10 +2194,11 @@ fn start_executing_work<B: WriteBackendMethods>(
+@@ -1794,10 +2198,11 @@ fn start_executing_work<B: WriteBackendMethods>(
              }),
          }))
      };
@@ -16741,7 +16759,7 @@ index 9f239bbb..11b0d138 100644
  
      // A heuristic that determines if we have enough LLVM WorkItems in the
      // queue so that the main thread can do LLVM work instead of codegen
-@@ -1865,6 +2266,7 @@ fn spawn_work<'a, B: WriteBackendMethods>(
+@@ -1865,6 +2270,7 @@ fn spawn_work<'a, B: WriteBackendMethods>(
      cgcx: &CodegenContext,
      prof: &'a SelfProfilerRef,
      shared_emitter: SharedEmitter,
@@ -16749,7 +16767,7 @@ index 9f239bbb..11b0d138 100644
      coordinator_send: Sender<Message<B>>,
      llvm_start_time: &mut Option<VerboseTimingGuard<'a>>,
      work: WorkItem<B>,
-@@ -1881,7 +2283,16 @@ fn spawn_work<'a, B: WriteBackendMethods>(
+@@ -1881,7 +2287,16 @@ fn spawn_work<'a, B: WriteBackendMethods>(
          let _profiler = if cgcx.time_trace { B::thread_profiler() } else { Box::new(()) };
  
          let result = std::panic::catch_unwind(AssertUnwindSafe(|| match work {
@@ -16767,7 +16785,7 @@ index 9f239bbb..11b0d138 100644
              WorkItem::CopyPostLtoArtifacts(m) => WorkItemResult::Finished(
                  execute_copy_from_cache_work_item(&cgcx, &prof, shared_emitter, m),
              ),
-@@ -1909,7 +2320,7 @@ fn spawn_thin_lto_work<B: WriteBackendMethods>(
+@@ -1909,7 +2324,7 @@ fn spawn_thin_lto_work<B: WriteBackendMethods>(
      prof: &SelfProfilerRef,
      shared_emitter: SharedEmitter,
      tm_factory: TargetMachineFactoryFn<B>,
@@ -16776,7 +16794,7 @@ index 9f239bbb..11b0d138 100644
      work: ThinLtoWorkItem<B>,
  ) {
      let cgcx = cgcx.clone();
-@@ -1921,12 +2332,19 @@ fn spawn_thin_lto_work<B: WriteBackendMethods>(
+@@ -1921,12 +2336,19 @@ fn spawn_thin_lto_work<B: WriteBackendMethods>(
  
          let result = std::panic::catch_unwind(AssertUnwindSafe(|| match work {
              ThinLtoWorkItem::CopyPostLtoArtifacts(m) => {
@@ -16797,7 +16815,7 @@ index 9f239bbb..11b0d138 100644
          }));
  
          let msg = match result {
-@@ -1962,6 +2380,8 @@ pub struct InlineAsmError {
+@@ -1962,6 +2384,8 @@ pub struct InlineAsmError {
  #[derive(Clone)]
  pub struct SharedEmitter {
      sender: Sender<SharedEmitterMessage>,
@@ -16806,7 +16824,7 @@ index 9f239bbb..11b0d138 100644
  }
  
  pub struct SharedEmitterMain {
-@@ -1972,15 +2392,35 @@ impl SharedEmitter {
+@@ -1972,15 +2396,35 @@ impl SharedEmitter {
      fn new() -> (SharedEmitter, SharedEmitterMain) {
          let (sender, receiver) = channel();
  
@@ -16845,7 +16863,7 @@ index 9f239bbb..11b0d138 100644
      }
  }
  
-@@ -1994,20 +2434,18 @@ impl Emitter for SharedEmitter {
+@@ -1994,20 +2438,18 @@ impl Emitter for SharedEmitter {
          // No sensible check for `diag.emitted_at`.
  
          let args = mem::take(&mut diag.args);
@@ -16878,7 +16896,7 @@ index 9f239bbb..11b0d138 100644
      }
  
      fn source_map(&self) -> Option<&SourceMap> {
-@@ -2117,6 +2555,13 @@ impl<B: WriteBackendMethods> Drop for Coordinator<B> {
+@@ -2117,6 +2559,13 @@ impl<B: WriteBackendMethods> Drop for Coordinator<B> {
  
  pub struct OngoingCodegen<B: WriteBackendMethods> {
      backend: B,
@@ -16892,7 +16910,7 @@ index 9f239bbb..11b0d138 100644
      output_filenames: Arc<OutputFilenames>,
      // Field order below is intended to terminate the coordinator thread before two fields below
      // drop and prematurely close channels used by coordinator thread. See `Coordinator`'s
-@@ -2127,6 +2572,30 @@ pub struct OngoingCodegen<B: WriteBackendMethods> {
+@@ -2127,6 +2576,30 @@ pub struct OngoingCodegen<B: WriteBackendMethods> {
  }
  
  impl<B: WriteBackendMethods> OngoingCodegen<B> {
@@ -16923,7 +16941,7 @@ index 9f239bbb..11b0d138 100644
      pub fn join(
          self,
          sess: &Session,
-@@ -2202,6 +2671,17 @@ impl<B: WriteBackendMethods> OngoingCodegen<B> {
+@@ -2202,6 +2675,17 @@ impl<B: WriteBackendMethods> OngoingCodegen<B> {
          // out deterministic results.
          compiled_modules.modules.sort_by(|a, b| a.name.cmp(&b.name));
  
@@ -16941,7 +16959,7 @@ index 9f239bbb..11b0d138 100644
          let work_products = copy_all_cgu_workproducts_to_incr_comp_cache_dir(
              sess,
              incr_comp_session,
-@@ -2235,12 +2715,104 @@ impl<B: WriteBackendMethods> OngoingCodegen<B> {
+@@ -2235,12 +2719,104 @@ impl<B: WriteBackendMethods> OngoingCodegen<B> {
      }
  }
  
@@ -17952,7 +17970,7 @@ index c7262130..369051ad 100644
  
  pub trait StaticBuilderMethods: BackendTypes {
 diff --git a/compiler/rustc_codegen_ssa/src/traits/write.rs b/compiler/rustc_codegen_ssa/src/traits/write.rs
-index bb63e189..1a412c2f 100644
+index bb63e189..6edd0e1d 100644
 --- a/compiler/rustc_codegen_ssa/src/traits/write.rs
 +++ b/compiler/rustc_codegen_ssa/src/traits/write.rs
 @@ -7,7 +7,7 @@ use rustc_errors::DiagCtxtHandle;
@@ -17995,7 +18013,7 @@ index bb63e189..1a412c2f 100644
      fn codegen(
          cgcx: &CodegenContext,
          prof: &SelfProfilerRef,
-@@ -77,6 +92,34 @@ pub trait WriteBackendMethods: Clone + 'static {
+@@ -77,6 +92,39 @@ pub trait WriteBackendMethods: Clone + 'static {
          config: &ModuleConfig,
      ) -> CompiledModule;
      fn serialize_module(module: Self::Module, is_thin: bool) -> Self::ModuleBuffer;
@@ -18007,6 +18025,11 @@ index bb63e189..1a412c2f 100644
 +    /// have the same content only if the uses of their values are also in the same order, which can make a difference to a pass.
 +    fn module_content(_module: &Self::Module, _with_use_lists: bool) -> Option<Self::ModuleBuffer> {
 +        None
++    }
++    /// Whether the object code also depends on files that the module only has the names of, like `.incbin "data.bin"` in some
++    /// assembly. Nobody knows when they change.
++    fn reads_files(_module: &Self::Module) -> bool {
++        false
 +    }
 +    /// The same module after a change in its text, which is in the format of the backend. See [`Finisher`].
 +    ///
@@ -30047,10 +30070,10 @@ index f847d4c6..273fb9ca 100644
  
          // All lints that appear with a non-allow level must be run.
 diff --git a/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp b/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
-index beb63ad6..1c6c1f16 100644
+index beb63ad6..e7c57c8a 100644
 --- a/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
 +++ b/compiler/rustc_llvm/llvm-wrapper/PassWrapper.cpp
-@@ -3,12 +3,16 @@
+@@ -3,19 +3,25 @@
  #include "llvm-c/Core.h"
  #include "llvm/ADT/ArrayRef.h"
  #include "llvm/ADT/DenseSet.h"
@@ -30067,15 +30090,16 @@ index beb63ad6..1c6c1f16 100644
  #include "llvm/Bitcode/BitcodeWriter.h"
  #include "llvm/Bitcode/BitcodeWriterPass.h"
  #include "llvm/CodeGen/CommandFlags.h"
-@@ -16,6 +20,7 @@
+ #include "llvm/IR/AssemblyAnnotationWriter.h"
  #include "llvm/IR/AutoUpgrade.h"
++#include "llvm/IR/InlineAsm.h"
  #include "llvm/IR/LegacyPassManager.h"
  #include "llvm/IR/PassManager.h"
 +#include "llvm/IR/StructuralHash.h"
  #include "llvm/IR/Verifier.h"
  #include "llvm/IRPrinter/IRPrintingPasses.h"
  #include "llvm/LTO/LTO.h"
-@@ -33,11 +38,14 @@
+@@ -33,11 +39,14 @@
  #include "llvm/Support/CBindingWrapping.h"
  #include "llvm/Support/FileSystem.h"
  #include "llvm/Support/Program.h"
@@ -30090,7 +30114,7 @@ index beb63ad6..1c6c1f16 100644
  #include "llvm/Transforms/IPO/Internalize.h"
  #include "llvm/Transforms/IPO/LowerTypeTests.h"
  #include "llvm/Transforms/IPO/ThinLTOBitcodeWriter.h"
-@@ -53,6 +61,7 @@
+@@ -53,6 +62,7 @@
  #include "llvm/Transforms/Utils/AssignGUID.h"
  #endif
  #include "llvm/Transforms/Utils/CanonicalizeAliases.h"
@@ -30098,7 +30122,7 @@ index beb63ad6..1c6c1f16 100644
  #include "llvm/Transforms/Utils/FunctionImportUtils.h"
  #include "llvm/Transforms/Utils/NameAnonGlobals.h"
  #include <set>
-@@ -629,9 +638,45 @@ void LLVMSelfProfileInitializeCallbacks(
+@@ -629,9 +639,45 @@ void LLVMSelfProfileInitializeCallbacks(
    });
  }
  
@@ -30144,7 +30168,7 @@ index beb63ad6..1c6c1f16 100644
    PreLinkFatLTO,
    ThinLTO,
    FatLTO,
-@@ -682,6 +727,89 @@ static void forceFullLTOSummary(Module *M) {
+@@ -682,6 +728,89 @@ static void forceFullLTOSummary(Module *M) {
    M->addModuleFlag(Module::Error, "ThinLTO", Zero);
  }
  
@@ -30234,7 +30258,7 @@ index beb63ad6..1c6c1f16 100644
  extern "C" LLVMRustResult LLVMRustOptimize(
      LLVMModuleRef ModuleRef, LLVMTargetMachineRef TMRef,
      LLVMRustPassBuilderOptLevel OptLevelRust, LLVMRustOptStage OptStage,
-@@ -689,7 +817,7 @@ extern "C" LLVMRustResult LLVMRustOptimize(
+@@ -689,7 +818,7 @@ extern "C" LLVMRustResult LLVMRustOptimize(
      bool LintIR, LLVMRustBuffer **ThinLTOBufferRef,
      LLVMRustBuffer **ThinLTOSummaryBufferRef, bool MergeFunctions,
      bool UnrollLoops, bool SLPVectorize, bool LoopVectorize,
@@ -30243,7 +30267,7 @@ index beb63ad6..1c6c1f16 100644
      registerEnzymeAndPassPipelineFn EnzymePtr, bool PrintBeforeEnzyme,
      bool PrintAfterEnzyme, bool PrintPasses,
      LLVMRustSanitizerOptions *SanitizerOptions, const char *PGOGenPath,
-@@ -702,6 +830,7 @@ extern "C" LLVMRustResult LLVMRustOptimize(
+@@ -702,6 +831,7 @@ extern "C" LLVMRustResult LLVMRustOptimize(
      const char *ExtraPasses, size_t ExtraPassesLen, const char *LLVMPlugins,
      size_t LLVMPluginsLen) {
    Module *TheModule = unwrap(ModuleRef);
@@ -30251,7 +30275,7 @@ index beb63ad6..1c6c1f16 100644
    TargetMachine *TM = unwrap(TMRef);
    OptimizationLevel OptLevel = fromRust(OptLevelRust);
  
-@@ -948,6 +1077,12 @@ extern "C" LLVMRustResult LLVMRustOptimize(
+@@ -948,6 +1078,12 @@ extern "C" LLVMRustResult LLVMRustOptimize(
          PB.registerPipelineStartEPCallback(C);
        for (const auto &C : OptimizerLastEPCallbacks)
          PB.registerOptimizerLastEPCallback(C);
@@ -30264,7 +30288,7 @@ index beb63ad6..1c6c1f16 100644
  
        // The pre-link pipelines don't support O0 and require using
        // buildO0DefaultPipeline() instead. At the same time, the LTO pipelines
-@@ -980,10 +1115,26 @@ extern "C" LLVMRustResult LLVMRustOptimize(
+@@ -980,10 +1116,26 @@ extern "C" LLVMRustResult LLVMRustOptimize(
            }
            break;
          case LLVMRustOptStage::PreLinkThinLTO:
@@ -30292,7 +30316,7 @@ index beb63ad6..1c6c1f16 100644
          case LLVMRustOptStage::ThinLTO:
            // FIXME: Does it make sense to pass the ModuleSummaryIndex?
            // It only seems to be needed for C++ specific optimizations.
-@@ -1330,12 +1481,61 @@ static const GlobalValueSummary *getFirstDefinitionForLinker(
+@@ -1330,12 +1482,61 @@ static const GlobalValueSummary *getFirstDefinitionForLinker(
    return FirstDefForLinker->get();
  }
  
@@ -30355,7 +30379,7 @@ index beb63ad6..1c6c1f16 100644
    auto Ret = std::make_unique<LLVMRustThinLTOData>();
  
    // Load each module's summary and merge it into one combined index
-@@ -1473,7 +1673,12 @@ extern "C" void LLVMRustPrepareThinLTORename(const LLVMRustThinLTOData *Data,
+@@ -1473,7 +1674,12 @@ extern "C" void LLVMRustPrepareThinLTORename(const LLVMRustThinLTOData *Data,
    TargetMachine &Target = *unwrap(TM);
  
    bool ClearDSOLocal = clearDSOLocalOnDeclarations(Mod, Target);
@@ -30368,7 +30392,7 @@ index beb63ad6..1c6c1f16 100644
  }
  
  extern "C" bool
-@@ -1511,6 +1716,9 @@ extern "C" bool LLVMRustPrepareThinLTOImport(const LLVMRustThinLTOData *Data,
+@@ -1511,6 +1717,9 @@ extern "C" bool LLVMRustPrepareThinLTOImport(const LLVMRustThinLTOData *Data,
      if (!MOrErr)
        return MOrErr;
  
@@ -30378,10 +30402,31 @@ index beb63ad6..1c6c1f16 100644
      // The rest of this closure is a workaround for
      // https://bugs.llvm.org/show_bug.cgi?id=38184 where during ThinLTO imports
      // we accidentally import wasm custom sections into different modules,
-@@ -1552,6 +1760,32 @@ extern "C" bool LLVMRustPrepareThinLTOImport(const LLVMRustThinLTOData *Data,
+@@ -1552,6 +1761,53 @@ extern "C" bool LLVMRustPrepareThinLTOImport(const LLVMRustThinLTOData *Data,
    return true;
  }
  
++// Whether the assembler is going to read files, which the module only has the
++// names of: `.incbin` and `.include`. LLVM takes the directives in any case.
++extern "C" bool LLVMRustReadsFiles(LLVMModuleRef M) {
++  auto ReadsFiles = [](StringRef Asm) {
++    return Asm.contains_insensitive(".incbin") ||
++           Asm.contains_insensitive(".include");
++  };
++  Module &Mod = *unwrap(M);
++  for (const auto &Fragment : Mod.getModuleInlineAsm())
++    if (ReadsFiles(Fragment.Asm))
++      return true;
++  for (Function &F : Mod)
++    for (BasicBlock &BB : F)
++      for (Instruction &I : BB)
++        if (auto *Call = dyn_cast<CallBase>(&I))
++          if (auto *Asm = dyn_cast<InlineAsm>(Call->getCalledOperand()))
++            if (ReadsFiles(Asm->getAsmString()))
++              return true;
++  return false;
++}
++
 +// Puts what was imported after the rest, sorted by name. LLVM imports the
 +// functions of a module after those of another one that has a lower name, so a
 +// module that has a new name would change the order of everything in the others.
@@ -30411,7 +30456,7 @@ index beb63ad6..1c6c1f16 100644
  extern "C" LLVMRustBuffer *LLVMRustModuleSerialize(LLVMModuleRef M,
                                                     bool is_thin) {
    auto Ret = std::make_unique<LLVMRustBuffer>();
-@@ -1587,6 +1821,580 @@ extern "C" LLVMRustBuffer *LLVMRustModuleSerialize(LLVMModuleRef M,
+@@ -1587,6 +1843,580 @@ extern "C" LLVMRustBuffer *LLVMRustModuleSerialize(LLVMModuleRef M,
    return Ret.release();
  }
  

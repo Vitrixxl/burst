@@ -27,6 +27,8 @@ turns burst on. To do it by hand, unpack the archive of the [latest release](htt
 
 **Good to know**
 - In development builds, a debugger shows functions and lines but not variables. `RUSTC_DEV_BACKEND=llvm cargo build` gives them back, more slowly.
+- If your crate includes files from assembly (`.incbin`, `.include`) and builds in `--release`, set `CARGO_MODULE_CACHE=0`: burst 10 can keep the old content
+  of such a file. This is fixed in the next version.
 - It compiles for x86-64 (glibc and musl) and i686. For WebAssembly, ARM or another target, use your usual Rust: `cargo +stable build --target …`, or `burst off`.
 - Dependencies compiled once are kept for all your projects in `~/.cargo/magasin`, 20 GB at most.
 

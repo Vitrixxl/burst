@@ -28,8 +28,8 @@ Taille de `natif` contre l'officiel : −0,7 % brut, +0,9 % sans symboles, +2,9 
 
 **Contre burst 9**, l'un après l'autre sur la même machine, chaude : grosse crate `test --no-run` 54,4 → 34,0 s à froid et 4,17 → 3,74 s après une modification ; `natif` 52,3 → 43,8 s et 22,0 → 15,6 s (271 → 208 G) ; `build` et `check` : pareil, à 3 % près en instructions.
 
-**Défauts connus** : semis coupé ; un petit fichier de `target` perdu (disque plein, coupure de courant) puis une dépendance changée peuvent laisser l'ancien code dans un programme, remède `cargo clean` ; au-delà d'une centaine de types ou de fonctions `async` emboîtés, l'erreur de limite de récursion peut manquer ; pas de variables dans un
-débogueur en développement. Les trois premiers ont leur correction écrite, pour la version suivante.
+**Défauts connus** : en `--release`, un fichier lu par `.incbin` ou `.include` dans de l'assembleur et réécrit entre deux builds laisse l'ancien contenu dans le programme (cache des unités, présent depuis burst 9, trouvé après la publication ; `CARGO_MODULE_CACHE=0` l'évite, corrigé dans `uni8` par `bfd62d59`) ; semis coupé ; un petit fichier de `target` perdu (disque plein, coupure de courant) puis une dépendance changée peuvent laisser l'ancien code dans un programme, remède `cargo clean` ; au-delà d'une centaine de types ou de fonctions `async` emboîtés, l'erreur de limite de récursion peut manquer ; pas de variables dans un
+débogueur en développement. Les quatre premiers ont leur correction écrite, pour la version suivante.
 
 ## Ce que `uni-v9` corrige (1er janvier 2027)
 `tests/ui` ne lance pas rustc comme Cargo. `essais/corpus/corpus.py` le fait : ses 20 366 fichiers compilés avec les options de Cargo, par notre chaîne et par l'officielle, messages et codes comparés, en `check`, `check` incrémental, `build`, `--release` et `test`. Défauts trouvés là et par la relecture, tous dans l'affichage des erreurs, aucun programme faux :
