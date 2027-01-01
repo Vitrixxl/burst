@@ -1,6 +1,6 @@
 # Les secondes qui restent en `--release` après une modification, et la coupe des unités (1er janvier 2027)
 
-@@RESUME@@
+**Après une modification, sans LTO : −23 à −31 % d'attente sur trois projets, −7 % sur `hub`**, à 6 fils, par-dessus ce que `release-suite` avait déjà gagné. Les programmes vont aussi vite. Branche `tranches`, partie d'`uni7` 8b0d8b07.
 
 ## Où partent les secondes
 Plus long chemin d'un build, remonté depuis la fin, commit par commit (`outils/secondes/chemin.py`). Vrais commits, version `release-suite`, 6 fils, machine calme. Secondes en moyenne par build :
@@ -53,7 +53,7 @@ l'incrémental quand le cache des unités peut servir et que le profil fixe `cod
 
 Un seul travail, `courbes`, gagne 4,5 % et tire ces moyennes vers le bas : il doit ça au saut des fonctions importées, pas à la coupe. Sans lui, la moyenne est de +0,04 %.
 
-@@RG@@
+`rg` et `just`, 4 nombres d'unités chacun (`rgjust.sh`) : `rg` +0,03 % en moyenne, pire travail +0,32 % ; peu d'unités y sont assez grosses pour être coupées (12).
 
 ## Ce que `tests/ui` a trouvé
 Avec `-O`, 4 unités, le débogage et **chaque unité coupée au plus fin** (`RUSTC_SIZE_OF_PARTS=1`). Quatre défauts que ni mes essais ni le banc ne montraient, tous corrigés :
@@ -65,9 +65,39 @@ Avec `-O`, 4 unités, le débogage et **chaque unité coupée au plus fin** (`RU
 | Un appel terminal obligatoire (`musttail`) séparé de sa cible : refusé sur PowerPC | les deux restent ensemble |
 | Du code mort, pas encore effacé, devenait visible des autres morceaux et restait en vie avec tout ce qu'il utilise | il est effacé avant la coupe |
 
-@@UI@@
+**Après correction**, suite entière : sans cache 21 991 passés et 140 échecs, les mêmes que l'agent de `release-suite` ; coupé au plus fin, ces 140 échecs plus `statics/const_generics.rs#opt`, qui attend que LLVM réunisse deux
+constantes égales et dit lui-même que ce n'est pas garanti. 11 264 unités coupées, 47 980 morceaux.
 
-@@SECONDES@@
+Autres contrôles : `essais/morceaux/coupe.sh` (8 sur 8 : même sortie, mêmes paniques, même programme d'une construction à l'autre) ; `positions.py` coupé au plus fin : messages, piles d'appels et octets identiques avec ou sans cache.
+**Encore à expliquer** : la liste des lignes de débogage diffère parfois de celle faite avec les vraies lignes (2 tours sur 27, et tous ceux où une panne est simulée).
+
+## Ce qui n'est pas fait
+- La grosse crate à froid : trouver le nombre d'unités qui coûte moins sans perdre le gain.
+- `positions.py` : voir ci-dessus.
+- Un vrai débogueur, une autre machine que x86-64, LTO (rien n'y change).
+
+## Les secondes
+`archlinux` seule, 6 fils, vrais commits, 1er janvier de 3 h 36 à 4 h 10. La référence est la même chaîne avec `RUSTC_SIZE_OF_PARTS=0`, qui se comporte comme `uni7`, mesurée juste avant. Un passage de chaque.
+
+| | `just` (9 commits) | `hub` (11) | Programme natif, `quick` (8) | Grosse crate (3) |
+|---|---|---|---|---|
+| **Attente** | 58,4 → **45,0 s (−23 %)** | 134,3 → **124,8 s (−7 %)** | 160,1 → **110,1 s (−31 %)** | 191,6 → **135,6 s (−29 %)** |
+| CPU | −18 % | −2 % | −34 % | −31 % |
+| Instructions | −23 % | −5 % | −39 % | −34 % |
+| RAM du plus gros rustc | pareille | +2 % | **+9 %** | −17 % |
+| À froid, attente | 32,9 → 32,4 s | 109,1 → 110,4 s | 198,7 → 179,3 s | **153,6 → 165,6 s (+8 %)** |
+| À froid, instructions | +2 % | +2 % | +1 % | **+12 %** |
+
+**Rejoué sur d'autres nombres de cœurs** (`simule.py`, projection ; à 6 cœurs elle est 1 à 15 % sous la mesure) :
+
+| Attente par build | `just` | `hub` | Programme natif, `quick` | Grosse crate |
+|---|---|---|---|---|
+| 12 cœurs | −35 % | −14 % | −12 % | −32 % |
+| 20 cœurs | −37 % | −19 % | **−11 %** | −35 % |
+
+- **`hub` gagne peu à 6 fils** : ses commits touchent plusieurs crates à la fois, il y a déjà du travail pour tout le monde.
+- **Le programme natif gagne moins avec beaucoup de cœurs** : sans l'incrémental, son frontal passe de 1,2 à 3,7 s et devient le plus long. Le graphe de dépendances en `--release` (`release-graphe`) le lui rendrait.
+- **La grosse crate paie à froid** : elle passe de 16 à environ 126 unités, qui recopient les mêmes petites fonctions. Son plus gros module fait à lui seul 369 000 : aucune règle qui garde un module entier ne peut le réduire.
 
 ## Fichiers touchés
 `rustc_llvm` (`PassWrapper.cpp`) ; `rustc_codegen_llvm` (`back/lto.rs`, `back/write.rs`, `back/llvm_backend.rs`, `llvm/ffi.rs`) ; `rustc_codegen_ssa` (`back/write.rs`, `back/cache.rs`, `back/lto.rs`, `traits/write.rs`, `base.rs`) ;
